@@ -61,7 +61,7 @@ async def process(job_id):
     log.info('Job %s: Onliner offers %s',job_id,len(online))
     store.stage(job_id,'parse_mobistore')
     catalog = await parser.collect_catalog(persist=False)
-    log.info('Job %s: parser %s products, %s issues',job_id,catalog['products_processed'],catalog['problems'])
+    log.info('Job %s: MobiStore source=%s pages=%s products=%s priced_products=%s priced_variants=%s skipped_unpriced_variants=%s issues=%s',\n             job_id,catalog.get('source','web_scraper'),catalog.get('api_pages','—'),\n             catalog['products_discovered'],catalog['products_priced'],\n             catalog.get('api_variants_priced','—'),catalog.get('api_variants_skipped_no_price','—'),catalog['problems'])
     # Fail closed on incomplete snapshots; no administrator queue for unreliable crawls.
     if catalog['products_priced'] == 0 or catalog['products_processed'] != catalog['products_priced']:
         raise RuntimeError('Парсинг неполный: количество обработанных карточек не совпало с количеством карточек с ценой')
@@ -81,7 +81,7 @@ async def process(job_id):
     sheets,stats,_ = comparison.make_report(shops,positions,excluded,{}, {})
     store.stage(job_id,'save_results')
     summary = store.complete(job_id,sheets,stats,{
-        key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems')})
+        key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
     log.info('Job %s completed: %s',job_id,summary)
     notify(f'✅ Сверка Onlíner #{job_id} завершена.\n'
            f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
