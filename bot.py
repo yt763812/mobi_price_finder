@@ -1282,7 +1282,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data['supplier_id'] = sid
         supplier = get_supplier(sid)
         await update.effective_message.reply_text(
-            f'✅ Поставщик «{text}» добавлен/выбран.\\n'
+            f'✅ Поставщик «{text}» добавлен/выбран.\n'
             f'Срок действия прайса: {_validity_label(supplier.get("validity_hours", 168))}.',
             reply_markup=supplier_manage_keyboard(supplier, allowed(update)),
         )
