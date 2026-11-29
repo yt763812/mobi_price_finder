@@ -1085,14 +1085,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text(f"⚙️ {s['name']}", reply_markup=settings_keyboard(s))
         elif operation == 'validity':
             await query.message.reply_text(
-                f"⌛ Срок действия прайса для «{s['name']}»\\n"
-                f"Сейчас: {_validity_label(s.get('validity_hours', 168))}\\n"
+                f"⌛ Срок действия прайса для «{s['name']}»\n"
+                f"Сейчас: {_validity_label(s.get('validity_hours', 168))}\n"
                 "Выбери новый срок:",
                 reply_markup=supplier_validity_keyboard(s),
             )
         elif operation == 'back':
             await query.message.reply_text(
-                f"✅ Поставщик:\\n{_supplier_title(s)}",
+                f"✅ Поставщик:\n{_supplier_title(s)}",
                 reply_markup=supplier_manage_keyboard(s, allowed(update)),
             )
     elif action.startswith('setvalidity:'):
@@ -1111,7 +1111,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await query.message.reply_text(
             f"✅ Для «{supplier['name']}» установлен срок действия прайса: "
-            f"{_validity_label(supplier['validity_hours'])}.\\n"
+            f"{_validity_label(supplier['validity_hours'])}.\n"
             "Новые настройки применяются к поиску сохранённых предложений.",
             reply_markup=supplier_manage_keyboard(supplier, allowed(update)),
         )
