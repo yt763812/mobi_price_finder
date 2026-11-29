@@ -82,11 +82,16 @@ async def process(job_id):
     aliases = comparison.get_aliases(None)
     shops, positions, excluded = comparison.build(shop_table(valid_rows),onliner_table(online),aliases)
     sheets,stats,_ = comparison.make_report(shops,positions,excluded,{}, {})
+    stats['onliner_positions_total'] = len(online)
     store.stage(job_id,'save_results')
     summary = store.complete(job_id,sheets,stats,{
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
+    queue = {row['status']: row['n'] for row in store.counts()}
+    awaiting = queue.get('pending', 0) + queue.get('needs_review', 0)
     log.info('Job %s completed: %s',job_id,summary)
     notify(f'✅ Сверка Onlíner #{job_id} завершена.\n'
+           f'Позиций в прайс-листе Onlíner: {summary["onliner_positions_total"]}.\n'
+           f'Ожидают подтверждения: {awaiting}.\n'
            f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
            'Открой /onliner для просмотра и согласования. Публикации не было.')
 
