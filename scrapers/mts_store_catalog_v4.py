@@ -128,44 +128,56 @@ def _verify_conflict(fetcher, offer, alternatives):
 
 
 def discover_catalogue_preorders(html, page_url):
-    """Identify product tiles by an explicit PREORDER purchase action.
+    """Identify preorder-only product tiles across MTS card markup generations.
 
-    MTS currently displays a BYN price on some preorder-only items, so price
-    visibility is NOT proof an item is purchasable. Only accept an action in a
-    compact, single-product tile; never match a page-wide advertisement.
+    Match an explicit preorder CTA/status to the nearest compact product tile.
+    Repeated image/title links to the same URL count as one product. Prices are
+    deliberately ignored: MTS may display indicative prices for preorder items.
     """
     soup = BeautifulSoup(html, 'lxml')
     main = soup.select_one('main') or soup.select_one('[role=main]') or soup
+    preorder_word = re.compile(r'\\bпредзаказ\\w*\\b', re.I)
     found = {}
-    for action in main.find_all(['button', 'input', 'a', 'span', 'div']):
-        if action.name == 'input':
-            label = action.get('value', '')
-        else:
-            # Divs can encompass entire pages; permit only small leaf labels.
-            if action.find(['button', 'input', 'a', 'span', 'div']):
+
+    def product_links(container):
+        candidates = {}
+        for anchor in container.select('a[href]'):
+            name = ' '.join(anchor.get_text(' ', strip=True).split())
+            if not 7 <= len(name) <= 180:
                 continue
-            label = action.get_text(' ', strip=True)
-        if not re.fullmatch(r'\s*предзаказ(?:ать)?\s*', str(label), re.I):
+            url = _product_link(anchor.get('href', ''), page_url)
+            if url and valid_store_product_url(url, page_url):
+                candidates.setdefault(url, name)
+        return candidates
+
+    # MTS has used plain buttons, nested spans, anchors, and accessible labels
+    # for the same action. Inspect visible labels and common accessibility attrs.
+    action_nodes = main.find_all(['button', 'a', 'input', 'span', 'div'])
+    for action in action_nodes:
+        values = [
+            action.get_text(' ', strip=True),
+            action.get('aria-label', ''),
+            action.get('title', ''),
+            action.get('value', ''),
+            action.get('data-availability', ''),
+            action.get('data-action', ''),
+        ]
+        if not any(preorder_word.search(str(value or '')) for value in values):
             continue
-        for ancestor in list(action.parents)[:10]:
+
+        for ancestor in list(action.parents)[:12]:
             if ancestor is main or ancestor.name in ('body', 'html'):
                 break
-            text = ancestor.get_text(' ', strip=True)
-            if len(text) > 2500:
+            tile_text = ' '.join(ancestor.get_text(' ', strip=True).split())
+            if len(tile_text) > 2500:
                 break
-            candidates = {}
-            for a in ancestor.select('a[href]'):
-                name = ' '.join(a.get_text(' ', strip=True).split())
-                if not 7 <= len(name) <= 180:
-                    continue
-                url = _product_link(a.get('href', ''), page_url)
-                if url and valid_store_product_url(url, page_url):
-                    candidates.setdefault(url, name)
+            candidates = product_links(ancestor)
+            # A compact nearest container with one unique product URL is a
+            # defensible association; never infer status from page-wide text.
             if len(candidates) == 1:
                 found.update(candidates)
                 break
     return found
-
 
 
 # Only explicitly labelled condition-grade product slugs are excluded.
