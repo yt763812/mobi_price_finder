@@ -16,8 +16,9 @@ from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit, parse_qsl, url
 from scrapers.mts import CardsParser, read_price
 from scrapers.mts_crawl import PaginationLinks, page_number
 from scrapers.mts_modern import discover_cards, detail_offer, _product_link
+from scrapers.mts_adaptive import fetch_catalogue_page
 
-CRAWLER_VERSION = "mts-v4.2-parent-catalog-full-replace-20261126"
+CRAWLER_VERSION = "mts-v4.3-adaptive-response-recovery-20261129"
 
 
 def valid_store_product_url(url, catalogue_url):
@@ -344,7 +345,14 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             if len(visited) >= max_pages:
                 incomplete = True
                 break
-            html = fetcher.get(page_url)
+            html, response_diagnostics = fetch_catalogue_page(fetcher, page_url, catalogue_url)
+            print(
+                f"MTS_RESPONSE_DIAGNOSTICS section={category} page={n} "
+                f"bytes={response_diagnostics['html_bytes']} "
+                f"fingerprint={response_diagnostics['fingerprint']} "
+                f"linked_pages={response_diagnostics['linked_pages']} "
+                f"advertised_range={response_diagnostics['advertised_range']}", flush=True,
+            )
             # The site exposes a count such as 'Показано 1–12 из 546'.
             # If pagination silently truncates, never commit a partial snapshot.
             if n == 1:
