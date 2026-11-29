@@ -1,4 +1,4 @@
-name: MTS adaptive scraper tests
+name: MTS and supplier validity regression tests
 
 on:
   push:
@@ -20,6 +20,8 @@ on:
       - "mts_full_store.py"
       - "mts_full_store_worker.py"
       - "bot.py"
+      - "database.py"
+      - "tests/test_supplier_validity.py"
       - "tests/test_mts*.py"
       - ".github/workflows/mts-adaptive-tests.yml"
       - "requirements.txt"
