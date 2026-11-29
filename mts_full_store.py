@@ -33,7 +33,10 @@ def partition_detail_issues(issues, cards):
         else:
             blocking.append(representation)
     # Guard against a broken site suddenly returning 404 for many listings.
-    allowance = max(1, min(3, cards // 100))
+    # Round up to one tolerated 404 per started 100-card block. This keeps
+    # the allowance proportional while avoiding a zero/one-item cliff at
+    # small category sizes (e.g. 147 cards should tolerate two stale URLs).
+    allowance = max(1, min(3, (max(0, cards) + 99) // 100))
     if len(missing) > allowance:
         blocking.extend(missing)
         return [], blocking
