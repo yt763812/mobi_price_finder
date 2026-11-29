@@ -100,3 +100,46 @@ def run_home_check(max_pages=100, report=None):
             return 2
         finally:
             conn.execute('SELECT pg_advisory_unlock(%s)', (LOCK_KEY,))
+
+
+def run_watches_check(max_pages=100, report=None):
+    """Read-only crawl of watches only; never invokes the snapshot writer."""
+    import json
+    import psycopg
+    from web_worker import LOCK_KEY
+
+    dsn = os.environ['DATABASE_URL']
+
+    def emit(message):
+        print(message, flush=True)
+        if report:
+            report(message)
+
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=10) as conn:
+        if not conn.execute('SELECT pg_try_advisory_lock(%s)', (LOCK_KEY,)).fetchone()[0]:
+            emit('MTS: другой сбор уже выполняется')
+            return 3
+        try:
+            from mts_full_store import collect_full_store
+            merged, summary = collect_full_store(
+                max_pages=max_pages, emit=emit, sections=('watches',)
+            )
+            rows = [row for row in summary.get('sections', [])
+                    if row.get('section') == 'watches']
+            diagnostic = {
+                'mode': 'read_only_watches',
+                'failed': summary.get('failed', []),
+                'section': rows[0] if rows else None,
+                'priced_candidates': len((merged or {}).get('selected', {})),
+            }
+            emit('MTS_WATCHES_CHECK_SUMMARY ' + json.dumps(
+                diagnostic, ensure_ascii=False
+            ))
+            # Deliberately do not import/call replace_full_store here.
+            return 0 if not summary.get('failed') and rows else 2
+        except Exception:
+            traceback.print_exc()
+            emit('MTS_WATCHES_CHECK_FAILED: diagnostic only; database unchanged')
+            return 2
+        finally:
+            conn.execute('SELECT pg_advisory_unlock(%s)', (LOCK_KEY,))
