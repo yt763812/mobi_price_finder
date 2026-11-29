@@ -55,6 +55,14 @@ def product_rows(product: dict[str, Any], fetched_at: str) -> tuple[list[list[An
     """
     product_id = str(product.get("id") or "").strip()
     name = str(product.get("name") or "").strip()
+    brand = str(product.get("brand_name") or "").strip()
+    # API product names sometimes omit the brand. Preserve known Xiaomi sub-brands.
+    if brand and not name.casefold().startswith(brand.casefold() + " "):
+        is_xiaomi_subbrand = brand.casefold() == "xiaomi" and name.casefold().startswith(
+            ("amazfit ", "poco ", "redmi ")
+        )
+        if not is_xiaomi_subbrand:
+            name = f"{brand} {name}"
     category = str(product.get("category_name") or "").strip()
     if not product_id or not name or not category:
         raise RuntimeError(
