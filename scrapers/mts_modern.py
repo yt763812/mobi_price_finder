@@ -86,6 +86,32 @@ def discover_cards(html: str, page_url: str) -> list[ModernCard]:
             if has_purchase and has_money:
                 found.setdefault(url, ModernCard(name, url))
                 break
+    # Structural fallback: MTS has also rendered the purchase action as
+    # an anchor (rather than a button), and some card wrappers no longer carry
+    # stable CSS classes. Recover only compact product-local blocks containing
+    # BOTH a purchase action and a BYN price; never promote navigation links.
+    if not found:
+        for anchor in main.select('a[href]'):
+            url = _product_link(anchor.get('href', ''), page_url)
+            if not url:
+                continue
+            name = _text(anchor) or ' '.join(str(anchor.get('title', '')).split())
+            if not 7 <= len(name) <= 180:
+                continue
+            for ancestor in list(anchor.parents)[:10]:
+                if ancestor is main or ancestor.name in ('body', 'html'):
+                    break
+                text = _text(ancestor)
+                if len(text) > 1000:
+                    break
+                has_purchase = bool(re.search(
+                    r'\\b(?:купить|в\\s+корзину|добавить\\s+в\\s+корзину)\\b',
+                    text, re.I,
+                ))
+                has_money = bool(re.search(r'\\bBYN\\b|\\bруб\\.', text, re.I))
+                if has_purchase and has_money:
+                    found.setdefault(url, ModernCard(name, url))
+                    break
     return list(found.values())
 
 
