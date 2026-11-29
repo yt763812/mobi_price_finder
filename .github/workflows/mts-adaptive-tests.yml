@@ -6,6 +6,9 @@ on:
       - feature/onliner-review
     paths:
       - "scrapers/mts*.py"
+      - "mts_full_store.py"
+      - "mts_full_store_worker.py"
+      - "bot.py"
       - "tests/test_mts*.py"
       - ".github/workflows/mts-adaptive-tests.yml"
       - "requirements.txt"
