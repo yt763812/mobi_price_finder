@@ -133,6 +133,31 @@ def _request_page(session: requests.Session, api_key: str, page: int, count: int
     )
 
 
+def deduplicate_rows(rows):
+    """Keep the lowest observed cash price for identical comparison keys."""
+    unique = {}
+    duplicate_rows = 0
+    price_conflicts = 0
+    for row in rows:
+        key = tuple(str(value or "").casefold().strip() for value in row[:3])
+        previous = unique.get(key)
+        if previous is None:
+            unique[key] = row
+            continue
+        duplicate_rows += 1
+        if previous[3] != row[3]:
+            price_conflicts += 1
+            log.warning(
+                "MOBISTORE_DUPLICATE_PRICE category=%s model=%s color=%s "
+                "price_a=%s source_a=%s price_b=%s source_b=%s selected=%s",
+                *row[:3], previous[3], previous[4], row[3], row[4],
+                min(previous[3], row[3]),
+            )
+        if row[3] < previous[3]:
+            unique[key] = row
+    return list(unique.values()), duplicate_rows, price_conflicts
+
+
 def collect_catalog(*, count: int = DEFAULT_COUNT) -> dict[str, Any]:
     """Fetch and validate every visible API page; return the legacy catalog contract."""
     api_key = os.getenv("MOBISTORE_API_KEY", "").strip()
@@ -224,18 +249,7 @@ def collect_catalog(*, count: int = DEFAULT_COUNT) -> dict[str, Any]:
 
     # Preserve the legacy worker contract: only products that yielded at least one
     # positive, explicitly supplied price count as priced and processed.
-    unique: dict[tuple[str, str, str], list[Any]] = {}
-    for row in rows:
-        key = tuple(str(value or "").casefold().strip() for value in row[:3])
-        previous = unique.get(key)
-        if previous is not None and float(previous[3]) != float(row[3]):
-            raise RuntimeError(
-                "MobiStore API: конфликт цен для одной модели/категории/расцветки: "
-                f"{row[1]} / {row[2]} ({previous[3]} и {row[3]} BYN)"
-            )
-        unique.setdefault(key, row)
-
-    final_rows = list(unique.values())
+    final_rows, duplicate_rows, price_conflicts = deduplicate_rows(rows)
     if not final_rows or priced_products == 0:
         raise RuntimeError("MobiStore API: не найдено ни одного варианта с положительной priceNal")
 
@@ -244,6 +258,7 @@ def collect_catalog(*, count: int = DEFAULT_COUNT) -> dict[str, Any]:
         "variants_without_cash_price=%s output_rows=%s",
         actual_products, priced_products, priced_variants, skipped_unpriced_variants, len(final_rows),
     )
+    log.info("MOBISTORE_DUPLICATE_SUMMARY duplicate_rows=%s price_conflicts=%s", duplicate_rows, price_conflicts)
     return {
         "rows": final_rows,
         "products_discovered": actual_products,
@@ -253,5 +268,7 @@ def collect_catalog(*, count: int = DEFAULT_COUNT) -> dict[str, Any]:
         "api_pages": expected_pages,
         "api_variants_priced": priced_variants,
         "api_variants_skipped_no_price": skipped_unpriced_variants,
+        "api_duplicate_rows": duplicate_rows,
+        "api_duplicate_price_conflicts": price_conflicts,
         "source": "mobistore_rest_api",
     }
