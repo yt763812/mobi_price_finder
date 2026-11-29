@@ -26,6 +26,16 @@ class ModernTests(unittest.TestCase):
         result = discover_cards(CATALOG,BASE)
         self.assertEqual(len(result),1)
         self.assertEqual(result[0].name,NAME)
+    def test_catalog_structural_fallback_without_button_or_card_class(self):
+        changed_markup = f'''<html><main><div class="new-tile">
+          <a href="{LINK}">{NAME}</a>
+          <span>1219 BYN</span>
+          <a class="purchase-action" href="#">В корзину</a>
+        </div></main></html>'''
+        result = discover_cards(changed_markup, BASE)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].name, NAME)
+
     def test_single_payment_only(self):
         sku, amount, issue = detail_offer(DETAIL,BASE+LINK.lstrip('/'),NAME)
         self.assertIsNone(issue)
