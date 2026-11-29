@@ -102,6 +102,56 @@ class ModernTests(unittest.TestCase):
         self.assertFalse(result.issues)
         self.assertEqual(len(result.products), 2)
 
+
+    def test_unparsed_linked_page_does_not_stop_later_catalogue_pages(self):
+        home = 'https://shop.mts.by/for-home/'
+        name_one = 'Умный домашний прибор модель One'
+        name_three = 'Умный домашний прибор модель Three'
+        url_one = home + 'brand/device-one/'
+        url_three = home + 'brand/device-three/'
+
+        def card(name, url):
+            return f'''<section class="new-tile">
+              <a href="{url}">{name}</a><span>100 BYN</span>
+              <button>Купить</button></section>'''
+
+        page1 = f'''<html><main><div>Показано 1–12 из 36</div>
+          {card(name_one, url_one)}
+          <a href="?page=2">2</a><a href="?page=3">3</a></main></html>'''
+        # Simulate a large HTTP-200 response with pagination but no card markup.
+        page2 = f'''<html><main><div class="catalogue-shell">
+          <div class="empty-content">Каталог загружается</div>
+          <a href="?page=2">2</a><a href="?page=3">3</a>
+          </div></main></html>'''
+        page3 = f'''<html><main>{card(name_three, url_three)}
+          <a href="?page=2">2</a><a href="?page=3">3</a></main></html>'''
+        detail_one = f'''<html><main><h1>{name_one}</h1><div>Код товара: SKU-ONE</div>
+          <section><b>Единый платеж</b><span>100 BYN</span></section></main></html>'''
+        detail_three = f'''<html><main><h1>{name_three}</h1><div>Код товара: SKU-THREE</div>
+          <section><b>Единый платеж</b><span>100 BYN</span></section></main></html>'''
+
+        class BrokenPageFetcher:
+            def __init__(self):
+                self.calls = []
+            def get(self, url):
+                self.calls.append(url)
+                if url == home: return page1
+                if url == home + '?page=2': return page2
+                if url == home + '?page=3': return page3
+                if url == url_one: return detail_one
+                if url == url_three: return detail_three
+                raise AssertionError(f'Unexpected URL: {url}')
+
+        fetcher = BrokenPageFetcher()
+        result = crawl_mts_catalog(fetcher, home, 'home_all', max_pages=5)
+        self.assertIn(home + '?page=3', fetcher.calls)
+        self.assertEqual(result.pages, 2)  # pages 1 and 3 contained recognised products
+        self.assertEqual(result.cards, 2)
+        self.assertEqual(len(result.products), 2)
+        self.assertTrue(result.incomplete)  # page 2 remains an explicit coverage gap
+        self.assertTrue(any('page 2 returned no recognised products' in item
+                            for item in result.pagination_anomalies))
+
     def test_single_payment_only(self):
         sku, amount, issue = detail_offer(DETAIL,BASE+LINK.lstrip('/'),NAME)
         self.assertIsNone(issue)
