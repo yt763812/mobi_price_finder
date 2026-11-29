@@ -59,6 +59,10 @@ def enqueue(user_id):
     try:
         with connect() as conn:
             row = conn.execute('INSERT INTO onliner_jobs(started_by) VALUES (%s) RETURNING id', (user_id,)).fetchone()
+            # Review items belong to one sync session only. A new session starts
+            # with an empty queue; do not accumulate stale candidates across runs.
+            conn.execute('DELETE FROM onliner_decisions')
+            deleted = conn.execute('DELETE FROM onliner_candidates').rowcount
             return row['id'], True
     except psycopg.errors.UniqueViolation:
         with connect() as conn:
