@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from scrapers.mts_adaptive import inspect_catalogue_response, fetch_catalogue_page
+from scrapers.mts_adaptive import (\n    inspect_catalogue_response, fetch_catalogue_page,\n    inspect_unparsed_catalogue_page,\n)
 
 BASE = "https://shop.mts.by/phones/"
 
@@ -31,6 +31,30 @@ class AdaptiveMtsTests(unittest.TestCase):
         self.assertEqual(result["linked_pages"], [2])
         self.assertFalse(result["blocked"])
         self.assertTrue(result["fingerprint"])
+
+
+    def test_forensic_diagnostics_capture_product_links_and_preorder_dom(self):
+        html = """<html><head><title>For home</title></head><body><main>
+          <section class="catalog-tile" data-status="preorder">
+            <a href="/for-home/kitchen/device-model-x/">
+              <img src="/x.jpg" alt="Умное устройство модель X">
+            </a>
+            <div class="availability"><span aria-label="Оформить предзаказ">
+              Предзаказ
+            </span></div>
+          </section>
+          <script type="application/ld+json">{"@type":"Product","name":"Device X"}</script>
+          <a href="?page=18">18</a>
+        </main></body></html>"""
+        result = inspect_unparsed_catalogue_page(html, "https://shop.mts.by/for-home/?page=17")
+        self.assertEqual(result["title"], "For home")
+        self.assertEqual(result["product_like_link_count"], 1)
+        self.assertIn("/for-home/kitchen/device-model-x/", result["product_like_links"][0]["url"])
+        self.assertTrue(result["product_like_links"][0]["ancestor_chain"][0]["preorder_marker"]
+                        or any(x["preorder_marker"]
+                               for x in result["product_like_links"][0]["ancestor_chain"]))
+        self.assertTrue(result["preorder_marker_nodes"])
+        self.assertTrue(result["json_state_scripts"])
 
     def test_detects_challenge(self):
         result = inspect_catalogue_response(
