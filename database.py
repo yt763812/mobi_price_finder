@@ -29,7 +29,7 @@ def init_db():
                     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                     name TEXT NOT NULL UNIQUE,
                     telegram_user_id BIGINT UNIQUE,
-                    validity_hours INTEGER NOT NULL DEFAULT 72
+                    validity_hours INTEGER NOT NULL DEFAULT 168
                         CHECK (validity_hours > 0),
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
@@ -76,6 +76,19 @@ def init_db():
             )""")
             cur.execute("""INSERT INTO app_settings (key, value)
                 VALUES ('usd_byn_rate', '3.01') ON CONFLICT (key) DO NOTHING""")
+            # New default: supplier offers remain searchable for one week.
+            # Run the legacy 72h -> 168h migration once; never overwrite later
+            # per-supplier choices on subsequent bot restarts.
+            cur.execute("ALTER TABLE suppliers ALTER COLUMN validity_hours SET DEFAULT 168")
+            cur.execute("""
+                INSERT INTO app_settings (key, value)
+                VALUES ('supplier_validity_default_week_migration', 'done')
+                ON CONFLICT (key) DO NOTHING
+                RETURNING key
+            """)
+            if cur.fetchone():
+                cur.execute("UPDATE suppliers SET validity_hours = 168")
+
             cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS ram_gb INTEGER")
             cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(16,2) CHECK (wholesale_price IS NULL OR wholesale_price > 0)")
             cur.execute("""
@@ -96,7 +109,7 @@ def init_db():
         pass
 
 
-def add_supplier(name, telegram_user_id=None, validity_hours=72):
+def add_supplier(name, telegram_user_id=None, validity_hours=168):
     """Return an existing or new supplier ID; don't silently reassign Telegram IDs."""
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Supplier name is required")
@@ -296,6 +309,23 @@ def get_supplier(supplier_id):
         with conn.cursor() as cur:
             cur.execute("SELECT id, name, validity_hours, currency, tax_status, last_price_import_at, delivery_workdays FROM suppliers WHERE id=%s", (supplier_id,))
             return cur.fetchone()
+
+
+
+def set_supplier_validity(supplier_id, validity_hours):
+    """Set offer freshness for one supplier: 1 week, 2 weeks, or 30 days."""
+    allowed_hours = (168, 336, 720)
+    if not isinstance(validity_hours, int) or isinstance(validity_hours, bool) or validity_hours not in allowed_hours:
+        raise ValueError('Срок действия прайса должен быть 1 неделя, 2 недели или 1 месяц.')
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                'UPDATE suppliers SET validity_hours=%s WHERE id=%s',
+                (validity_hours, supplier_id),
+            )
+            if cur.rowcount != 1:
+                raise ValueError('Поставщик не найден.')
+    return get_supplier(supplier_id)
 
 
 def rename_supplier(supplier_id, new_name):
