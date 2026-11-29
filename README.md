@@ -27,3 +27,28 @@ DATABASE_URL=... python scrape_cli.py --shop mts --category smartphones
 4. Extend the bot search layer to join normalized online prices with supplier offers (distinguish public retail / B2B-verified).
 5. Add bounded scheduler (twice daily), failed-run logging and monitoring.
 6. DNS and NSV category routes need concrete confirmation before enablement.
+
+## Onlíner review: MobiStore REST API source
+
+The Onlíner comparison worker now uses the MobiStore REST API by default instead of browser-based catalog scraping.
+
+Set these variables on the **Worker service** (never commit the API key):
+
+```env
+MOBISTORE_API_KEY=<API key issued by MobiStore>
+MOBISTORE_SOURCE=api
+```
+
+The importer requests `https://mobistore.by/rest/products` with `count=100`, `visible=1`, and sequential `page` values, using the `X-Api-Key` header. It exhausts every advertised page and checks the final unique product count against the API pagination metadata before returning a catalog.
+
+Only positive `variants[].priceNal` values are used. `priceBeznal` is intentionally ignored; `0.00`, `null`, and invalid cash prices are excluded. Each priced variant becomes a legacy-compatible comparison row with its product/variant IDs recorded in the price provenance. The existing Onlíner matching, review workflow, and publication-disabled behavior remain unchanged.
+
+Failures, duplicate product IDs, inconsistent pagination, missing required product fields, or conflicting prices fail the job closed; an incomplete snapshot is not sent to administrator review.
+
+The previous browser parser remains available only as an explicit temporary fallback with `MOBISTORE_SOURCE=web`. API mode is the default; a missing/invalid API key does not silently fall back to scraping.
+
+Run importer unit tests with:
+
+```bash
+python -m unittest onliner.test_mobistore_api -v
+```
