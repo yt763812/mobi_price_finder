@@ -94,6 +94,7 @@ def inspect_unparsed_catalogue_page(html, page_url, max_candidates=8):
     purchase_re = re.compile(r"купить|в корзину|добавить|заказать", re.I)
 
     candidates = []
+    product_like_link_count = 0
     for anchor in main.select("a[href]"):
         href = anchor.get("href", "")
         absolute = urljoin(page_url, href)
@@ -105,6 +106,7 @@ def inspect_unparsed_catalogue_page(html, page_url, max_candidates=8):
                 or len(parts) < 3):
             continue
 
+        product_like_link_count += 1
         anchor_label = " ".join(anchor.get_text(" ", strip=True).split())
         if len(anchor_label) > 180:
             anchor_label = anchor_label[:177] + "..."
@@ -177,7 +179,7 @@ def inspect_unparsed_catalogue_page(html, page_url, max_candidates=8):
         "title": title,
         "main_text_excerpt": main_text[:500],
         "anchor_count": len(main.select("a[href]")),
-        "product_like_link_count": len(candidates),
+        "product_like_link_count": product_like_link_count,
         "product_like_links": candidates,
         "preorder_marker_nodes": preorder_nodes,
         "json_state_scripts": json_scripts,
