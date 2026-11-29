@@ -88,11 +88,11 @@ async def process(job_id):
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
     log.info('Job %s completed: %s',job_id,summary)
     parser_summary = summary.get('parser', {})
-    notify(f'✅ Сверка Onlíner #{job_id} завершена.\\n'
-           f'Позиций в прайс-листе Onlíner: {summary["onliner_positions_total"]}.\\n'
-           f'Товарных карточек MobiStore: {parser_summary.get("products_discovered", 0)}.\\n'
-           f'Вариантов MobiStore с ценой: {parser_summary.get("api_variants_priced", 0)}.\\n'
-           f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\\n'
+    notify(f'✅ Сверка Onlíner #{job_id} завершена.\n'
+           f'Позиций в прайс-листе Onlíner: {summary["onliner_positions_total"]}.\n'
+           f'Товарных карточек MobiStore: {parser_summary.get("products_discovered", 0)}.\n'
+           f'Вариантов MobiStore с ценой: {parser_summary.get("api_variants_priced", 0)}.\n'
+           f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
            'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')
 
 
