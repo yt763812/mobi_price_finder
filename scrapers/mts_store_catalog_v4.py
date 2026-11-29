@@ -16,7 +16,7 @@ from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit, parse_qsl, url
 from scrapers.mts import CardsParser, read_price
 from scrapers.mts_crawl import PaginationLinks, page_number
 from scrapers.mts_modern import discover_cards, detail_offer, _product_link
-from scrapers.mts_adaptive import fetch_catalogue_page
+from scrapers.mts_adaptive import fetch_catalogue_page, inspect_unparsed_catalogue_page
 
 CRAWLER_VERSION = "mts-v4.3-adaptive-response-recovery-20261129"
 
@@ -402,6 +402,18 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
                             if urljoin(page_url, c.url or '') not in excluded_urls]
             modern = [c for c in modern if c.url not in excluded_urls]
             if not parser.cards and not modern and not preorders and not graded_urls:
+                if category == 'home_all':
+                    forensic = inspect_unparsed_catalogue_page(html, page_url)
+                    print(
+                        'MTS_UNPARSED_PAGE_FORENSICS ' +
+                        __import__('json').dumps({
+                            'section': category,
+                            'page': n,
+                            'fingerprint': response_diagnostics['fingerprint'],
+                            **forensic,
+                        }, ensure_ascii=False),
+                        flush=True,
+                    )
                 # A terminal blank page is valid only when it follows consecutive,
                 # populated pages and there is independent evidence it is the end.
                 # An explicit advertised next page inside a known range must NEVER
