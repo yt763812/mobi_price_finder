@@ -136,7 +136,7 @@ def discover_catalogue_preorders(html, page_url):
     """
     soup = BeautifulSoup(html, 'lxml')
     main = soup.select_one('main') or soup.select_one('[role=main]') or soup
-    preorder_word = re.compile(r'\\bпредзаказ\\w*\\b', re.I)
+    preorder_word = re.compile(r'\bпредзаказ\w*\b', re.I)
     found = {}
 
     def product_links(container):
