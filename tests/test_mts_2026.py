@@ -1,4 +1,5 @@
 import unittest
+from mts_full_store import partition_detail_issues
 from decimal import Decimal
 from scrapers.mts_modern import discover_cards, detail_offer
 from scrapers.mts_store_catalog_v4 import crawl_mts_catalog, discover_catalogue_preorders
@@ -20,6 +21,37 @@ class FakeFetcher:
         if url == BASE: return CATALOG
         if url.endswith('gray/'): return DETAIL
         raise AssertionError(url)
+
+
+class FullStore404PolicyTests(unittest.TestCase):
+    def test_two_stale_detail_404s_allowed_for_147_card_category(self):
+        issues = [
+            ('SKU-X', 'detail HTTP/parse failure: HTTPError: HTTP Error 404: Not Found'),
+            ('SKU-Y', 'detail HTTP/parse failure: HTTPError: HTTP Error 404: Not Found'),
+        ]
+        missing, blocking = partition_detail_issues(issues, 147)
+        self.assertEqual(len(missing), 2)
+        self.assertEqual(blocking, [])
+
+    def test_non_404_issue_still_blocks_even_with_404_allowance(self):
+        issues = [
+            ('SKU-X', 'detail HTTP/parse failure: HTTPError: HTTP Error 404: Not Found'),
+            ('SKU-Y', 'detail HTTP/parse failure: HTTPError: HTTP Error 404: Not Found'),
+            ('SKU-Z', 'detail HTTP/parse failure: URLError: timed out'),
+        ]
+        missing, blocking = partition_detail_issues(issues, 147)
+        self.assertEqual(len(missing), 0)
+        self.assertEqual(len(blocking), 3)
+
+    def test_fourth_404_exceeds_capped_allowance(self):
+        issues = [
+            (f'SKU-{i}', 'detail HTTP/parse failure: HTTPError: HTTP Error 404: Not Found')
+            for i in range(4)
+        ]
+        missing, blocking = partition_detail_issues(issues, 147)
+        self.assertEqual(missing, [])
+        self.assertEqual(len(blocking), 4)
+
 
 class ModernTests(unittest.TestCase):
     def test_catalog_finds_product_not_nav(self):
