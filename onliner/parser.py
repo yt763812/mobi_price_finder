@@ -8,7 +8,7 @@ Only a price explicitly displayed after choosing a configuration is accepted.
 An option with no separately verifiable price is excluded, not extrapolated.
 """
 from __future__ import annotations
-import asyncio, csv, json, re, sys
+import asyncio, csv, json, os, re, sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -464,7 +464,7 @@ def write_xlsx(records, destination=OUT, headers=None):
     with ZipFile(destination,'w',ZIP_DEFLATED) as z:
         for name,data in [('[Content_Types].xml',ct),('_rels/.rels',rootrels),('xl/workbook.xml',book),('xl/_rels/workbook.xml.rels',bookrels),('xl/worksheets/sheet1.xml',ws),('xl/styles.xml',styles)]:z.writestr(name,data)
 
-async def collect_catalog(*, persist=False):
+async def _collect_catalog_web(*, persist=False):
     async with async_playwright() as p:
         browser=await p.chromium.launch(headless=True)
         context=await browser.new_context(locale='ru-RU',viewport={'width':1440,'height':900})
@@ -539,5 +539,18 @@ async def collect_catalog(*, persist=False):
     count_colors=sum(1 for row in unique.values() if row[2])
     print(f'DONE: {len(unique)} rows, {count_colors} color variants, {problems} cases require review',flush=True)
     return {'rows': list(unique.values()), 'products_discovered': len(products), 'products_priced': len(priced), 'products_processed': done, 'problems': problems}
+
+async def collect_catalog(*, persist=False):
+    """Load MobiStore through REST API by default; browser parsing is opt-in fallback."""
+    source = os.getenv('MOBISTORE_SOURCE', 'api').strip().lower()
+    if source == 'api':
+        from .mobistore_api import collect_catalog as collect_api
+        result = await asyncio.to_thread(collect_api)
+        if persist:
+            write_xlsx(result['rows'])
+        return result
+    if source == 'web':
+        return await _collect_catalog_web(persist=persist)
+    raise RuntimeError("MOBISTORE_SOURCE должен быть 'api' или 'web'")
 
 if __name__=='__main__':asyncio.run(collect_catalog(persist=True))
