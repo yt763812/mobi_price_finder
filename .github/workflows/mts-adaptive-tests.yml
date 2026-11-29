@@ -39,6 +39,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+      - name: Compile changed Python modules
+        run: |
+          python -m py_compile bot.py mts_full_store.py mts_full_store_worker.py scrapers/mts_store_catalog_v4.py
       - name: Run MTS and parser regression tests
         run: |
           python -m unittest -v \
