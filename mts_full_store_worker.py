@@ -58,3 +58,45 @@ def run_full_store(max_pages=100, report=None):
             return 2
         finally:
             conn.execute('SELECT pg_advisory_unlock(%s)', (LOCK_KEY,))
+
+
+def run_home_check(max_pages=100, report=None):
+    """Read-only crawl of home_all only; never invokes the snapshot writer."""
+    import psycopg
+    from web_worker import LOCK_KEY
+
+    dsn = os.environ['DATABASE_URL']
+
+    def emit(message):
+        print(message, flush=True)
+        if report:
+            report(message)
+
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=10) as conn:
+        if not conn.execute('SELECT pg_try_advisory_lock(%s)', (LOCK_KEY,)).fetchone()[0]:
+            emit('MTS: другой сбор уже выполняется')
+            return 3
+        try:
+            from mts_full_store import collect_full_store
+            merged, summary = collect_full_store(
+                max_pages=max_pages, emit=emit, sections=('home_all',)
+            )
+            home_rows = [row for row in summary.get('sections', [])
+                         if row.get('section') == 'home_all']
+            diagnostic = {
+                'mode': 'read_only_home_all',
+                'failed': summary.get('failed', []),
+                'section': home_rows[0] if home_rows else None,
+                'priced_candidates': len((merged or {}).get('selected', {})),
+            }
+            emit('MTS_HOME_CHECK_SUMMARY ' + __import__('json').dumps(
+                diagnostic, ensure_ascii=False
+            ))
+            # Deliberately do not import/call replace_full_store here.
+            return 0 if not summary.get('failed') and home_rows else 2
+        except Exception:
+            traceback.print_exc()
+            emit('MTS_HOME_CHECK_FAILED: diagnostic only; database unchanged')
+            return 2
+        finally:
+            conn.execute('SELECT pg_advisory_unlock(%s)', (LOCK_KEY,))
