@@ -52,3 +52,7 @@ Run importer unit tests with:
 ```bash
 python -m unittest onliner.test_mobistore_api -v
 ```
+
+### Onliner review queue lifecycle
+
+Each new Onliner sync starts a fresh review session. When a new job is successfully enqueued, the previous session's pending candidates and decision records are cleared in the same database transaction. The review queue therefore contains only positions from the current sync; candidate totals are not cumulative across sessions. The completion notification reports Onliner position count, MobiStore product-card count, priced MobiStore variants, and current-session candidate/review counts.
