@@ -27,7 +27,7 @@ from database import (
     add_supplier, get_supplier, get_supplier_offers, get_offers, search_offers, init_db, list_suppliers,
     save_price_list, save_excel_rows, update_supplier_settings, rename_supplier, delete_supplier,
     get_excel_profiles, save_excel_profiles, export_supplier_offers,
-    get_usd_byn_rate, set_usd_byn_rate, set_supplier_delivery_days,
+    get_usd_byn_rate, set_usd_byn_rate, set_supplier_delivery_days, set_supplier_validity,
 )
 from product_parser import parse_product, section_brand, contextual_name
 from excel_importer import (inspect_xlsx, extract_xlsx, MAX_FILE_BYTES,
@@ -381,9 +381,14 @@ def _delivery_date(days):
     return day.strftime('%d.%m.%Y')
 
 
+def _validity_label(hours):
+    return {168: '1 неделя', 336: '2 недели', 720: '1 месяц'}.get(hours, f'{hours} ч.')
+
+
 def _supplier_title(supplier):
     return (f"{supplier['name']}\n"
             f"🕒 Последний прайс: {_price_import_time(supplier.get('last_price_import_at'))}\n"
+            f"⌛ Срок действия прайса: {_validity_label(supplier.get('validity_hours', 168))}\n"
             f"🚚 Доставка: {_delivery_label(supplier.get('delivery_workdays'))}")
 
 
@@ -403,6 +408,7 @@ def supplier_manage_keyboard(supplier, can_delete=True):
         buttons.append([InlineKeyboardButton("🗑 Удалить", callback_data=f"supplier:delete:{sid}")])
     buttons += [
         [InlineKeyboardButton("📥 Выгрузить прайс (Excel)", callback_data=f"supplier:export:{sid}")],
+        [InlineKeyboardButton(f"⌛ Срок прайса: {_validity_label(supplier.get('validity_hours', 168))}", callback_data=f"supplier:validity:{sid}")],
         [InlineKeyboardButton("⚙️ Валюта, НДС и доставка", callback_data=f"supplier:settings:{sid}")],
         [InlineKeyboardButton("👥 Все поставщики", callback_data="nav:suppliers")],
     ]
@@ -414,6 +420,23 @@ def supplier_delete_keyboard(sid):
         [InlineKeyboardButton("🗑 Да, удалить с товарами", callback_data=f"supplier:confirm_delete:{sid}")],
         [InlineKeyboardButton("↩️ Отмена", callback_data=f"supplier:cancel_delete:{sid}")],
     ])
+
+
+
+def supplier_validity_keyboard(supplier):
+    sid = supplier['id']
+    current = supplier.get('validity_hours', 168)
+    options = [
+        (168, '1 неделя'),
+        (336, '2 недели'),
+        (720, '1 месяц'),
+    ]
+    buttons = [[InlineKeyboardButton(
+        ('✅ ' if current == hours else '') + label,
+        callback_data=f'setvalidity:{sid}:{hours}',
+    )] for hours, label in options]
+    buttons.append([InlineKeyboardButton('↩️ Назад', callback_data=f'supplier:back:{sid}')])
+    return InlineKeyboardMarkup(buttons)
 
 
 def settings_keyboard(supplier):
@@ -1060,6 +1083,38 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif operation == 'settings':
             context.user_data['supplier_id'] = sid
             await query.message.reply_text(f"⚙️ {s['name']}", reply_markup=settings_keyboard(s))
+        elif operation == 'validity':
+            await query.message.reply_text(
+                f"⌛ Срок действия прайса для «{s['name']}»\\n"
+                f"Сейчас: {_validity_label(s.get('validity_hours', 168))}\\n"
+                "Выбери новый срок:",
+                reply_markup=supplier_validity_keyboard(s),
+            )
+        elif operation == 'back':
+            await query.message.reply_text(
+                f"✅ Поставщик:\\n{_supplier_title(s)}",
+                reply_markup=supplier_manage_keyboard(s, allowed(update)),
+            )
+    elif action.startswith('setvalidity:'):
+        _, raw_sid, raw_hours = action.split(':', 2)
+        if not raw_sid.isdigit() or not raw_hours.isdigit():
+            return
+        sid, hours = int(raw_sid), int(raw_hours)
+        supplier = get_supplier(sid)
+        if not supplier:
+            await query.message.reply_text('Поставщик не найден.')
+            return
+        try:
+            supplier = set_supplier_validity(sid, hours)
+        except ValueError as exc:
+            await query.message.reply_text(str(exc))
+            return
+        await query.message.reply_text(
+            f"✅ Для «{supplier['name']}» установлен срок действия прайса: "
+            f"{_validity_label(supplier['validity_hours'])}.\\n"
+            "Новые настройки применяются к поиску сохранённых предложений.",
+            reply_markup=supplier_manage_keyboard(supplier, allowed(update)),
+        )
     elif action.startswith('settings:delivery:'):
         sid = int(action.rsplit(':', 1)[1])
         supplier = get_supplier(sid)
