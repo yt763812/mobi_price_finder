@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 from scrapers.mts_modern import discover_cards, detail_offer
-from scrapers.mts_store_catalog_v4 import crawl_mts_catalog
+from scrapers.mts_store_catalog_v4 import crawl_mts_catalog, discover_catalogue_preorders
 
 BASE = 'https://shop.mts.by/phones/'
 NAME = 'Смартфон Samsung Galaxy A57 (A576) 8/256GB серый'
@@ -35,6 +35,72 @@ class ModernTests(unittest.TestCase):
         result = discover_cards(changed_markup, BASE)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0].name, NAME)
+
+
+    def test_preorder_detector_handles_nested_changed_cta_and_duplicate_links(self):
+        preorder_html = f'''<html><main><section class="new-product-card">
+          <a href="{LINK}"><img src="/image.jpg" alt="{NAME}"></a>
+          <a href="{LINK}"><strong>{NAME}</strong></a>
+          <div class="availability"><button aria-label="Оформить предзаказ">
+            <span>Оформить предзаказ</span>
+          </button></div>
+          <span>1219 BYN</span>
+        </section></main></html>'''
+        found = discover_catalogue_preorders(preorder_html, BASE)
+        self.assertEqual(set(found), {BASE.rstrip('/') + LINK})
+
+    def test_home_catalogue_continues_after_preorder_only_page(self):
+        home = 'https://shop.mts.by/for-home/'
+        p1 = 'https://shop.mts.by/for-home/brand/home-device-one/'
+        p2 = 'https://shop.mts.by/for-home/brand/home-device-preorder/'
+        p3 = 'https://shop.mts.by/for-home/brand/home-device-three/'
+        names = {
+            p1: 'Устройство для дома модель One',
+            p2: 'Устройство для дома модель Preorder',
+            p3: 'Устройство для дома модель Three',
+        }
+
+        def listing(url, name, link, cta='Купить'):
+            return f'''<html><main><div class="product-tile">
+              <a href="{link}">{name}</a><span>100 BYN</span>
+              <button>{cta}</button>
+            </div></main></html>'''
+
+        page1 = f'''<html><main><div>Показано 1–12 из 36</div>
+          <div class="product-tile"><a href="{p1}">{names[p1]}</a>
+          <span>100 BYN</span><button>Купить</button></div>
+          <a href="?page=2">2</a></main></html>'''
+        page2 = f'''<html><main><section class="new-card">
+          <a href="{p2}">{names[p2]}</a><span>100 BYN</span>
+          <button aria-label="Оформить предзаказ"><span>Оформить предзаказ</span></button>
+          </section></main></html>'''
+        page3 = listing(home, names[p3], p3)
+        details = {
+            p1: f'''<html><main><h1>{names[p1]}</h1><div>Код товара: SKU-ONE</div>
+              <section><b>Единый платеж</b><span>100 BYN</span></section></main></html>''',
+            p3: f'''<html><main><h1>{names[p3]}</h1><div>Код товара: SKU-THREE</div>
+              <section><b>Единый платеж</b><span>100 BYN</span></section></main></html>''',
+        }
+
+        class HomeFetcher:
+            def get(self, url):
+                if url == home:
+                    return page1
+                if url == home + '?page=2':
+                    return page2
+                if url == home + '?page=3':
+                    return page3
+                if url in details:
+                    return details[url]
+                raise AssertionError(f'Unexpected URL: {url}')
+
+        result = crawl_mts_catalog(HomeFetcher(), home, 'home_all', max_pages=5)
+        self.assertEqual(result.pages, 3)
+        self.assertEqual(result.cards, 3)
+        self.assertEqual(result.preorder_skipped, 1)
+        self.assertFalse(result.incomplete)
+        self.assertFalse(result.issues)
+        self.assertEqual(len(result.products), 2)
 
     def test_single_payment_only(self):
         sku, amount, issue = detail_offer(DETAIL,BASE+LINK.lstrip('/'),NAME)
