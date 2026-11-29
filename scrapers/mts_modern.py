@@ -77,7 +77,7 @@ def discover_cards(html: str, page_url: str) -> list[ModernCard]:
     # price. Do not classify "Под заказ" as preorder here.
     for tile in main.select('.catalog__item'):
         tile_text = _text(tile)
-        if not re.search(r'\\bBYN\\b|\\bруб\\.?', tile_text, re.I):
+        if not re.search(r'\bBYN\b|\bруб\.?', tile_text, re.I):
             continue
         for anchor in tile.select('a[href]'):
             url = _product_link(anchor.get('href', ''), page_url)
