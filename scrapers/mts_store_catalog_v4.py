@@ -402,7 +402,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
                             if urljoin(page_url, c.url or '') not in excluded_urls]
             modern = [c for c in modern if c.url not in excluded_urls]
             if not parser.cards and not modern and not preorders and not graded_urls:
-                if category == 'home_all':
+                if category in {'home_all', 'watches'}:
                     forensic = inspect_unparsed_catalogue_page(html, page_url)
                     print(
                         'MTS_UNPARSED_PAGE_FORENSICS ' +
