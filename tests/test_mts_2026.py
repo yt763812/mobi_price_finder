@@ -48,7 +48,7 @@ class FullStore404PolicyTests(unittest.TestCase):
             (f'SKU-{i}', 'detail HTTP/parse failure: HTTPError: HTTP Error 404: Not Found')
             for i in range(4)
         ]
-        missing, blocking = partition_detail_issues(issues, 147)
+        missing, blocking = partition_detail_issues(issues, 350)
         self.assertEqual(missing, [])
         self.assertEqual(len(blocking), 4)
 
