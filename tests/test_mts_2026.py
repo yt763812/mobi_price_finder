@@ -40,8 +40,8 @@ class FullStore404PolicyTests(unittest.TestCase):
             ('SKU-Z', 'detail HTTP/parse failure: URLError: timed out'),
         ]
         missing, blocking = partition_detail_issues(issues, 147)
-        self.assertEqual(len(missing), 0)
-        self.assertEqual(len(blocking), 3)
+        self.assertEqual(len(missing), 2)
+        self.assertEqual(len(blocking), 1)
 
     def test_fourth_404_exceeds_capped_allowance(self):
         issues = [
