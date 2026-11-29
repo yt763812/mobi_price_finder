@@ -186,8 +186,8 @@ def build(shop,online,aliases):
 CATEGORY_MAP={
  'mobilnye-telefony':'smartphone','мобильные телефоны':'smartphone',
  'planshety':'tablet','планшеты':'tablet',
- 'umnye-chasy-i-braslety':'watch','умные часы и браслеты':'watch',
- 'naushniki':'headphones','наушники и гарнитуры':'headphones',
+ 'umnye-chasy-i-braslety':'watch','умные часы и браслеты':'watch','умные часы':'watch','фитнес-браслеты':'watch',
+ 'naushniki':'headphones','наушники и гарнитуры':'headphones','наушники':'headphones',
  'noutbuki':'laptop','ноутбуки':'laptop',
  'portativnye-kolonki':'speaker','портативные колонки':'speaker',
  'ekshen-kamery':'camera','экшен-камеры':'camera',
