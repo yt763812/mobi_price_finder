@@ -77,3 +77,108 @@ def fetch_catalogue_page(fetcher, url, catalogue_url, retries=2, backoff=1.5):
         f"fingerprint={last_diagnostics['fingerprint']}, "
         f"title={last_diagnostics['title']!r})"
     )
+
+
+def inspect_unparsed_catalogue_page(html, page_url, max_candidates=8):
+    """Collect compact DOM evidence when a catalogue page has no parsed cards.
+
+    This is diagnostic only: it never promotes links to products or prices.
+    Candidate URLs are restricted to the MTS host and product-like paths.
+    """
+    from urllib.parse import urlsplit
+
+    raw = html if isinstance(html, str) else str(html or "")
+    soup = BeautifulSoup(raw, "lxml")
+    main = soup.select_one("main") or soup.select_one('[role="main"]') or soup
+    preorder_re = re.compile(r"предзаказ|предзаказать|ожидается|скоро в продаже", re.I)
+    purchase_re = re.compile(r"купить|в корзину|добавить|заказать", re.I)
+
+    candidates = []
+    for anchor in main.select("a[href]"):
+        href = anchor.get("href", "")
+        absolute = urljoin(page_url, href)
+        parsed = urlsplit(absolute)
+        root = urlsplit(page_url)
+        parts = [part for part in parsed.path.split("/") if part]
+        if (parsed.scheme != "https" or parsed.hostname != "shop.mts.by"
+                or parsed.hostname != root.hostname or parsed.query or parsed.fragment
+                or len(parts) < 3):
+            continue
+
+        anchor_label = " ".join(anchor.get_text(" ", strip=True).split())
+        if len(anchor_label) > 180:
+            anchor_label = anchor_label[:177] + "..."
+        chain = []
+        node = anchor
+        for _ in range(6):
+            if node is None or node is main or node.name in ("body", "html"):
+                break
+            node_text = " ".join(node.get_text(" ", strip=True).split())
+            attrs = {}
+            for key in ("class", "id", "role", "aria-label", "title",
+                        "data-testid", "data-availability", "data-status",
+                        "data-action"):
+                value = node.get(key)
+                if value:
+                    attrs[key] = value if isinstance(value, str) else " ".join(value)
+            chain.append({
+                "tag": node.name,
+                "attrs": attrs,
+                "text": node_text[:240],
+                "preorder_marker": bool(preorder_re.search(node_text + " " + " ".join(map(str, attrs.values())))),
+                "purchase_marker": bool(purchase_re.search(node_text + " " + " ".join(map(str, attrs.values())))),
+            })
+            node = node.parent
+
+        candidates.append({
+            "url": absolute,
+            "anchor_text": anchor_label,
+            "anchor_title": (anchor.get("title") or anchor.get("aria-label") or "")[:160],
+            "ancestor_chain": chain,
+        })
+        if len(candidates) >= max_candidates:
+            break
+
+    preorder_nodes = []
+    for node in main.find_all(["button", "a", "span", "div", "p", "strong"]):
+        attrs = " ".join(str(node.get(key, "")) for key in (
+            "aria-label", "title", "data-availability", "data-status", "data-action"
+        ))
+        label = " ".join(node.get_text(" ", strip=True).split())
+        if preorder_re.search(label + " " + attrs):
+            preorder_nodes.append({
+                "tag": node.name,
+                "class": " ".join(node.get("class", []))[:160],
+                "label": (label or attrs)[:180],
+            })
+            if len(preorder_nodes) >= 8:
+                break
+
+    json_scripts = []
+    for script in soup.find_all("script"):
+        script_type = str(script.get("type", "")).lower()
+        script_id = str(script.get("id", ""))
+        if "json" in script_type or "state" in script_id.lower() or "product" in script_id.lower():
+            body = script.string or script.get_text(" ", strip=True)
+            if body:
+                json_scripts.append({
+                    "type": script_type[:80],
+                    "id": script_id[:80],
+                    "bytes": len(body.encode("utf-8", errors="replace")),
+                    "mentions_product": bool(re.search(r"product|товар|sku|offer", body, re.I)),
+                    "mentions_preorder": bool(preorder_re.search(body)),
+                })
+            if len(json_scripts) >= 8:
+                break
+
+    title = soup.title.get_text(" ", strip=True)[:160] if soup.title else ""
+    main_text = " ".join(main.stripped_strings)
+    return {
+        "title": title,
+        "main_text_excerpt": main_text[:500],
+        "anchor_count": len(main.select("a[href]")),
+        "product_like_link_count": len(candidates),
+        "product_like_links": candidates,
+        "preorder_marker_nodes": preorder_nodes,
+        "json_state_scripts": json_scripts,
+    }
