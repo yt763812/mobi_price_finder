@@ -67,7 +67,7 @@ class InvalidHTMLResponse(RuntimeError):
 
 
 _BLOCKED_HTML = re.compile(
-    r'(?is)(?:<title[^>]*>\\s*(?:access denied|just a moment|verification required|'
+    r'(?is)(?:<title[^>]*>\s*(?:access denied|just a moment|verification required|'
     r'checking your browser|доступ запрещ[её]н|проверка браузера)[^<]*</title>)|'
     r'(?:cf-challenge|challenge-platform|captcha-container|verify you are human|'
     r'checking your browser|доступ запрещ[её]н|проверка браузера)'
