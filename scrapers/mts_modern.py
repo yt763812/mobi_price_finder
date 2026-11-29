@@ -68,6 +68,31 @@ def discover_cards(html: str, page_url: str) -> list[ModernCard]:
     soup = BeautifulSoup(html, 'lxml')
     main = soup.select_one('main') or soup.select_one('[role=main]') or soup
     found = {}
+
+    # Legacy MTS home-goods catalogue generation (2026): product tiles use
+    # .catalog__item with .catalog__img/.catalog__title links. Availability is
+    # commonly rendered as "Под заказ", without a buy button. Such a tile is
+    # still a product candidate when it has a product URL and a visible price;
+    # the detail page remains the authority for SKU and exact single-payment
+    # price. Do not classify "Под заказ" as preorder here.
+    for tile in main.select('.catalog__item'):
+        tile_text = _text(tile)
+        if not re.search(r'\\bBYN\\b|\\bруб\\.?', tile_text, re.I):
+            continue
+        for anchor in tile.select('a[href]'):
+            url = _product_link(anchor.get('href', ''), page_url)
+            if not url:
+                continue
+            classes = set(anchor.get('class', []))
+            name = (_text(anchor)
+                    or anchor.get('aria-label', '')
+                    or anchor.get('title', '')
+                    or '')
+            if not name and 'catalog__img' not in classes:
+                continue
+            if not 7 <= len(name.strip()) <= 180:
+                continue
+            found.setdefault(url, ModernCard(name.strip(), url))
     for anchor in main.select('a[href]'):
         name = _text(anchor)
         if len(name) < 7 or len(name) > 180:
