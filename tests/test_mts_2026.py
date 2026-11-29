@@ -26,6 +26,27 @@ class ModernTests(unittest.TestCase):
         result = discover_cards(CATALOG,BASE)
         self.assertEqual(len(result),1)
         self.assertEqual(result[0].name,NAME)
+    def test_home_goods_catalog_item_without_buy_button_is_discovered(self):
+        home = 'https://shop.mts.by/for-home/?page=17'
+        product = 'https://shop.mts.by/for-home/for-kitchen/elektrochaynik-bosch-twk7l461/'
+        html = f'''<html><main><div class="catalog__list">
+          <div class="catalog__item">
+            <div class="catalog__top">Под заказ</div>
+            <a class="catalog__img" href="{product}"
+               aria-label="Электрочайник Bosch TWK7L461"></a>
+            <div class="catalog__descr">
+              <a class="catalog__title" href="{product}">
+                Электрочайник Bosch TWK7L461
+              </a>
+            </div>
+            <div class="catalog__price">от 11.27 BYN /мес. +2 от 209 BYN</div>
+          </div>
+        </div></main></html>'''
+        result = discover_cards(html, home)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].url, product)
+        self.assertEqual(result[0].name, 'Электрочайник Bosch TWK7L461')
+
     def test_catalog_structural_fallback_without_button_or_card_class(self):
         changed_markup = f'''<html><main><div class="new-tile">
           <a href="{LINK}">{NAME}</a>
