@@ -62,7 +62,9 @@ async def process(job_id):
     store.stage(job_id,'parse_mobistore')
     catalog = await parser.collect_catalog(persist=False)
     log.info('Job %s: MobiStore source=%s pages=%s products=%s priced_products=%s priced_variants=%s skipped_unpriced_variants=%s issues=%s',
-             job_id,catalog.get('source','web_scraper'),catalog.get('api_pages','—'),\n             catalog['products_discovered'],catalog['products_priced'],\n             catalog.get('api_variants_priced','—'),catalog.get('api_variants_skipped_no_price','—'),catalog['problems'])
+             job_id,catalog.get('source','web_scraper'),catalog.get('api_pages','—'),
+             catalog['products_discovered'],catalog['products_priced'],
+             catalog.get('api_variants_priced','—'),catalog.get('api_variants_skipped_no_price','—'),catalog['problems'])
     # Fail closed on incomplete snapshots; no administrator queue for unreliable crawls.
     if catalog['products_priced'] == 0 or catalog['products_processed'] != catalog['products_priced']:
         raise RuntimeError('Парсинг неполный: количество обработанных карточек не совпало с количеством карточек с ценой')
