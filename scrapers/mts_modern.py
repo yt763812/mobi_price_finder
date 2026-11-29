@@ -108,7 +108,7 @@ def discover_cards(html: str, page_url: str) -> list[ModernCard]:
                     r'\b(?:купить|в\s+корзину|добавить\s+в\s+корзину)\b',
                     text, re.I,
                 ))
-                has_money = bool(re.search(r'\\bBYN\\b|\\bруб\\.', text, re.I))
+                has_money = bool(re.search(r'\bBYN\b|\bруб\.', text, re.I))
                 if has_purchase and has_money:
                     found.setdefault(url, ModernCard(name, url))
                     break
