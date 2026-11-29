@@ -105,7 +105,7 @@ def discover_cards(html: str, page_url: str) -> list[ModernCard]:
                 if len(text) > 1000:
                     break
                 has_purchase = bool(re.search(
-                    r'\\b(?:купить|в\\s+корзину|добавить\\s+в\\s+корзину)\\b',
+                    r'\b(?:купить|в\s+корзину|добавить\s+в\s+корзину)\b',
                     text, re.I,
                 ))
                 has_money = bool(re.search(r'\\bBYN\\b|\\bруб\\.', text, re.I))
