@@ -47,7 +47,7 @@ class ModernTests(unittest.TestCase):
           <span>1219 BYN</span>
         </section></main></html>'''
         found = discover_catalogue_preorders(preorder_html, BASE)
-        self.assertEqual(set(found), {BASE.rstrip('/') + LINK})
+        self.assertEqual(set(found), {'https://shop.mts.by' + LINK})
 
     def test_home_catalogue_continues_after_preorder_only_page(self):
         home = 'https://shop.mts.by/for-home/'
