@@ -1889,6 +1889,52 @@ async def mts_update_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     context.application.create_task(perform(), name='mts_manual_update')
 
 
+async def mts_home_check_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only read-only diagnostic crawl of the MTS home_all category."""
+    if not is_owner(update):
+        await update.effective_message.reply_text('🔒 Запуск диагностики доступен только владельцу.')
+        return
+    import asyncio
+    if os.getenv('MTS_MANUAL_ENABLED', '0').strip() != '1':
+        await update.effective_message.reply_text('Ручной сбор выключен (MTS_MANUAL_ENABLED=0).')
+        return
+    state = context.application.bot_data.setdefault('mts_manual_state', {'running': False})
+    if state['running']:
+        await update.effective_message.reply_text('⏳ Другой сбор МТС уже выполняется.')
+        return
+    state['running'] = True
+    chat_id = update.effective_chat.id
+    await update.effective_message.reply_text(
+        '🔎 Запускаю read-only проверку MTS home_all. '
+        'Будет обработана только эта категория; цены в базу не записываются.'
+    )
+
+    async def perform():
+        try:
+            from mts_full_store_worker import run_home_check
+            result = await asyncio.to_thread(
+                run_home_check, int(os.getenv('MTS_MAX_PAGES', '50'))
+            )
+            if result == 0:
+                message = ('✅ Проверка home_all завершена. Это диагностический запуск: '
+                           'ассортимент и цены в PostgreSQL не изменялись. '
+                           'Подробности — в Railway Deploy Logs (MTS_HOME_CHECK_SUMMARY).')
+            elif result == 3:
+                message = '⏳ Другой сбор MTS уже выполняется; диагностика не запускалась.'
+            else:
+                message = ('⚠️ Проверка home_all выявила ошибки или неполноту. '
+                           'База не изменялась. Смотри Railway Deploy Logs.')
+            await context.bot.send_message(chat_id, message)
+        except Exception:
+            logger.exception('MTS home_all diagnostic failed')
+            await context.bot.send_message(
+                chat_id, '❌ Диагностика home_all завершилась ошибкой. База не изменялась.'
+            )
+        finally:
+            state['running'] = False
+    context.application.create_task(perform(), name='mts_home_all_check')
+
+
 async def combined_post_init(application):
     """Attach both store schedulers to the existing Telegram application."""
     await mts_post_init(application)
@@ -1908,6 +1954,7 @@ def main():
         app.add_handler(CommandHandler(command, handler))
     app.add_handler(CommandHandler('cancelrate', cancelrate))
     app.add_handler(CommandHandler('mtsupdate', mts_update_command))
+    app.add_handler(CommandHandler('mtshomecheck', mts_home_check_command))
     a1_bot_integration.register(app)
     onliner_ui.register(app)
     app.add_handler(CallbackQueryHandler(callbacks))
