@@ -62,7 +62,31 @@ def normalize_url(url):
     return urlunsplit((scheme, host + port, path, query, ''))
 
 
+class InvalidHTMLResponse(RuntimeError):
+    """The server returned an empty or recognizable interstitial instead of a page."""
+
+
+_BLOCKED_HTML = re.compile(
+    r'(?is)(?:<title[^>]*>\\s*(?:access denied|just a moment|verification required|'
+    r'checking your browser|доступ запрещ[её]н|проверка браузера)[^<]*</title>)|'
+    r'(?:cf-challenge|challenge-platform|captcha-container|verify you are human|'
+    r'checking your browser|доступ запрещ[её]н|проверка браузера)'
+)
+
+
+def validate_html_response(body, url):
+    if not isinstance(body, str):
+        raise InvalidHTMLResponse(f'expected HTML text, got {type(body).__name__}')
+    if not body.strip():
+        raise InvalidHTMLResponse('empty HTTP 200 response')
+    if _BLOCKED_HTML.search(body):
+        raise InvalidHTMLResponse('server returned an access/verification interstitial')
+    return body
+
+
 def transient(exc):
+    if isinstance(exc, InvalidHTMLResponse):
+        return True
     if isinstance(exc, HTTPError):
         return exc.code in (408, 429, 500, 502, 503, 504)
     return isinstance(exc, (TimeoutError, ConnectionResetError, ConnectionAbortedError,
@@ -70,6 +94,7 @@ def transient(exc):
 
 
 class RetryingFetcher:
+    """Retry transport failures AND invalid soft-200 pages; never bypass access controls."""
     def __init__(self, base, retries=3, backoff=2.0):
         self.base = base
         self.retries = retries
@@ -79,7 +104,8 @@ class RetryingFetcher:
     def get(self, url):
         for attempt in range(self.retries + 1):
             try:
-                return self.base.get(url)
+                body = self.base.get(url)
+                return validate_html_response(body, url)
             except Exception as exc:
                 if attempt == self.retries or not transient(exc):
                     raise
