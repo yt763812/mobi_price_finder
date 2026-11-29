@@ -2,10 +2,26 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from onliner.mobistore_api import _positive_price, collect_catalog, product_rows
+from onliner.mobistore_api import _positive_price, collect_catalog, product_rows, deduplicate_rows
 
 
 class MobiStoreApiTests(unittest.TestCase):
+    def test_duplicate_prices_keep_minimum_in_either_order(self):
+        a = ["Очки", "Meta Ray-Ban RW4012", "серый/черный", 1370.0, "variantId=1", "now"]
+        b = ["Очки", "Meta Ray-Ban RW4012", "серый/черный", 1410.0, "variantId=2", "now"]
+        other = ["Очки", "Meta Ray-Ban RW4012", "белый", 1500.0, "variantId=3", "now"]
+        for rows in ([a,b,other], [b,a,other]):
+            with self.assertLogs("onliner.mobistore_api", level="WARNING") as logs:
+                result, duplicates, conflicts = deduplicate_rows(rows)
+            self.assertEqual(result, [a,other])
+            self.assertEqual((duplicates, conflicts), (1,1))
+            self.assertIn("variantId=1", logs.output[0])
+            self.assertIn("variantId=2", logs.output[0])
+
+    def test_same_price_duplicate_is_not_conflict(self):
+        a = ["Очки", "Model", "черный", 100.0, "variantId=1", "now"]
+        self.assertEqual(deduplicate_rows([a,a]), ([a],1,0))
+
     def test_cash_price_only_and_unpriced_variants_are_skipped(self):
         product = {
             "id": "10", "name": "OnePlus 15T 12/256GB",
