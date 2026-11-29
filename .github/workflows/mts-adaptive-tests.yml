@@ -9,6 +9,8 @@ on:
       - "mts_full_store.py"
       - "mts_full_store_worker.py"
       - "bot.py"
+      - "database.py"
+      - "tests/test_supplier_validity.py"
       - "tests/test_mts*.py"
       - ".github/workflows/mts-adaptive-tests.yml"
       - "requirements.txt"
@@ -53,3 +55,4 @@ jobs:
             tests.test_mts_detail \
             tests.test_mts_speed
           python -m unittest tests.test_parser -v
+          python -m unittest tests.test_supplier_validity -v
