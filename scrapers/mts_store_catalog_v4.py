@@ -253,6 +253,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
     cache_lock = Lock()
     todo = [(1, catalogue_url)]
     visited = set()
+    attempted_pages = set()
     seen_urls = set()
     products = {}
     issues = []
@@ -358,6 +359,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
                 incomplete = True
                 break
             html, response_diagnostics = fetch_catalogue_page(fetcher, page_url, catalogue_url)
+            attempted_pages.add(n)
             print(
                 f"MTS_RESPONSE_DIAGNOSTICS section={category} page={n} "
                 f"bytes={response_diagnostics['html_bytes']} "
@@ -414,6 +416,26 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
                     # Explicit next-page links can be stale; retain a warning.
                     if n in last_page_links:
                         pagination_anomalies.append(f'empty page {n} was linked from page {n-1}')
+                    future_pages = sorted(
+                        {page for page, _ in todo if page > n}
+                        | {page for page in response_diagnostics.get('linked_pages', [])
+                           if page > n}
+                    )
+                    if future_pages:
+                        # An unparseable page is NOT proof that the catalogue ended.
+                        # MTS often returns global pagination links (e.g. 2..29);
+                        # continue with later pages to salvage the rest of the
+                        # catalogue, but keep this section incomplete so a missing
+                        # page can never be committed as a complete snapshot.
+                        incomplete = True
+                        pagination_anomalies.append(
+                            f'page {n} returned no recognised products; continued to '
+                            f'later linked pages {future_pages[:8]}'
+                        )
+                        print(f'MTS catalog-only {category}: empty/unparsed page {n}; '
+                              f'continuing to later pages {future_pages[:8]}; '
+                              f'incomplete=True', flush=True)
+                        continue
                     print(f'MTS catalog-only {category}: terminal empty page {n}; '
                           f'counting {len(visited)} genuine pages; '
                           f'incomplete={incomplete}', flush=True)
@@ -526,7 +548,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             for href in links.hrefs:
                 next_url = urljoin(page_url, href)
                 next_n = page_number(next_url, catalogue_url)
-                if next_n and next_n not in visited and next_n not in (v for v, _ in todo):
+                if next_n and next_n not in attempted_pages and next_n not in (v for v, _ in todo):
                     todo.append((next_n, next_url))
             todo.sort(key=lambda x: x[0])
             # Preorder-only pages may omit usable pagination links. Continue
