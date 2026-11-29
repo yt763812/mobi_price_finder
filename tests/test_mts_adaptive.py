@@ -1,7 +1,10 @@
 import unittest
 from unittest.mock import patch
 
-from scrapers.mts_adaptive import (\n    inspect_catalogue_response, fetch_catalogue_page,\n    inspect_unparsed_catalogue_page,\n)
+from scrapers.mts_adaptive import (
+    inspect_catalogue_response, fetch_catalogue_page,
+    inspect_unparsed_catalogue_page,
+)
 
 BASE = "https://shop.mts.by/phones/"
 
