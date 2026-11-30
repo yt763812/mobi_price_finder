@@ -451,7 +451,7 @@ def _replace_supplier_offers(supplier_id, rows, currency=None, tax_status=None):
                 'storage_gb': product.get('storage_gb'), 'ram_gb': product.get('ram_gb'),
                 'color': product.get('color'), 'sim': product.get('sim'),
                 'condition_tags': product.get('condition') or [],
-                'price': amount, 'currency': currency,
+                'product_role': product.get('product_role'), 'price': amount, 'currency': currency,
                 'tax_status': row_tax or tax_status,
             } for product, amount, wholesale, gross, row_tax in unique.values())
             record_supplier_snapshot_history(cur, supplier_id, supplier['name'], history_rows, bsb_rate)

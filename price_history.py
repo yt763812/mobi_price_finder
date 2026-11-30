@@ -77,27 +77,30 @@ def _clean_bundle_name(name):
 def product_identity(item):
     """Stable identity excludes region; missing specs remain explicit nulls."""
     name = str(item.get("original_name") or item.get("original") or item.get("name") or "").strip()
-    parsed = parse_product(_clean_bundle_name(name))
+    # Imports already carry parser fields; reuse them to avoid reparsing million-row
+    # snapshots. Legacy database offers are parsed lazily when product_role is absent.
+    parsed = {} if "product_role" in item else parse_product(_clean_bundle_name(name))
 
     def choose(field):
-        value = parsed.get(field)
-        return value if value not in (None, "") else item.get(field)
+        value = item.get(field)
+        return value if value not in (None, "") else parsed.get(field)
 
-    conditions = set(parsed.get("condition") or [])
-    raw = item.get("condition_tags") or item.get("condition") or []
+    raw = item.get("condition_tags") or item.get("condition")
+    conditions = set(str(x).casefold() for x in (raw or []))
     if isinstance(raw, str):
         try:
-            raw = json.loads(raw)
+            conditions = set(str(x).casefold() for x in json.loads(raw))
         except Exception:
-            raw = [raw]
-    conditions.update(str(x).casefold() for x in raw)
+            conditions = {raw.casefold()}
+    if not conditions:
+        conditions.update(parsed.get("condition") or [])
     if conditions.intersection({"used", "refurbished", "activated"}):
         return None
 
     brand, model = choose("brand"), choose("model")
     storage, ram = choose("storage_gb"), choose("ram_gb")
     color, sim = choose("color"), choose("sim")
-    role = parsed.get("product_role") or item.get("product_role") or "device"
+    role = item.get("product_role") or parsed.get("product_role") or "device"
     fallback = None
     if not model:
         fallback = re.sub(r"\s+", " ", _clean_bundle_name(name).casefold().replace("ё", "е")).strip()

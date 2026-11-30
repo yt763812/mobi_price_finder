@@ -85,7 +85,7 @@ def replace_shop_supplier(by_category):
                 'original_name': name, 'brand': p.get('brand'), 'model': p.get('model'),
                 'storage_gb': p.get('storage_gb'), 'ram_gb': p.get('ram_gb'),
                 'color': p.get('color'), 'sim': p.get('sim'),
-                'condition_tags': p.get('condition') or [], 'price': price,
+                'condition_tags': p.get('condition') or [], 'product_role': p.get('product_role'), 'price': price,
                 'currency': 'BYN', 'tax_status': 'with_vat',
             } for signature, sku, name, url, p, price, warnings in prepared.values())
             record_supplier_snapshot_history(cur, sid, SUPPLIER_NAME, history_rows, bsb_rate)

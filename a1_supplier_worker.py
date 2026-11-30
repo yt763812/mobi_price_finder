@@ -123,7 +123,7 @@ def save_supplier(snapshot):
                 'original_name': name, 'brand': p.get('brand'), 'model': p.get('model'),
                 'storage_gb': p.get('storage_gb'), 'ram_gb': p.get('ram_gb'),
                 'color': p.get('color'), 'sim': p.get('sim'),
-                'condition_tags': p.get('condition') or [], 'price': price,
+                'condition_tags': p.get('condition') or [], 'product_role': p.get('product_role'), 'price': price,
                 'currency': 'BYN', 'tax_status': 'with_vat',
             } for sig,name,price,url,section,p,warnings in prepared)
             record_supplier_snapshot_history(cur, sid, SUPPLIER, history_rows, bsb_rate)
