@@ -854,6 +854,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action.startswith('phv:'):
         await price_history_view_callback(query, context, action)
         return
+    if action.startswith('phd:'):
+        await price_history_day_callback(query, context, action)
+        return
     if action.startswith('sr:'):
         await search_results_callback(query, context, action)
         return
@@ -1921,7 +1924,7 @@ PRICE_HISTORY_PERIODS = [
 ]
 
 
-def _price_history_keyboard(view):
+def _price_history_keyboard(view, events=None):
     token = view['token']
     mode = view['mode']
     rows = [[
@@ -1935,6 +1938,12 @@ def _price_history_keyboard(view):
                               callback_data=f"phv:{token}:{mode}:{key}")]
         for label, key in PRICE_HISTORY_PERIODS
     ])
+    dates = sorted({event['local_day'] for event in (events or [])})[-7:]
+    if dates:
+        rows.append([InlineKeyboardButton(
+            '📅 ' + day.strftime('%d.%m'),
+            callback_data=f"phd:{token}:{day.strftime('%Y%m%d')}"
+        ) for day in dates])
     return InlineKeyboardMarkup(rows)
 
 
@@ -2022,23 +2031,76 @@ async def _send_price_history(message, view, context, edit=False):
         if not image:
             text_value = '📈 История цен\n' + view['product_name'] + '\nИстория начнёт накапливаться после успешных обновлений прайса.'
             if edit:
-                await message.edit_caption(caption=text_value, reply_markup=_price_history_keyboard(view))
+                await message.edit_caption(caption=text_value, reply_markup=_price_history_keyboard(view, events))
             else:
                 await message.reply_text(text_value)
             return
         caption = _price_history_caption(view, events)
         media = InputMediaPhoto(media=image, caption=caption)
         if edit:
-            await message.edit_media(media=media, reply_markup=_price_history_keyboard(view))
+            await message.edit_media(media=media, reply_markup=_price_history_keyboard(view, events))
         else:
             await message.reply_photo(photo=image, caption=caption,
-                                      reply_markup=_price_history_keyboard(view))
+                                      reply_markup=_price_history_keyboard(view, events))
     except Exception:
         logger.exception('Price history render failed')
         if edit:
             await message.reply_text('Не удалось построить график истории цен. Попробуй позже.')
         else:
             await message.reply_text('Не удалось построить график истории цен. Проверь логи бота.')
+
+
+async def price_history_day_callback(query, context, action):
+    parts = action.split(':')
+    if len(parts) != 3:
+        return
+    view = context.user_data.get('price_history_view')
+    try:
+        token = int(parts[1])
+        day = datetime.strptime(parts[2], '%Y%m%d').date()
+    except (ValueError, TypeError):
+        return
+    if not view or token != view.get('token'):
+        await query.message.reply_text('Окно истории устарело. Открой историю из результатов поиска.')
+        return
+    try:
+        events = await asyncio.to_thread(
+            fetch_price_history, view['product_key'],
+            supplier_id=view['supplier_id'] if view['mode'] == 'one' else None,
+            period=view['period'],
+        )
+        selected = [event for event in events if event['local_day'] == day]
+        if not selected:
+            await query.message.reply_text('За эту дату нет сохранённых наблюдений.')
+            return
+        lines = [f"📅 {day.strftime('%d.%m.%Y')}", view['product_name']]
+        for event in selected:
+            name = event['supplier_name']
+            if event['status'] != 'present':
+                lines.append(f"\n🏪 {name}\nТовар отсутствовал в успешно загруженном прайсе.")
+                continue
+            currency = (event.get('currency') or '').upper()
+            rate = event.get('rate')
+            low, high, close = event.get('min_price'), event.get('max_price'), event.get('closing_price')
+            if currency == 'BYN':
+                value = f"Минимум: {low:.2f} BYN\nМаксимум: {high:.2f} BYN\nНа конец дня: {close:.2f} BYN"
+                if rate:
+                    value += f"\nUSD: {low/rate:.2f} – {high/rate:.2f} · конец дня {close/rate:.2f}"
+            elif currency == 'USD':
+                value = f"Минимум: {low:.2f} USD\nМаксимум: {high:.2f} USD\nНа конец дня: {close:.2f} USD"
+                if rate:
+                    value += f"\nBYN: {low*rate:.2f} – {high*rate:.2f} · конец дня {close*rate:.2f}"
+            else:
+                value = f"Минимум: {low:.2f} {currency}\nМаксимум: {high:.2f} {currency}\nНа конец дня: {close:.2f} {currency}"
+            if event.get('stale'):
+                value += '\n⚠️ Устаревшая цена'
+            lines.append(f"\n🏪 {name}\n{value}")
+        await query.message.reply_text('\n'.join(lines)[:3900])
+    except Exception:
+        logger.exception('Price history day details failed')
+        await query.message.reply_text('Не удалось получить подробности за выбранную дату.')
+
+
 
 
 async def price_history_view_callback(query, context, action):
