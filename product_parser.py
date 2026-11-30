@@ -115,15 +115,23 @@ def detect_region(text):
 
 def detect_sim(text):
     t = normalize(text)
-    # Сначала наиболее специфичные типы.
+    # Specific physical/eSIM combinations must be tested before generic SIM tokens.
     if re.search(r"(?<!\w)(dual\s*esim|2\s*esim|две\s*esim)(?!\w)", t):
         return "dual_esim"
-    if re.search(r"(?<!\w)(esim\s*\+\s*(?:sim|nano.?sim)|(?:sim|nano.?sim)\s*\+\s*esim)(?!\w)", t):
+    if re.search(r"(?<!\w)(?:nano.?sim\s*\+\s*esim|esim\s*\+\s*nano.?sim)(?!\w)", t):
+        return "sim_esim"
+    if re.search(r"(?<!\w)(?:dual\s*nano.?sim|2\s*nano.?sim|две\s*nano.?sim)(?!\w)", t):
+        return "dual_nano_sim"
+    if re.search(r"(?<!\w)(esim\s*\+\s*sim|sim\s*\+\s*esim)(?!\w)", t):
         return "sim_esim"
     if re.search(r"(?<!\w)(dual\s*sim|2\s*sim|две\s*sim)(?!\w)", t):
         return "dual_sim"
+    if re.search(r"(?<!\w)(nano.?sim|nanosim)(?!\w)", t):
+        return "nano_sim"
     if _contains(t, "esim"):
-        return "esim"  # eSIM упомянута; число SIM не подтверждено.
+        return "esim"
+    if re.search(r"(?<!\w)(physical\s*sim|sim[- ]?card|sim[- ]слот)(?!\w)", t):
+        return "physical_sim"
     return None
 
 

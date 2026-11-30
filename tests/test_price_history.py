@@ -1,6 +1,7 @@
 import unittest
 
 from price_history import product_identity, PERIOD_DAYS, STALE_AFTER
+from product_parser import parse_product
 
 
 class PriceHistoryIdentityTests(unittest.TestCase):
@@ -32,6 +33,11 @@ class PriceHistoryIdentityTests(unittest.TestCase):
         base = self.identity("Apple iPhone 17 Pro 256GB Black Nano-SIM")
         self.assertNotEqual(base["key"], self.identity("Apple iPhone 17 Pro 256GB White Nano-SIM")["key"])
         self.assertNotEqual(base["key"], self.identity("Apple iPhone 17 Pro 256GB Black eSIM")["key"])
+
+    def test_parser_distinguishes_physical_and_esim_variants(self):
+        self.assertEqual(parse_product("iPhone 17 Pro 256GB Nano-SIM")["sim"], "nano_sim")
+        self.assertEqual(parse_product("iPhone 17 Pro 256GB eSIM")["sim"], "esim")
+        self.assertEqual(parse_product("iPhone 17 Pro 256GB Nano-SIM + eSIM")["sim"], "sim_esim")
 
     def test_region_is_ignored_but_unknown_sim_is_not_guessed(self):
         a = self.identity("Apple iPhone 17 Pro 256GB Black")
