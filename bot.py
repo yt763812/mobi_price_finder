@@ -1651,6 +1651,14 @@ def _screen_diagonal_keyboard(token, matches, selected=None):
     return InlineKeyboardMarkup(rows)
 
 
+def _effective_tax_status(offer):
+    """Retail prices from the two web operators include VAT, including legacy rows."""
+    supplier = str(offer.get('supplier_name') or '').strip().casefold()
+    if supplier in ('shop.a1.by', 'shop.mts.by'):
+        return 'with_vat'
+    return offer.get('tax_status') or 'unknown'
+
+
 def _wholesale_line(offer, rate=None):
     raw = offer.get('wholesale_price')
     if raw is None:
@@ -1682,7 +1690,7 @@ def format_offer(offer, index, rate=None):
     else:
         # No configured RUB/EUR conversion rate: never mislabel foreign prices as BYN.
         price_label = f"{offer['price']} {currency or 'валюта не указана'}"
-    tax = offer.get('tax_status', 'unknown')
+    tax = _effective_tax_status(offer)
     tax_label = {'without_vat': 'без НДС', 'with_vat': 'с НДС'}.get(tax, 'НДС не указан')
     gross = offer.get('price_with_vat')
     gross_line = f'С НДС: {gross:.2f} {currency}\n' if gross is not None else ''
@@ -1733,7 +1741,7 @@ def _offer_sort_key(offer, rate, mode='delivery'):
     tie = ((offer.get('currency') or '').upper(),
            (offer.get('supplier_name') or '').casefold(),
            (offer.get('original_name') or '').casefold())
-    tax_group = 1 if offer.get('tax_status') == 'with_vat' else 0
+    tax_group = 1 if _effective_tax_status(offer) == 'with_vat' else 0
     return (tax_group, *price_key, *delivery_key, *tie) if mode == 'price' else (*delivery_key, tax_group, *price_key, *tie)
 
 
