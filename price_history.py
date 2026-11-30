@@ -43,16 +43,26 @@ PRICE_HISTORY_DDL = (
         observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY(supplier_id,product_key,local_day,currency,tax_status)
     )""",
-    """ALTER TABLE supplier_price_state
-       DROP COLUMN IF EXISTS product_name,
-       DROP COLUMN IF EXISTS supplier_name,
-       DROP COLUMN IF EXISTS brand,
-       DROP COLUMN IF EXISTS model,
-       DROP COLUMN IF EXISTS storage_gb,
-       DROP COLUMN IF EXISTS ram_gb,
-       DROP COLUMN IF EXISTS color,
-       DROP COLUMN IF EXISTS sim,
-       DROP COLUMN IF EXISTS product_role""",
+    """DO $
+       BEGIN
+         IF EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema=current_schema()
+             AND table_name='supplier_price_state'
+             AND column_name='product_name'
+         ) THEN
+           ALTER TABLE supplier_price_state
+             DROP COLUMN IF EXISTS product_name,
+             DROP COLUMN IF EXISTS supplier_name,
+             DROP COLUMN IF EXISTS brand,
+             DROP COLUMN IF EXISTS model,
+             DROP COLUMN IF EXISTS storage_gb,
+             DROP COLUMN IF EXISTS ram_gb,
+             DROP COLUMN IF EXISTS color,
+             DROP COLUMN IF EXISTS sim,
+             DROP COLUMN IF EXISTS product_role;
+         END IF;
+       END $""",
     """CREATE INDEX IF NOT EXISTS ix_supplier_price_history_product_day
        ON supplier_price_history(product_key,local_day,supplier_id)""",
     """CREATE INDEX IF NOT EXISTS ix_supplier_price_history_supplier_day
