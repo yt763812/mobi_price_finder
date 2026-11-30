@@ -12,7 +12,7 @@ import time
 from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto, Update
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     ApplicationBuilder, CallbackQueryHandler, CommandHandler,
@@ -2036,11 +2036,17 @@ async def _send_price_history(message, view, context, edit=False):
                 await message.reply_text(text_value)
             return
         caption = _price_history_caption(view, events)
-        media = InputMediaPhoto(media=image, caption=caption)
+        # InputMediaPhoto eagerly consumes file-like objects. Send immutable
+        # PNG bytes, and construct media only in the edit branch.
+        png = image.getvalue()
+        if not png.startswith(b'\x89PNG\r\n\x1a\n'):
+            raise ValueError('Price history renderer returned invalid PNG')
+        upload = InputFile(png, filename='price_history.png')
         if edit:
+            media = InputMediaPhoto(media=upload, caption=caption)
             await message.edit_media(media=media, reply_markup=_price_history_keyboard(view, events))
         else:
-            await message.reply_photo(photo=image, caption=caption,
+            await message.reply_photo(photo=upload, caption=caption,
                                       reply_markup=_price_history_keyboard(view, events))
     except Exception:
         logger.exception('Price history render failed')
