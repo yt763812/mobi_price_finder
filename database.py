@@ -90,6 +90,7 @@ def init_db():
                 cur.execute("UPDATE suppliers SET validity_hours = 168")
 
             cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS ram_gb INTEGER")
+            cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS price_with_vat NUMERIC(16,2) CHECK (price_with_vat IS NULL OR price_with_vat > 0)")
             cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(16,2) CHECK (wholesale_price IS NULL OR wholesale_price > 0)")
             cur.execute("""
                 CREATE INDEX IF NOT EXISTS idx_offers_model
@@ -190,6 +191,7 @@ def save_offer(supplier_id, product, price, currency=None, tax_status="unknown")
                     ram_gb = EXCLUDED.ram_gb,
                     price = EXCLUDED.price,
                     wholesale_price = NULL,
+                    price_with_vat = NULL,
                     currency = EXCLUDED.currency,
                     tax_status = EXCLUDED.tax_status,
                     updated_at = now()
@@ -416,7 +418,7 @@ def _prepare_import(rows):
             continue
         signature = hashlib.sha256(original.encode('utf-8')).hexdigest()
         if signature not in unique or amount < unique[signature][1]:
-            unique[signature] = (product, amount, wholesale)
+            unique[signature] = (product, amount, wholesale, row[3] if len(row) > 3 else None, row[4] if len(row) > 4 else None)
     return unique, rejected
 
 
@@ -444,17 +446,17 @@ def _replace_supplier_offers(supplier_id, rows, currency=None, tax_status=None):
             insert_sql = """
                 INSERT INTO offers (supplier_id, signature, original_name, brand, model,
                     storage_gb, color, region, sim, condition_tags, warnings, ram_gb,
-                    price, currency, tax_status, wholesale_price)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s,%s)
+                    price, currency, tax_status, wholesale_price, price_with_vat)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s,%s,%s)
             """
             def insert_parameters():
-                for signature, (product, amount, wholesale) in unique.items():
+                for signature, (product, amount, wholesale, gross, row_tax) in unique.items():
                     yield (supplier_id, signature, product['original'], product.get('brand'),
                            product.get('model'), product.get('storage_gb'), product.get('color'),
                            product.get('region'), product.get('sim'),
                            json.dumps(product.get('condition') or [], ensure_ascii=False),
                            json.dumps(product.get('warnings') or [], ensure_ascii=False),
-                           product.get('ram_gb'), amount, currency, tax_status, wholesale)
+                           product.get('ram_gb'), amount, currency, row_tax or tax_status, wholesale, gross)
             batch = []
             for params in insert_parameters():
                 batch.append(params)
@@ -468,7 +470,7 @@ def _replace_supplier_offers(supplier_id, rows, currency=None, tax_status=None):
     return {'saved': len(unique), 'skipped': len(rejected),
             'duplicates': len(rows) - len(unique) - len(rejected),
             'rejected': rejected[:5],
-            'unrecognized_rows': sum(not p.get('model') for p, _, _ in unique.values())}
+            'unrecognized_rows': sum(not p.get('model') for p, *_ in unique.values())}
 
 
 def save_price_list(supplier_id, rows):

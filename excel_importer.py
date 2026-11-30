@@ -59,6 +59,60 @@ def _header(value):
     return re.sub(r'\s+', ' ', _clean(value).casefold())
 
 
+def vat_columns(labels):
+    """Recognize explicit single-unit VAT price labels, not wholesale or RRP."""
+    result = {'without_vat': [], 'with_vat': []}
+    for i, raw in enumerate(labels):
+        h = _header(raw).replace(' c ндс', ' с ндс')
+        if any(x in h for x in ('опт', 'wholesale', 'dealer', 'ррц', 'rrp', 'справоч', 'кредит', 'предоплат', 'алтерн')):
+            continue
+        if not any(x in h for x in ('цен', 'розниц', 'стоимост', 'price', 'retail')) and h not in ('без ндс', 'с ндс'):
+            continue
+        if re.search(r'без\s+ндс|excl\.?\s*vat|without\s+vat', h):
+            result['without_vat'].append(i)
+        elif re.search(r'с\s+ндс|в\s*т\.?\s*ч\.?\s*ндс|incl\.?\s*vat|with\s+vat', h):
+            result['with_vat'].append(i)
+    return result
+
+
+def _vat_mapping(ws):
+    """Recognize flat and grouped retail headers before legacy price selection."""
+    top = list(ws.iter_rows(min_row=1, max_row=min(ws.max_row or 1, 25), values_only=True))
+    for i, row in enumerate(top):
+        names = _indices(row, NAME_HEADERS)
+        if not names:
+            continue
+        labels = list(row)
+        cols = vat_columns(labels)
+        end = i + 1
+        if not any(cols.values()) and i + 1 < len(top):
+            parent = ''
+            labels = []
+            for j, sub in enumerate(top[i + 1]):
+                if j < len(row) and _clean(row[j]):
+                    parent = _header(row[j])
+                labels.append(parent + ' ' + _header(sub))
+            cols = vat_columns(labels)
+            end = i + 2
+        if not any(cols.values()):
+            continue
+        net, gross = cols['without_vat'], cols['with_vat']
+        if len(net) > 1 or len(gross) > 1:
+            return {'status': 'unknown'}
+        def first(aliases):
+            found = _indices(row, aliases)
+            return found[0] if found else None
+        primary = net[0] if net else gross[0]
+        return {'status': 'ok', 'header_row': end, 'price_header': str(labels[primary]),
+                'mapping': {'name': names[0], 'price': primary,
+                            'price_with_vat': gross[0] if net and gross else None,
+                            'price_without_vat': net[0] if net else None,
+                            'tax_status': 'without_vat' if net else 'with_vat',
+                            'brand': first(BRAND_HEADERS), 'category': first(CATEGORY_HEADERS),
+                            'color': first(COLOR_HEADERS), 'region': first(REGION_HEADERS)}}
+    return None
+
+
 def _preferred_price(row, tax_status="with_vat"):
     """Prefer explicit purchase prices; VAT inclusive where the file offers it."""
     indices = _indices(row, PRICE_HEADERS)
@@ -239,7 +293,7 @@ def inspect_xlsx(data, tax_status='with_vat'):
                 continue
             if _header(ws.title) in ('информация', 'инфо', 'сервис'):
                 continue
-            multi = _multirow_price_mapping(ws, tax_status)
+            multi = _vat_mapping(ws) or _multirow_price_mapping(ws, tax_status)
             if multi and multi['status'] != 'ok':
                 sheets.append({'sheet': ws.title, 'status': 'unknown'})
                 continue
@@ -322,7 +376,8 @@ def inspect_xlsx(data, tax_status='with_vat'):
                         full_name += " " + extra
                 if len(samples) < 4:
                     bulk = _price(val(mapping.get('wholesale_price')))
-                    samples.append(f'{full_name[:85]} — {price}' + (f' / опт {bulk}' if bulk is not None else ''))
+                    gross = _price(val(mapping.get('price_with_vat')))
+                    samples.append(f'{full_name[:85]} — {price}' + (f' без НДС / {gross} с НДС' if gross is not None else '') + (f' / опт {bulk}' if bulk is not None else ''))
                     parsed = parse_product(full_name)
                     parsed_samples.append({
                         'model': parsed.get('model') or 'По исходному названию',
@@ -384,7 +439,11 @@ def extract_xlsx(data, sheet_name, mapping, header_row, default_brand=None):
                 if extra and extra.casefold() not in full_name.casefold():
                     full_name += ' ' + extra
             wholesale = _price(val('wholesale_price')) if mapping.get('wholesale_price') not in (None, mapping.get('price'), mapping.get('name')) else None
-            rows.append((full_name, amount, wholesale) if wholesale is not None else (full_name, amount))
+            if mapping.get('tax_status') in ('with_vat', 'without_vat') or mapping.get('price_with_vat') is not None:
+                gross = _price(val('price_with_vat'))
+                rows.append((full_name, amount, wholesale, gross, mapping.get('tax_status', 'without_vat')))
+            else:
+                rows.append((full_name, amount, wholesale) if wholesale is not None else (full_name, amount))
         return rows, skipped
     finally:
         wb.close()

@@ -591,8 +591,8 @@ async def show_pending(message, context):
 
 
 
-EXCEL_FIELDS = ('name', 'price', 'wholesale_price', 'brand', 'color', 'region', 'category')
-EXCEL_FIELD_NAMES = {'name': 'Название товара', 'price': 'Цена', 'wholesale_price': 'Оптовая цена', 'brand': 'Бренд',
+EXCEL_FIELDS = ('name', 'price', 'price_with_vat', 'wholesale_price', 'brand', 'color', 'region', 'category')
+EXCEL_FIELD_NAMES = {'name': 'Название товара', 'price': 'Основная цена', 'price_with_vat': 'Доп. цена с НДС', 'wholesale_price': 'Оптовая цена', 'brand': 'Бренд',
                      'color': 'Цвет', 'region': 'Регион', 'category': 'Категория'}
 
 
@@ -1676,6 +1676,10 @@ def format_offer(offer, index, rate=None):
     else:
         # No configured RUB/EUR conversion rate: never mislabel foreign prices as BYN.
         price_label = f"{offer['price']} {currency or 'валюта не указана'}"
+    tax = offer.get('tax_status', 'unknown')
+    tax_label = {'without_vat': 'без НДС', 'with_vat': 'с НДС'}.get(tax, 'НДС не указан')
+    gross = offer.get('price_with_vat')
+    gross_line = f'С НДС: {gross:.2f} {currency}\n' if gross is not None else ''
     category = _screen_category(offer['original_name'])
     if category:
         diagonal = _screen_diagonal(offer['original_name'], category)
@@ -1685,7 +1689,8 @@ def format_offer(offer, index, rate=None):
                  f"SIM: {_display(get('sim'), SIM_LABELS)} | Регион: {_display(get('region'))}")
     return (f"{index}. 🏪 {offer['supplier_name']}\n"
             f"{offer['original_name']}\n"
-            f"💰 {price_label}\n"
+            f"💰 {price_label} ({tax_label})\n"
+            f"{gross_line}"
             f"{_wholesale_line(offer, rate)}"
             f"{specs}")
 
@@ -1722,7 +1727,8 @@ def _offer_sort_key(offer, rate, mode='delivery'):
     tie = ((offer.get('currency') or '').upper(),
            (offer.get('supplier_name') or '').casefold(),
            (offer.get('original_name') or '').casefold())
-    return (*price_key, *delivery_key, *tie) if mode == 'price' else (*delivery_key, *price_key, *tie)
+    tax_group = 1 if offer.get('tax_status') == 'with_vat' else 0
+    return (tax_group, *price_key, *delivery_key, *tie) if mode == 'price' else (*delivery_key, tax_group, *price_key, *tie)
 
 
 def _sort_choice_keyboard(token):
