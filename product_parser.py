@@ -260,7 +260,7 @@ CATALOG_FAMILIES = [
     ("Apple", r"\b(?:apple\s+)?macbook\s+(?:air|pro|neo)\b", "MacBook"),
     ("Apple", r"\b(?:apple\s+)?mac\s*mini\b", "Mac mini"),
     ("Samsung", r"\bsamsung\s+(?:galaxy\s+)?(?:watch\s*(?:ultra|classic|[0-9]+)|buds\s*(?:[0-9]+(?:\s*pro)?|pro\s*[0-9]+|fe))\b", "Samsung"),
-    ("Huawei", r"\bhuawei\s+(?:watch\s+(?:gt\s*\d+[a-z]?|fit\s*\d+[a-z]?|ultimate)|band\s*\d+|freebuds\s+\w+\s*\d*|freeclip\s*\d+)\b", "Huawei"),
+    ("Huawei", r"\bhuawei\s+(?:watch\s+(?:gt\s*\d+[a-z]?|fit\s*\d+[a-z]?|ultimate)(?:\s*(?:pro\s*max|pro|se|active|classic))?|band\s*\d+|freebuds\s+\w+\s*\d*|freeclip\s*\d+)\b", "Huawei"),
     ("Huawei", r"\bhuawei\s+(?:matepad\s+(?:se\s*)?\d+(?:\.\d+)?|pura\s*\d+[a-z]?|nova\s*\d+[a-z]?(?:\s*(?:pro|ultra))?)\b", "Huawei"),
     ("Google", r"\bgoogle\s+pixel\s+(?:watch|buds)\s*(?:pro|a|\d+)?\b", "Google"),
     ("Xiaomi", r"\b(?:xiaomi\s+)?(?:poco\s+(?:pad|[cfmx]\s*\d+[a-z]?)(?:\s*(?:pro|ultra))?|redmi\s+(?:pad\s*\w+|a\s*\d+[a-z]?))\b", "Xiaomi"),

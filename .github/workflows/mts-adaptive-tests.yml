@@ -9,6 +9,8 @@ on:
       - "mts_full_store.py"
       - "mts_full_store_worker.py"
       - "bot.py"
+      - "product_parser.py"
+      - "tests/test_product_variants.py"
       - "database.py"
       - "excel_importer.py"
       - "tests/test_vat_prices.py"
@@ -23,6 +25,8 @@ on:
       - "mts_full_store.py"
       - "mts_full_store_worker.py"
       - "bot.py"
+      - "product_parser.py"
+      - "tests/test_product_variants.py"
       - "database.py"
       - "excel_importer.py"
       - "tests/test_vat_prices.py"
@@ -51,7 +55,7 @@ jobs:
           pip install -r requirements.txt
       - name: Compile changed Python modules
         run: |
-          python -m py_compile bot.py database.py excel_importer.py mts_full_store.py mts_full_store_worker.py scrapers/mts_store_catalog_v4.py scrapers/mts_modern.py scrapers/mts_adaptive.py onliner/parser.py onliner/mobistore_api.py onliner/worker.py onliner/comparison.py
+          python -m py_compile bot.py product_parser.py database.py excel_importer.py mts_full_store.py mts_full_store_worker.py scrapers/mts_store_catalog_v4.py scrapers/mts_modern.py scrapers/mts_adaptive.py onliner/parser.py onliner/mobistore_api.py onliner/worker.py onliner/comparison.py
       - name: Run MTS and parser regression tests
         run: |
           python -m unittest -v \
@@ -62,6 +66,6 @@ jobs:
             tests.test_mts_crawl \
             tests.test_mts_detail \
             tests.test_mts_speed
-          python -m unittest tests.test_parser tests.test_vat_prices -v
+          python -m unittest tests.test_parser tests.test_vat_prices tests.test_product_variants -v
           python -m unittest tests.test_supplier_validity -v
           python -m unittest onliner.test_mobistore_api -v
