@@ -25,9 +25,6 @@ PRICE_HISTORY_DDL = (
     )""",
     """CREATE TABLE IF NOT EXISTS supplier_price_state (
         supplier_id BIGINT NOT NULL, product_key TEXT NOT NULL,
-        product_name TEXT NOT NULL, supplier_name TEXT NOT NULL,
-        brand TEXT, model TEXT, storage_gb INTEGER, ram_gb INTEGER,
-        color TEXT, sim TEXT, product_role TEXT NOT NULL,
         price NUMERIC(16,2) NOT NULL, currency TEXT NOT NULL,
         tax_status TEXT NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -46,6 +43,16 @@ PRICE_HISTORY_DDL = (
         observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY(supplier_id,product_key,local_day,currency,tax_status)
     )""",
+    """ALTER TABLE supplier_price_state
+       DROP COLUMN IF EXISTS product_name,
+       DROP COLUMN IF EXISTS supplier_name,
+       DROP COLUMN IF EXISTS brand,
+       DROP COLUMN IF EXISTS model,
+       DROP COLUMN IF EXISTS storage_gb,
+       DROP COLUMN IF EXISTS ram_gb,
+       DROP COLUMN IF EXISTS color,
+       DROP COLUMN IF EXISTS sim,
+       DROP COLUMN IF EXISTS product_role""",
     """CREATE INDEX IF NOT EXISTS ix_supplier_price_history_product_day
        ON supplier_price_history(product_key,local_day,supplier_id)""",
     """CREATE INDEX IF NOT EXISTS ix_supplier_price_history_supplier_day
@@ -252,10 +259,17 @@ def record_supplier_snapshot_history(cur, supplier_id, supplier_name, offers, bs
             product_name,brand,model,storage_gb,ram_gb,color,sim,product_role,
             min_price,max_price,closing_price,status,bsb_usd_sale_rate,observed_at
         )
-        SELECT s.supplier_id,s.supplier_name,s.product_key,%s,s.currency,s.tax_status,
-            s.product_name,s.brand,s.model,s.storage_gb,s.ram_gb,s.color,s.sim,s.product_role,
+        SELECT s.supplier_id,h.supplier_name,s.product_key,%s,s.currency,s.tax_status,
+            h.product_name,h.brand,h.model,h.storage_gb,h.ram_gb,h.color,h.sim,h.product_role,
             NULL,NULL,NULL,'absent',%s,now()
         FROM supplier_price_state s
+        JOIN LATERAL (
+            SELECT h.supplier_name,h.product_name,h.brand,h.model,h.storage_gb,
+                   h.ram_gb,h.color,h.sim,h.product_role
+            FROM supplier_price_history h
+            WHERE h.supplier_id=s.supplier_id AND h.product_key=s.product_key
+            ORDER BY h.local_day DESC,h.observed_at DESC LIMIT 1
+        ) h ON TRUE
         LEFT JOIN tmp_supplier_price_snapshot t ON t.product_key=s.product_key
         WHERE s.supplier_id=%s AND s.active AND t.product_key IS NULL
         ON CONFLICT (supplier_id,product_key,local_day,currency,tax_status)
@@ -271,27 +285,18 @@ def record_supplier_snapshot_history(cur, supplier_id, supplier_name, offers, bs
     """,(supplier_id,))
     cur.execute("""
         INSERT INTO supplier_price_state (
-            supplier_id,product_key,product_name,supplier_name,brand,model,
-            storage_gb,ram_gb,color,sim,product_role,price,currency,tax_status,
-            active,updated_at
+            supplier_id,product_key,price,currency,tax_status,active,updated_at
         )
-        SELECT %s,product_key,product_name,%s,brand,model,storage_gb,ram_gb,
-            color,sim,product_role,price,currency,tax_status,TRUE,now()
+        SELECT %s,product_key,price,currency,tax_status,TRUE,now()
         FROM tmp_supplier_price_snapshot
         ON CONFLICT (supplier_id,product_key) DO UPDATE SET
-            product_name=EXCLUDED.product_name,supplier_name=EXCLUDED.supplier_name,
-            brand=EXCLUDED.brand,model=EXCLUDED.model,storage_gb=EXCLUDED.storage_gb,
-            ram_gb=EXCLUDED.ram_gb,color=EXCLUDED.color,sim=EXCLUDED.sim,
-            product_role=EXCLUDED.product_role,price=EXCLUDED.price,
-            currency=EXCLUDED.currency,tax_status=EXCLUDED.tax_status,
-            active=TRUE,updated_at=now()
+            price=EXCLUDED.price,currency=EXCLUDED.currency,
+            tax_status=EXCLUDED.tax_status,active=TRUE,updated_at=now()
         WHERE supplier_price_state.price IS DISTINCT FROM EXCLUDED.price
            OR supplier_price_state.currency IS DISTINCT FROM EXCLUDED.currency
            OR supplier_price_state.tax_status IS DISTINCT FROM EXCLUDED.tax_status
            OR supplier_price_state.active IS DISTINCT FROM TRUE
-           OR supplier_price_state.product_name IS DISTINCT FROM EXCLUDED.product_name
-           OR supplier_price_state.supplier_name IS DISTINCT FROM EXCLUDED.supplier_name
-    """,(supplier_id,supplier_name))
+    """,(supplier_id,))
     return processed
 
 
@@ -330,14 +335,10 @@ def ensure_history_baseline(offers):
                 continue
             conn.execute("""
                 INSERT INTO supplier_price_state (
-                    supplier_id,product_key,product_name,supplier_name,brand,model,
-                    storage_gb,ram_gb,color,sim,product_role,price,currency,tax_status,
-                    active,updated_at
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,TRUE,%s)
+                    supplier_id,product_key,price,currency,tax_status,active,updated_at
+                ) VALUES (%s,%s,%s,%s,%s,TRUE,%s)
                 ON CONFLICT(supplier_id,product_key) DO NOTHING
-            """,(sid,key,ident["name"],offer.get("supplier_name") or "",ident["brand"],
-                 ident["model"],ident["storage_gb"],ident["ram_gb"],ident["color"],
-                 ident["sim"],ident["role"],price,currency,tax,updated))
+            """,(sid,key,price,currency,tax,updated))
             conn.execute("""
                 INSERT INTO supplier_price_history (
                     supplier_id,supplier_name,product_key,local_day,currency,tax_status,
