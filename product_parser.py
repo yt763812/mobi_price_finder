@@ -182,7 +182,7 @@ def detect_audio_watch_model(text):
 def detect_condition(text):
     t = normalize(text)
     markers = []
-    if re.search(r"\b(актив|активирован|activated|activ)\b", t):
+    if re.search(r"\b(актив\w*|activated|activ)\b", t):
         markers.append("activated")
     if re.search(r"\b(запечатан|запечатанный|sealed)\b", t):
         markers.append("sealed")

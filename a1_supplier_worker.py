@@ -77,6 +77,8 @@ def save_supplier(snapshot):
         raise ValueError('Refusing incomplete A1 snapshot')
     from database import _connect
     from product_parser import parse_product
+    from price_history import get_bsb_usd_sale_rate, record_supplier_snapshot_history
+    bsb_rate = get_bsb_usd_sale_rate()
     prepared = []
     for url, product in snapshot['selected'].items():
         name = product['text'].strip()
@@ -117,6 +119,14 @@ def save_supplier(snapshot):
                 cur.execute("INSERT INTO suppliers(name,validity_hours,currency,tax_status) VALUES (%s,48,'BYN','unknown') RETURNING id", (SUPPLIER,))
                 sid=cur.fetchone()['id']
                 cur.execute('INSERT INTO web_supplier_registry(shop,supplier_id) VALUES (%s,%s)', ('a1',sid))
+            history_rows = ({
+                'original_name': name, 'brand': p.get('brand'), 'model': p.get('model'),
+                'storage_gb': p.get('storage_gb'), 'ram_gb': p.get('ram_gb'),
+                'color': p.get('color'), 'sim': p.get('sim'),
+                'condition_tags': p.get('condition') or [], 'price': price,
+                'currency': 'BYN', 'tax_status': 'with_vat',
+            } for sig,name,price,url,section,p,warnings in prepared)
+            record_supplier_snapshot_history(cur, sid, SUPPLIER, history_rows, bsb_rate)
             cur.execute('DELETE FROM offers WHERE supplier_id=%s', (sid,))
             for sig,name,price,url,section,p,warnings in prepared:
                 cur.execute('''INSERT INTO offers (

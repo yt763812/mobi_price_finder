@@ -12,7 +12,7 @@ import time
 from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     ApplicationBuilder, CallbackQueryHandler, CommandHandler,
@@ -30,6 +30,8 @@ from database import (
     get_usd_byn_rate, set_usd_byn_rate, set_supplier_delivery_days, set_supplier_validity,
 )
 from product_parser import parse_product, section_brand, contextual_name
+from price_history import (product_identity, ensure_history_baseline, fetch_price_history,
+                           render_price_history_chart, history_summary)
 from excel_importer import (inspect_xlsx, extract_xlsx, MAX_FILE_BYTES,
                             sheet_columns, inspect_mapping, sheet_fingerprint)
 
@@ -846,6 +848,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await query.answer()
     action = query.data or ''
+    if action.startswith('ph:'):
+        await price_history_start(query, context, action)
+        return
+    if action.startswith('phv:'):
+        await price_history_view_callback(query, context, action)
+        return
     if action.startswith('sr:'):
         await search_results_callback(query, context, action)
         return
@@ -1563,8 +1571,9 @@ def _display(value, labels=None):
     return labels.get(value, value) if labels else str(value)
 
 
-SIM_LABELS = {'esim': 'eSIM', 'sim_esim': 'SIM + eSIM',
-              'dual_sim': '2 SIM', 'dual_esim': '2 eSIM'}
+SIM_LABELS = {'esim': 'eSIM', 'sim_esim': 'Nano-SIM + eSIM',
+              'nano_sim': 'Nano-SIM', 'dual_nano_sim': '2 Nano-SIM',
+              'physical_sim': 'Physical SIM', 'dual_sim': '2 SIM', 'dual_esim': '2 eSIM'}
 COLOR_LABELS = {'black': 'Black', 'white': 'White', 'blue': 'Blue',
                 'deep_blue': 'Deep Blue', 'sky_blue': 'Sky Blue',
                 'silver': 'Silver', 'green': 'Green', 'orange': 'Orange',
@@ -1779,21 +1788,32 @@ def _search_nav_keyboard(token, page, pages, mode, screen=False):
     return InlineKeyboardMarkup(rows)
 
 
-async def _send_search_blocks(message, header, offers, rate, offset=0, keyboard=None):
-    # Telegram limit is 4096 characters; split long pages into safe messages.
-    blocks = [header] + [_render_offer(offer, i + offset + 1, rate) for i, offer in enumerate(offers)]
-    chunks, chunk = [], ''
-    for block in blocks:
+async def _send_search_blocks(message, header, offers, rate, offset=0, keyboard=None, history_token=None):
+    # Telegram limit is 4096 characters; each result gets its own history button.
+    blocks = [(header, None)]
+    blocks.extend((_render_offer(offer, i + offset + 1, rate), i + offset)
+                  for i, offer in enumerate(offers))
+    chunks, chunk_text, chunk_indexes = [], '', []
+    for block, result_index in blocks:
         if len(block) > 3600:
             block = block[:3595] + '…'
-        if chunk and len(chunk) + len(block) + 2 > 3800:
-            chunks.append(chunk)
-            chunk = ''
-        chunk += ('\n\n' if chunk else '') + block
-    if chunk:
-        chunks.append(chunk)
-    for i, value in enumerate(chunks):
-        await message.reply_text(value, reply_markup=keyboard if i == len(chunks) - 1 else None)
+        if chunk_text and len(chunk_text) + len(block) + 2 > 3800:
+            chunks.append((chunk_text, chunk_indexes))
+            chunk_text, chunk_indexes = '', []
+        chunk_text += ('\n\n' if chunk_text else '') + block
+        if result_index is not None:
+            chunk_indexes.append(result_index)
+    if chunk_text:
+        chunks.append((chunk_text, chunk_indexes))
+    for i, (value, indexes) in enumerate(chunks):
+        rows = []
+        if history_token is not None:
+            rows.extend([[InlineKeyboardButton('📈 История цен · ' + str(index + 1),
+                                               callback_data=f'ph:{history_token}:{index}')]
+                         for index in indexes])
+        if i == len(chunks) - 1 and keyboard:
+            rows.extend(keyboard.inline_keyboard)
+        await message.reply_text(value, reply_markup=InlineKeyboardMarkup(rows) if rows else None)
 
 
 def _search_prefilter_anchor(text, requested):
@@ -1876,6 +1896,7 @@ async def _show_search_page(message, snapshot, page):
     rate = snapshot['rate']
     ordered = sorted(_filtered_search_offers(snapshot),
                      key=lambda o: _offer_sort_key(o, rate, snapshot['mode']))
+    snapshot['ordered'] = ordered
     pages = max(1, (len(ordered) + SCREEN_PAGE_SIZE - 1) // SCREEN_PAGE_SIZE)
     page = max(0, min(page, pages - 1))
     start = page * SCREEN_PAGE_SIZE
@@ -1889,7 +1910,159 @@ async def _show_search_page(message, snapshot, page):
               f"💱 1 USD = {rate} BYN")
     await _send_search_blocks(message, header, ordered[start:start+SCREEN_PAGE_SIZE], rate,
                               offset=start, keyboard=_search_nav_keyboard(
-                                  snapshot['token'], page, pages, snapshot['mode'], bool(snapshot['category'])))
+                                  snapshot['token'], page, pages, snapshot['mode'], bool(snapshot['category'])),
+                              history_token=snapshot['token'])
+
+
+PRICE_HISTORY_PERIODS = [
+    ('7 дней', '7d'), ('14 дней', '14d'), ('30 дней', '30d'),
+    ('3 месяца', '3m'), ('6 месяцев', '6m'), ('1 год', '1y'),
+    ('Всё время', 'all'),
+]
+
+
+def _price_history_keyboard(view):
+    token = view['token']
+    mode = view['mode']
+    rows = [[
+        InlineKeyboardButton(('✓ ' if mode == 'one' else '') + '🏪 Этот поставщик',
+                             callback_data=f"phv:{token}:one:{view['period']}"),
+        InlineKeyboardButton(('✓ ' if mode == 'all' else '') + '🌐 Все поставщики',
+                             callback_data=f"phv:{token}:all:{view['period']}"),
+    ]]
+    rows.extend([
+        [InlineKeyboardButton(('✓ ' if view['period'] == key else '') + label,
+                              callback_data=f"phv:{token}:{mode}:{key}")]
+        for label, key in PRICE_HISTORY_PERIODS
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def _price_history_caption(view, events):
+    period_label = dict((key, label) for label, key in PRICE_HISTORY_PERIODS).get(view['period'], '30 дней')
+    lines = ['📈 История цен', view['product_name'][:180], f'Период: {period_label}']
+    if view['mode'] == 'one':
+        lines.append('Поставщик: ' + view['supplier_name'])
+    else:
+        lines.append('Сравнение всех поставщиков')
+    summary = history_summary(events)
+    if summary:
+        lines.append(f"BYN: минимум {summary['min_byn']:.2f} · максимум {summary['max_byn']:.2f} · последняя {summary['last_byn']:.2f}")
+    latest_by_supplier = {}
+    for event in events:
+        latest_by_supplier[event['supplier_name']] = event
+    for name, event in sorted(latest_by_supplier.items()):
+        if event['status'] != 'present':
+            lines.append(f"• {name}: сейчас отсутствует в прайсе")
+            continue
+        price = event.get('price_byn')
+        usd = event.get('price_usd')
+        value = f"{price:.2f} BYN" if price is not None else f"{event['closing_price']:.2f} {event['currency']}"
+        if usd is not None:
+            value += f" (≈ {usd:.2f} USD)"
+        if event.get('stale'):
+            value += ' · ⚠️ устаревшая цена'
+        lines.append(f"• {name}: {value}")
+    if not summary:
+        lines.append('Нет данных для пересчёта в BYN. Проверь валюту прайса и курс БСБ Банка.')
+    return '\n'.join(lines)[:1000]
+
+
+def _load_price_history_chart(view):
+    events = fetch_price_history(view['product_key'],
+                                 supplier_id=view['supplier_id'] if view['mode'] == 'one' else None,
+                                 period=view['period'])
+    if not events:
+        return events, None
+    image = render_price_history_chart(events, view['product_name'], view['period'])
+    return events, image
+
+
+async def price_history_start(query, context, action):
+    parts = action.split(':')
+    if len(parts) != 3:
+        return
+    snapshot = context.user_data.get('search_result_snapshot')
+    try:
+        token, index = int(parts[1]), int(parts[2])
+    except ValueError:
+        return
+    if not snapshot or token != snapshot.get('token'):
+        await query.message.reply_text('Результаты поиска устарели. Повтори поиск товара.')
+        return
+    ordered = snapshot.get('ordered') or []
+    if index < 0 or index >= len(ordered):
+        await query.message.reply_text('Не удалось определить товар. Повтори поиск.')
+        return
+    offer = ordered[index]
+    identity = product_identity(offer)
+    if not identity:
+        await query.message.reply_text('История доступна только для новых, неактивированных товаров.')
+        return
+    related = []
+    for item in snapshot.get('all', []):
+        other = product_identity(item)
+        if other and other['key'] == identity['key']:
+            related.append(item)
+    await asyncio.to_thread(ensure_history_baseline, related)
+    view = {
+        'token': token, 'product_key': identity['key'],
+        'product_name': offer.get('original_name') or identity['name'],
+        'supplier_id': offer['supplier_id'],
+        'supplier_name': offer.get('supplier_name') or 'Поставщик',
+        'mode': 'one', 'period': '30d',
+    }
+    context.user_data['price_history_view'] = view
+    await _send_price_history(query.message, view, context)
+
+
+async def _send_price_history(message, view, context, edit=False):
+    try:
+        events, image = await asyncio.to_thread(_load_price_history_chart, view)
+        if not image:
+            text_value = '📈 История цен\n' + view['product_name'] + '\nИстория начнёт накапливаться после успешных обновлений прайса.'
+            if edit:
+                await message.edit_caption(caption=text_value, reply_markup=_price_history_keyboard(view))
+            else:
+                await message.reply_text(text_value)
+            return
+        caption = _price_history_caption(view, events)
+        media = InputMediaPhoto(media=image, caption=caption)
+        if edit:
+            await message.edit_media(media=media, reply_markup=_price_history_keyboard(view))
+        else:
+            await message.reply_photo(photo=image, caption=caption,
+                                      reply_markup=_price_history_keyboard(view))
+    except Exception:
+        logger.exception('Price history render failed')
+        if edit:
+            await message.reply_text('Не удалось построить график истории цен. Попробуй позже.')
+        else:
+            await message.reply_text('Не удалось построить график истории цен. Проверь логи бота.')
+
+
+async def price_history_view_callback(query, context, action):
+    parts = action.split(':')
+    if len(parts) != 4:
+        return
+    view = context.user_data.get('price_history_view')
+    if not view:
+        await query.message.reply_text('Окно истории устарело. Открой историю из результатов поиска.')
+        return
+    try:
+        token = int(parts[1])
+    except ValueError:
+        return
+    if token != view['token']:
+        await query.message.reply_text('Окно истории устарело. Открой историю из результатов поиска.')
+        return
+    mode, period = parts[2], parts[3]
+    if mode not in ('one', 'all') or period not in dict((key, label) for label, key in PRICE_HISTORY_PERIODS):
+        return
+    view['mode'], view['period'] = mode, period
+    await _send_price_history(query.message, view, context, edit=True)
+
+
 
 
 async def search_results_callback(query, context, action):

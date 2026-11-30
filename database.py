@@ -12,6 +12,8 @@ from decimal import Decimal
 import psycopg
 from psycopg.rows import dict_row
 
+from price_history import ensure_price_history_schema, get_bsb_usd_sale_rate, record_supplier_snapshot_history
+
 
 def _connect():
     url = os.getenv("DATABASE_URL")
@@ -76,6 +78,7 @@ def init_db():
             )""")
             cur.execute("""INSERT INTO app_settings (key, value)
                 VALUES ('usd_byn_rate', '3.01') ON CONFLICT (key) DO NOTHING""")
+            ensure_price_history_schema(cur)
             # New default: supplier offers remain searchable for one week.
             # Run the legacy 72h -> 168h migration once; never overwrite later
             # per-supplier choices on subsequent bot restarts.
@@ -427,9 +430,10 @@ def _replace_supplier_offers(supplier_id, rows, currency=None, tax_status=None):
     unique, rejected = _prepare_import(rows)
     if not unique:
         raise ValueError('В прайсе нет ни одной строки с корректной ценой; старые данные сохранены.')
+    bsb_rate = get_bsb_usd_sale_rate()
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute('SELECT currency, tax_status FROM suppliers WHERE id=%s FOR UPDATE', (supplier_id,))
+            cur.execute('SELECT name, currency, tax_status FROM suppliers WHERE id=%s FOR UPDATE', (supplier_id,))
             supplier = cur.fetchone()
             if not supplier:
                 raise ValueError('Поставщик не найден')
@@ -441,6 +445,16 @@ def _replace_supplier_offers(supplier_id, rows, currency=None, tax_status=None):
             tax_status = supplier['tax_status']
             if currency not in ('USD', 'BYN', 'RUB', 'EUR') or tax_status not in ('with_vat', 'without_vat', 'unknown'):
                 raise ValueError('Сначала настрой валюту и НДС поставщика.')
+            history_rows = ({
+                'original_name': product.get('original'),
+                'brand': product.get('brand'), 'model': product.get('model'),
+                'storage_gb': product.get('storage_gb'), 'ram_gb': product.get('ram_gb'),
+                'color': product.get('color'), 'sim': product.get('sim'),
+                'condition_tags': product.get('condition') or [],
+                'price': amount, 'currency': currency,
+                'tax_status': row_tax or tax_status,
+            } for product, amount, wholesale, gross, row_tax in unique.values())
+            record_supplier_snapshot_history(cur, supplier_id, supplier['name'], history_rows, bsb_rate)
             cur.execute('DELETE FROM offers WHERE supplier_id=%s', (supplier_id,))
             # Batch inserts reduce database round trips, especially on Railway.
             insert_sql = """
