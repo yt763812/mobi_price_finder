@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 from collections import OrderedDict
 from datetime import datetime
+from price_anomaly import mark_history
 from price_history import product_identity, fetch_price_history, ensure_history_baseline, PERIOD_DAYS
 
 log = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ def serialize_event(e):
     return {'date':e['local_day'].isoformat(), 'supplier':e['supplier_name'],
             'supplier_id':str(e['supplier_id']), 'status':e['status'], 'stale':e.get('stale',False),
             'tax':e.get('tax_status'), 'currency':currency,
-            'rate':number(rate), 'original':number(e.get('closing_price')),
+            'suspect_discount':e.get('suspect_discount'), 'rate':number(rate), 'original':number(e.get('closing_price')),
             'BYN':{k:convert(e.get(f), 'BYN') for k,f in [('min','min_price'),('max','max_price'),('close','closing_price')]},
             'USD':{k:convert(e.get(f), 'USD') for k,f in [('min','min_price'),('max','max_price'),('close','closing_price')]}}
 
@@ -148,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
             with _connect() as conn:
                 rows=conn.execute('SELECT o.*, s.name AS supplier_name FROM offers o JOIN suppliers s ON s.id=o.supplier_id WHERE o.id=ANY(%s)',(ids,)).fetchall()
             ensure_history_baseline([o for o in rows if (product_identity(o) or {}).get('key')==key])
-            events=fetch_price_history(key,period=period)
+            events=mark_history(fetch_price_history(key,period=period))
             self.reply(200,{'events':[serialize_event(e) for e in events]})
         except (ValueError, KeyError, TypeError):
             self.reply(403,{'error':'Доступ закрыт или поиск устарел. Повтори поиск в боте.'})

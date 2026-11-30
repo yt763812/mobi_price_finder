@@ -31,6 +31,7 @@ from database import (
 )
 from product_parser import parse_product, section_brand, contextual_name
 from price_history_webapp import register_search, start_server
+from price_anomaly import mark_search
 from price_history import (product_identity, ensure_history_baseline, fetch_price_history,
                            render_price_history_chart, history_summary)
 from excel_importer import (inspect_xlsx, extract_xlsx, MAX_FILE_BYTES,
@@ -1778,6 +1779,8 @@ def _sort_choice_keyboard(token):
 
 def _render_offer(offer, index, rate):
     result = format_offer(offer, index, rate)
+    if offer.get('suspect_discount') is not None:
+        result += f"\n⚠️ Подозрительно низкая цена: на {offer['suspect_discount']:.1f}% ниже медианы других поставщиков. Уточни цену."
     days = offer.get('delivery_workdays')
     when = _delivery_date(days)
     result += f'\n🚚 Доставка: {_delivery_label(days)}'
@@ -1910,7 +1913,9 @@ def _filtered_search_offers(snapshot):
 
 async def _show_search_page(message, snapshot, page):
     rate = snapshot['rate']
-    ordered = sorted(_filtered_search_offers(snapshot),
+    filtered = _filtered_search_offers(snapshot)
+    mark_search(filtered, rate)
+    ordered = sorted(filtered,
                      key=lambda o: _offer_sort_key(o, rate, snapshot['mode']))
     snapshot['ordered'] = ordered
     pages = max(1, (len(ordered) + SCREEN_PAGE_SIZE - 1) // SCREEN_PAGE_SIZE)
