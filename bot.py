@@ -2007,7 +2007,7 @@ async def price_history_start(query, context, action):
     await asyncio.to_thread(ensure_history_baseline, related)
     view = {
         'token': token, 'product_key': identity['key'],
-        'product_name': offer.get('original_name') or identity['name'],
+        'product_name': identity['name'],
         'supplier_id': offer['supplier_id'],
         'supplier_name': offer.get('supplier_name') or 'Поставщик',
         'mode': 'one', 'period': '30d',

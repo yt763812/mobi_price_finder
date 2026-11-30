@@ -12,6 +12,8 @@ class PriceHistoryIdentityTests(unittest.TestCase):
         a = self.identity("Apple iPhone 17 Pro Max 256GB Black USA")
         b = self.identity("Apple iPhone 17 Pro Max 256GB Black EU")
         self.assertEqual(a["key"], b["key"])
+        self.assertNotIn("USA", a["name"])
+        self.assertNotIn("EU", b["name"])
 
     def test_model_modifiers_are_part_of_identity(self):
         self.assertNotEqual(

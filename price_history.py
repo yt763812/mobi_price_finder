@@ -134,8 +134,13 @@ def product_identity(item):
         "role": str(role).casefold(),
     }
     encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    display_name = re.sub(
+        r"(?<!\w)(?:usa|us|eu|global|cn|hk|uae|japan|uk|europe|china|сша|европа|китай|гонконг|оаэ)(?!\w)",
+        "", name, flags=re.IGNORECASE,
+    )
+    display_name = re.sub(r"\s+", " ", display_name).strip(" -/,")
     return {"key": hashlib.sha256(encoded.encode("utf-8")).hexdigest(), **identity,
-            "name": name or str(model or fallback or "Неизвестный товар")}
+            "name": display_name or str(model or fallback or "Неизвестный товар")}
 
 
 def _effective_tax(supplier_name, tax_status):
