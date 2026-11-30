@@ -12,7 +12,7 @@ import time
 from datetime import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto, Update, WebAppInfo
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     ApplicationBuilder, CallbackQueryHandler, CommandHandler,
@@ -30,6 +30,7 @@ from database import (
     get_usd_byn_rate, set_usd_byn_rate, set_supplier_delivery_days, set_supplier_validity,
 )
 from product_parser import parse_product, section_brand, contextual_name
+from price_history_webapp import register_search, start_server
 from price_history import (product_identity, ensure_history_baseline, fetch_price_history,
                            render_price_history_chart, history_summary)
 from excel_importer import (inspect_xlsx, extract_xlsx, MAX_FILE_BYTES,
@@ -848,6 +849,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await query.answer()
     action = query.data or ''
+    if action.startswith('phselect:'):
+        snapshot = context.user_data.get('search_result_snapshot')
+        parts = action.split(':')
+        if not snapshot or len(parts) != 3 or parts[1] != str(snapshot['token']) or not parts[2].isdigit():
+            await query.message.reply_text('Поиск устарел. Повтори запрос.')
+            return
+        offset = int(parts[2])
+        rows = [[InlineKeyboardButton(str(i+1) + '. ' + o['original_name'][:45] + ' · ' + o['supplier_name'][:20], callback_data=f'ph:{parts[1]}:{i}')] for i,o in enumerate(snapshot.get('ordered',[])[offset:offset+SCREEN_PAGE_SIZE],offset)]
+        if rows:
+            await query.message.reply_text('Выбери предложение:', reply_markup=InlineKeyboardMarkup(rows))
+        return
     if action.startswith('ph:'):
         await price_history_start(query, context, action)
         return
@@ -1791,8 +1803,8 @@ def _search_nav_keyboard(token, page, pages, mode, screen=False):
     return InlineKeyboardMarkup(rows)
 
 
-async def _send_search_blocks(message, header, offers, rate, offset=0, keyboard=None, history_token=None):
-    # Telegram limit is 4096 characters; each result gets its own history button.
+async def _send_search_blocks(message, header, offers, rate, offset=0, keyboard=None, history_token=None, history_url=None):
+    # Telegram limit is 4096 characters; use one history button per page.
     blocks = [(header, None)]
     blocks.extend((_render_offer(offer, i + offset + 1, rate), i + offset)
                   for i, offer in enumerate(offers))
@@ -1810,10 +1822,10 @@ async def _send_search_blocks(message, header, offers, rate, offset=0, keyboard=
         chunks.append((chunk_text, chunk_indexes))
     for i, (value, indexes) in enumerate(chunks):
         rows = []
-        if history_token is not None:
-            rows.extend([[InlineKeyboardButton('📈 История цен · ' + str(index + 1),
-                                               callback_data=f'ph:{history_token}:{index}')]
-                         for index in indexes])
+        if i == len(chunks) - 1 and history_url:
+            rows.append([InlineKeyboardButton('📈 Интерактивная история цен', web_app=WebAppInfo(url=history_url))])
+        elif i == len(chunks) - 1 and history_token is not None:
+            rows.append([InlineKeyboardButton('📈 История цен', callback_data=f'phselect:{history_token}:{offset}')])
         if i == len(chunks) - 1 and keyboard:
             rows.extend(keyboard.inline_keyboard)
         await message.reply_text(value, reply_markup=InlineKeyboardMarkup(rows) if rows else None)
@@ -1874,6 +1886,7 @@ async def run_search(message, query_text, context):
     token = int(time.time_ns() % 1000000000000)
     snapshot = {
         'token': token, 'query': query_text, 'all': matches, 'rate': rate,
+        'history_user_id': context._user_id,
         'category': category, 'diagonal': diagonal, 'mode': 'price',
     }
     context.user_data['search_result_snapshot'] = snapshot
@@ -1914,7 +1927,8 @@ async def _show_search_page(message, snapshot, page):
     await _send_search_blocks(message, header, ordered[start:start+SCREEN_PAGE_SIZE], rate,
                               offset=start, keyboard=_search_nav_keyboard(
                                   snapshot['token'], page, pages, snapshot['mode'], bool(snapshot['category'])),
-                              history_token=snapshot['token'])
+                              history_token=snapshot['token'],
+                              history_url=register_search(ordered[start:start+SCREEN_PAGE_SIZE], snapshot.get('history_user_id')) if message.chat.type == 'private' else None)
 
 
 PRICE_HISTORY_PERIODS = [
@@ -2312,6 +2326,10 @@ def main():
     token = os.environ['TELEGRAM_BOT_TOKEN']
     init_db()
     onliner_store.init()
+    try:
+        start_server()
+    except Exception:
+        logger.exception('Mini App startup failed; PNG fallback remains available')
     logger.info('PostgreSQL: подключение успешно, таблицы готовы')
     app = ApplicationBuilder().token(token).post_init(combined_post_init).build()
     app.add_handler(TypeHandler(Update, track_chat_activity), group=-1)
