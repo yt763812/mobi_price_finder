@@ -711,6 +711,9 @@ async def excel_manual_callback(query, context, action):
         if field not in EXCEL_FIELDS:
             return
         item.setdefault('mapping', {k: None for k in EXCEL_FIELDS})[field] = None if chosen == 'x' else int(chosen)
+        if field == 'price':
+            item['mapping'].pop('tax_status', None)
+            item['mapping'].pop('price_without_vat', None)
         item['enabled'] = False; item['skipped'] = False
         await query.message.reply_text('Столбец выбран.', reply_markup=excel_sheet_menu(stage, idx))
     elif op == 'skip':
@@ -720,6 +723,9 @@ async def excel_manual_callback(query, context, action):
         mapping = item.get('mapping') or {}
         if mapping.get('name') is None or mapping.get('price') is None or mapping['name'] == mapping['price']:
             await query.message.reply_text('❌ Укажи разные столбцы товара и цены.')
+            return
+        if mapping.get('price_with_vat') is not None and mapping['price_with_vat'] in (mapping['name'], mapping['price'], mapping.get('wholesale_price')):
+            await query.message.reply_text('❌ Цена с НДС должна быть в отдельном столбце.')
             return
         if mapping.get('wholesale_price') is not None and mapping['wholesale_price'] in (mapping['name'], mapping['price']):
             await query.message.reply_text('❌ Оптовая цена должна быть в отдельном столбце.')
@@ -1442,8 +1448,8 @@ async def handle_excel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not supplier:
         await message.reply_text('Сначала выбери поставщика через /suppliers.')
         return
-    if supplier['currency'] not in ('USD', 'BYN', 'RUB', 'EUR') or supplier['tax_status'] not in ('with_vat', 'without_vat'):
-        await message.reply_text('Сначала укажи валюту и НДС в /settings.')
+    if supplier['currency'] not in ('USD', 'BYN', 'RUB', 'EUR'):
+        await message.reply_text('Сначала укажи валюту в /settings.')
         return
     album_id = message.media_group_id
     key = f'{message.chat_id}:{album_id}' if album_id else None

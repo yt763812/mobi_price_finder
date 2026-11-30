@@ -439,7 +439,7 @@ def _replace_supplier_offers(supplier_id, rows, currency=None, tax_status=None):
                 raise ValueError('Настройки НДС изменились; загрузи файл снова.')
             currency = supplier['currency']
             tax_status = supplier['tax_status']
-            if currency not in ('USD', 'BYN', 'RUB', 'EUR') or tax_status not in ('with_vat', 'without_vat'):
+            if currency not in ('USD', 'BYN', 'RUB', 'EUR') or tax_status not in ('with_vat', 'without_vat', 'unknown'):
                 raise ValueError('Сначала настрой валюту и НДС поставщика.')
             cur.execute('DELETE FROM offers WHERE supplier_id=%s', (supplier_id,))
             # Batch inserts reduce database round trips, especially on Railway.

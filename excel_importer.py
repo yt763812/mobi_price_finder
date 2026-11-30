@@ -441,7 +441,7 @@ def extract_xlsx(data, sheet_name, mapping, header_row, default_brand=None):
             wholesale = _price(val('wholesale_price')) if mapping.get('wholesale_price') not in (None, mapping.get('price'), mapping.get('name')) else None
             if mapping.get('tax_status') in ('with_vat', 'without_vat') or mapping.get('price_with_vat') is not None:
                 gross = _price(val('price_with_vat'))
-                rows.append((full_name, amount, wholesale, gross, mapping.get('tax_status', 'without_vat')))
+                rows.append((full_name, amount, wholesale, gross, 'without_vat' if mapping.get('price_with_vat') is not None else mapping.get('tax_status')))
             else:
                 rows.append((full_name, amount, wholesale) if wholesale is not None else (full_name, amount))
         return rows, skipped
