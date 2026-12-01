@@ -49,3 +49,26 @@ class CatalogLookupTests(unittest.TestCase):
         products={'1':'iPhone 14 Plus eSIM 512GB (желтый)'}
         result=resolve_products('Мобильные телефоны','Apple iPhone 14 Plus Nano-SIM 512GB','желтый','Apple',products)
         self.assertEqual(result['status'],'not_found')
+
+
+    def test_catalog_missing_ram_can_match_if_unique(self):
+        products={'1':'Redmi 17 4G 256GB (черный)'}
+        result=resolve_products('Мобильные телефоны','Xiaomi Redmi 17 4G 4/256GB','черный','Xiaomi',products)
+        self.assertEqual(result['status'],'exact')
+        self.assertEqual(result['product_id'],'1')
+
+    def test_catalog_missing_laptop_ram_can_match_if_unique(self):
+        products={'1':'MacBook Air 13 M5 2026 512GB (серебристый)'}
+        result=resolve_products('Ноутбуки','Apple MacBook Air 13" M5 2026 16/512GB','серебристый','Apple',products)
+        self.assertEqual(result['status'],'exact')
+        self.assertEqual(result['product_id'],'1')
+
+    def test_catalog_ram_conflict_is_never_ignored(self):
+        products={'1':'X9e Pro 8GB/512GB международная версия (черный)'}
+        result=resolve_products('Мобильные телефоны','HONOR X9e Pro 8/256GB','черный','HONOR',products)
+        self.assertEqual(result['status'],'not_found')
+
+    def test_ambiguous_when_catalog_omits_ram_for_multiple_candidates(self):
+        products={'1':'Redmi 17 4G 256GB (черный)','2':'Redmi 17 4G 256GB (черный)'}
+        result=resolve_products('Мобильные телефоны','Xiaomi Redmi 17 4G 4/256GB','черный','Xiaomi',products)
+        self.assertEqual(result['status'],'ambiguous')

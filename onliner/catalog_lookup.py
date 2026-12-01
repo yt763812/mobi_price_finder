@@ -74,7 +74,15 @@ def resolve_products(category,model,color,brand,products):
         b=attrs(name,kind,source='catalog')
         if not exact_color(color,col):
             continue
-        if not all(a.get(k)==b.get(k) for k in ('base','region','ram','storage','connectivity','anc')):
+        # Onliner sometimes omits RAM from the public product title even
+        # when the supplier/MobiStore gives it (e.g. 4/256GB vs 256GB).
+        # Treat missing catalog RAM as unknown, not as a contradiction.
+        # If both sides specify RAM, it must still match. Since all other
+        # identity fields remain strict and we require a unique result below,
+        # this cannot silently select between multiple RAM variants.
+        if not all(a.get(k)==b.get(k) for k in ('base','region','storage','connectivity','anc')):
+            continue
+        if a.get('ram') is not None and b.get('ram') is not None and a['ram']!=b['ram']:
             continue
         # Android SIM labels are not a separate Onliner product variant.
         # Apple iPhone SIM versions remain distinct and are resolved strictly.
