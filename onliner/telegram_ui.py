@@ -55,6 +55,8 @@ async def show_candidates(message,offset=0):
         if item.get('assortment_priority')=='old_review':
             text += '\n⚠️ Старая модель — ручная проверка'
         keys = [[InlineKeyboardButton('🔎 Подробнее',callback_data=f'onl:item:{item["id"]}')]]
+        if (item.get('catalog_lookup') or {}).get('status')=='ambiguous':
+            keys.append([InlineKeyboardButton('🧭 Диагностика productId',callback_data=f'onl:diag:{item["id"]}')])
         await message.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
     if len(rows) == 5:
         await message.reply_text('Следующие позиции:',reply_markup=InlineKeyboardMarkup([
@@ -90,6 +92,24 @@ async def callback(update,context):
         await query.answer()
         offset=int(action[2]) if len(action)>2 and action[2].isdigit() else 0
         await show_candidates(query.message,min(offset,10000))
+    elif action[1]=='diag' and len(action)==3 and action[2].isdigit():
+        item=await asyncio.to_thread(store.get_candidate,int(action[2]))
+        await query.answer()
+        if not item:
+            await query.message.reply_text('Позиция не найдена.')
+            return
+        result=item.get('catalog_lookup') or {}
+        options=result.get('options') or []
+        if result.get('status')!='ambiguous' or not options:
+            await query.message.reply_text('Диагностика недоступна: в сохранённом результате нет списка карточек-кандидатов. Запусти новую сверку.')
+            return
+        lines=[f'🔍 Диагностика productId · #{item["id"]}',item['model'],f'Цвет: {item["color"] or "—"}',f'Найдено карточек: {result.get("match_count",len(options))}','']
+        for option in options[:20]:
+            lines.append(f'• {option["product_id"]} — {option["title"]}')
+        if len(options)>20:
+            lines.append(f'Показаны первые 20 из {len(options)} сохранённых вариантов.')
+        lines.append('Это диагностические варианты, не подтверждённые productId. Публикация отключена.')
+        await query.message.reply_text('\\n'.join(lines)[:3900])
     elif action[1]=='item' and len(action)>=3 and action[2].isdigit():
         item=await asyncio.to_thread(store.get_candidate,int(action[2]))
         await query.answer()
