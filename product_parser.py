@@ -24,6 +24,7 @@ COLORS = [
     ("midnight", ["midnight", "полночь"]),
     ("graphite", ["graphite", "графит"]),
     ("gold", ["gold", "золотой", "золотистый"]),
+    ("yellow", ["yellow", "желтый", "жёлтый"]),
     ("pink", ["pink", "розовый"]),
     ("purple", ["purple", "фиолетовый", "сиреневый"]),
 ]

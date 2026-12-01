@@ -103,8 +103,10 @@ def collect_matches(rows, targets):
         offer=variant(row.get('original_name') or '')
         if offer is None: continue
         for key in targets:
-            if key and matches(key,offer):
-                found[key].add(row['supplier_id'])
+            target=dict(key) if isinstance(key,tuple) else key
+            frozen=key if isinstance(key,tuple) else _freeze(key)
+            if target and matches(target,offer):
+                found[frozen].add(row['supplier_id'])
     return found
 
 def apply_filter(sheets, found, today=None):
