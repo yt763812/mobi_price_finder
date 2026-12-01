@@ -152,7 +152,17 @@ def verified_offer(row,model,color,category,lookup):
     a=supplier_attrs(name,model,color,kind)
     if a is None:return False
     # Unknown required SIM, year, storage, chipset etc cannot confirm purchase.
-    if any(a.get(k)!=target.get(k) for k in ('base','region','ram','storage','sim','connectivity','anc')):
+    # Product identity must match. Optional attributes (especially SIM) are
+    # discriminators only when the candidate/catalog actually specifies them.
+    # A supplier saying Nano-SIM must not be rejected just because an Android
+    # catalog card omits SIM details; explicit eSIM/physical conflicts remain
+    # disqualifying whenever both sides provide a value.
+    for k in ('base','region','ram','storage','connectivity','anc'):
+        left,right=a.get(k),target.get(k)
+        if left is not None and right is not None and left!=right:
+            return False
+    left,right=a.get('sim'),target.get('sim')
+    if left is not None and right is not None and left!=right:
         return False
     if a.get('radio')!=target.get('radio'):
         if kind!='tablet' or target.get('connectivity')!='cellular' or (a.get('radio') and target.get('radio')):

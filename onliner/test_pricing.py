@@ -40,3 +40,25 @@ class PricingTests(unittest.TestCase):
         self.assertFalse(check('iPhone 18 Pro Max 256 Black eSIM'))
         self.assertFalse(check('iPhone 18 Pro Max 256 Black Dual SIM'))
         self.assertFalse(check('iPhone 18 Pro Max 256 Black'))
+
+
+    def test_android_catalog_missing_sim_does_not_reject_supplier_nanosim(self):
+        model='HONOR X9e Pro 8/256GB'
+        lookup=dict(title='X9e Pro 8GB/256GB международная версия (черный)')
+        self.assertTrue(verified_offer(
+            dict(original_name='HONOR X9e Pro 8GB/256GB Nano-SIM Black'),
+            model,'черный','Мобильные телефоны',lookup))
+
+    def test_explicit_android_sim_conflict_is_rejected_when_catalog_specifies_it(self):
+        model='HONOR X9e Pro 8/256GB Nano-SIM'
+        lookup=dict(title='X9e Pro 8GB/256GB eSIM (черный)')
+        self.assertFalse(verified_offer(
+            dict(original_name='HONOR X9e Pro 8GB/256GB Nano-SIM Black'),
+            model,'черный','Мобильные телефоны',lookup))
+
+    def test_android_storage_conflict_still_rejected(self):
+        model='HONOR X9e Pro 8/256GB'
+        lookup=dict(title='X9e Pro 8GB/256GB международная версия (черный)')
+        self.assertFalse(verified_offer(
+            dict(original_name='HONOR X9e Pro 8GB/512GB Nano-SIM Black'),
+            model,'черный','Мобильные телефоны',lookup))
