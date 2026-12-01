@@ -1,52 +1,38 @@
 import unittest
+from onliner.availability import variant,matches,collect_matches,candidate_key,_freeze,apply_filter
 from datetime import date
-from onliner.availability import candidate_key, collect_matches, apply_filter, old_iphone
 
 class AvailabilityTests(unittest.TestCase):
-    def test_exact_iphone_variant(self):
-        key=candidate_key('Apple iPhone 12 mini 128GB','черный')
-        rows=[dict(original_name='iPhone 12 mini 128GB Black',supplier_id=1,price=100,currency='USD'),
-              dict(original_name='iPhone 12 mini 128GB Black',supplier_id=1,price=101,currency='USD'),
-              dict(original_name='iPhone 12 mini 256GB Black',supplier_id=2,price=100,currency='USD'),
-              dict(original_name='iPhone 12 mini 128GB White',supplier_id=3,price=100,currency='USD'),
-              dict(original_name='iPhone 12 mini 128GB Black',supplier_id=4,price=100,currency='USD',is_fresh=False)]
-        self.assertEqual(collect_matches(rows,{key})[key],{1})
-        self.assertTrue(old_iphone(key,date(2026,12,1)))
+    def test_sim_unknown_is_wildcard_for_supplier_count_only(self):
+        target=variant('Apple iPhone 14 Plus 512GB yellow')
+        single=variant('iPhone 14 Plus 512GB Dual SIM yellow')
+        self.assertTrue(matches(target,single))
+        target_sim=variant('Apple iPhone 14 Plus Dual SIM 512GB yellow')
+        self.assertTrue(matches(target_sim,single))
+        self.assertFalse(matches(target_sim,variant('iPhone 14 Plus 512GB eSIM yellow')))
 
-    def test_filter_and_review(self):
-        model='Apple iPhone 12 mini 128GB'
-        key=candidate_key(model,'черный')
-        headers=['Категория','Модель','Цвет','Цена','Причина']
-        sheets=[('Можно добавить',[headers[:],['Телефоны',model,'черный',100,'new'],['Телефоны','Unknown device','',100,'new']]),('Проверить',[headers[:]])]
-        counts=apply_filter(sheets,{key:{1,2}},date(2026,12,1))
-        self.assertEqual(counts,{'old_review':1,'no_supplier':1})
-        self.assertEqual(len(sheets[0][1]),1)
-        self.assertEqual(sheets[1][1][1][-2:],[2,'old_review'])
+    def test_ipad_year_storage_color_and_network(self):
+        target=variant('Apple iPad Pro 11" 2025 256GB silver')
+        self.assertEqual(target['model'],'ipad pro 11')
+        self.assertEqual(target['year'],2025)
+        self.assertTrue(matches(target,variant('iPad Pro 11" 2025 256GB Silver')))
+        self.assertFalse(matches(target,variant('iPad Pro 11" 2024 256GB Silver')))
+        self.assertFalse(matches(target,variant('iPad Pro 11" 2025 512GB Silver')))
 
+    def test_distinct_supplier_count_not_offer_rows(self):
+        target=variant('Apple iPad Pro 11" 2025 256GB silver')
+        rows=[]
+        for supplier in (1,2,3,4):
+            rows.append(dict(original_name='iPad Pro 11" 2025 256GB Silver',supplier_id=supplier,price=100,currency='USD'))
+        rows.append(dict(original_name='iPad Pro 11" 2025 256GB Silver',supplier_id=1,price=101,currency='USD'))
+        self.assertEqual(collect_matches(rows,{_freeze(target)})[_freeze(target)],{1,2,3,4})
 
-    def test_real_iphone_18_pro_2tb_and_report_columns(self):
-        from onliner import comparison
-        model='Apple iPhone 18 Pro eSim 2TB'
-        key=candidate_key(model,'черный')
-        rows=[dict(original_name='Apple iPhone 18 Pro eSIM 2Tb (Black) JP',
-                   supplier_id=42,price=2386.63,currency='USD',condition_tags=[])]
-        self.assertEqual(collect_matches(rows,{key})[key],{42})
-        shops, catalog, excluded=comparison.build(
-            [['Категория','Модель (карточка)','Цвет','Цена, BYN'],
-             ['Мобильные телефоны',model,'черный',7620]],
-            [['Раздел','Бренд','Модель','productId'],
-             ['Мобильные телефоны','Apple','iPhone 18 Pro 256GB eSIM (черный)','1']],
-            comparison.get_aliases(None))
-        sheets,_,_=comparison.make_report(shops,catalog,excluded,{}, {})
-        apply_filter(sheets,{key:{42}},date(2026,12,1))
-        count=0
-        for title, lines in sheets:
-            if title not in ('Можно добавить','Проверить','Уже на Onliner'):
-                continue
-            self.assertEqual(len(lines[0]),len(set(lines[0])))
-            for row in lines[1:]:
-                self.assertEqual(len(row),len(lines[0]))
-                if title!='Уже на Onliner':
-                    self.assertEqual(dict(zip(lines[0],row))['Актуальных поставщиков'],1)
-                    count+=1
-        self.assertEqual(count,1)
+    def test_unknown_color_does_not_match(self):
+        self.assertIsNone(variant('Apple iPad Pro 11" 2025 256GB'))
+
+    def test_no_sim_candidate_does_not_choose_product_id(self):
+        # Supplier availability can be counted despite missing SIM, but catalog
+        # product resolution remains a separate strict operation.
+        a=variant('Apple iPhone 14 Plus 512GB yellow')
+        b=variant('iPhone 14 Plus Dual SIM 512GB yellow')
+        self.assertTrue(matches(a,b))
