@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 import re
 from product_parser import parse_product
 from . import comparison
+from .sim_types import split_sim, compatible
 
 def positive(value):
     try:
@@ -38,30 +39,35 @@ def _model(parsed,name):
     # Exact normalized full-name fallback for products parser cannot identify.
     return comparison.nrm(name)
 
-def variant(name):
+def variant(name, explicit_color=None):
     p=parse_product(name)
     if set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None
-    if p.get('warnings') or p.get('product_role')!='device':
+    if p.get('warnings'):
         return None
     model=_model(p,name)
     if not model: return None
     storage=p.get('storage_gb')
     color=p.get('color')
-    if not color: return None
+    # Preserve exact full-name matching for accessories and unknown marketing
+    # colors rather than treating missing color as a wildcard.
+    raw=comparison.nrm(name)
+    if not color or p.get('product_role')!='device':
+        return {'model':'exact:'+raw,'storage':None,'color':None,'year':None,'sim':None,'network':None}
+    sim,_=split_sim(name)
     return {
         'model':model,
         'storage':int(storage) if storage is not None else None,
         'color':color,
         'year':_year(name),
-        'sim':p.get('sim'),
+        'sim':sim,
         'network':_network(name),
     }
 
 def candidate_name(model,color):
     model=str(model or '').strip()
     color=str(color or '').strip()
-    if color and comparison.nrm(color) not in comparison.nrm(model):
+    if color and not comparison.nrm(model).endswith(' '+comparison.nrm(color)):
         return model+' '+color
     return model
 
@@ -78,16 +84,24 @@ def old_iphone(key, today=None):
 
 def matches(candidate,offer):
     """Known specs must agree; unknown candidate SIM/network are wildcards."""
-    for field in ('model','storage','color','year'):
-        if candidate.get(field) is not None and offer.get(field) is not None and offer[field]!=candidate[field]:
+    for field in ('model','storage','color'):
+        if candidate.get(field)!=offer.get(field):
             return False
-    for field in ('sim','network'):
-        if candidate.get(field) is not None and offer.get(field) is not None and offer[field]!=candidate[field]:
-            return False
+    if candidate.get('year') and offer.get('year') and candidate['year']!=offer['year']:
+        return False
+    if not compatible(candidate.get('sim'),offer.get('sim')):
+        return False
+    x,y=candidate.get('network'),offer.get('network')
+    if x and y and x!=y and not ('cellular' in (x,y) and 'wifi' not in (x,y)):
+        return False
     return True
 
 def collect_matches(rows, targets):
     found=defaultdict(set)
+    index=defaultdict(list)
+    for key in targets:
+        target=dict(key) if isinstance(key,tuple) else key
+        if target: index[target['model']].append((target,_freeze(target)))
     for row in rows:
         if not positive(row.get('price')) or row.get('currency') not in ('USD','BYN'):
             continue
@@ -102,10 +116,8 @@ def collect_matches(rows, targets):
             continue
         offer=variant(row.get('original_name') or '')
         if offer is None: continue
-        for key in targets:
-            target=dict(key) if isinstance(key,tuple) else key
-            frozen=key if isinstance(key,tuple) else _freeze(key)
-            if target and matches(target,offer):
+        for target,frozen in index.get(offer['model'],()):
+            if matches(target,offer):
                 found[frozen].add(row['supplier_id'])
     return found
 
@@ -119,7 +131,7 @@ def apply_filter(sheets, found, today=None):
         kept=[rows[0]]
         for row in rows[1:]:
             key=candidate_key(row[1],row[2])
-            n=len(found.get(str(key),())) if False else len(found.get(_freeze(key),()))
+            n=len(found.get(_freeze(key),()))
             if not n:
                 counts['no_supplier']+=1
                 continue
@@ -149,8 +161,7 @@ def filter_candidates(sheets):
              if title in ('Можно добавить','Проверить') for row in rows[1:]}
     targets.discard(None)
     if not targets: return apply_filter(sheets,{})
-    target_values=[dict(x) for x in targets]
-    found=defaultdict(set)
+
     # One streaming pass; count suppliers once each, never load the million-row
     # supplier catalog into memory. Only fresh, priced offers qualify.
     with connect() as conn:
@@ -159,18 +170,5 @@ def filter_candidates(sheets):
                 FROM offers o JOIN suppliers s ON s.id=o.supplier_id
                 WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
                   AND o.price > 0 AND o.currency IN ('USD','BYN')""")
-            for row in cur:
-                if not positive(row.get('price')) or row.get('currency') not in ('USD','BYN'):
-                    continue
-                conditions=row.get('condition_tags') or []
-                if isinstance(conditions,str):
-                    import json
-                    try: conditions=json.loads(conditions)
-                    except Exception: conditions=[conditions]
-                if set(conditions or ()) & {'used','refurbished','activated'}: continue
-                offer=variant(row.get('original_name') or '')
-                if offer is None: continue
-                for target in target_values:
-                    if matches(target,offer):
-                        found[_freeze(target)].add(row['supplier_id'])
+            found=collect_matches(cur,targets)
     return apply_filter(sheets,found)

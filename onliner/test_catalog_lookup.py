@@ -28,3 +28,15 @@ class CatalogLookupTests(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(c.resolve('Планшеты','Apple iPad 11" 2025 5G 256GB','серебристый')['product_id'],'3')
         self.assertEqual(session.get.call_count,3)
+
+    def test_iphone_sim_variants(self):
+        products={'3896854':'iPhone 14 Plus 512GB (желтый)',
+                  '4229831':'iPhone 14 Plus Dual SIM 512GB (желтый)',
+                  '3':'iPhone 14 Plus eSIM 512GB (желтый)'}
+        args=('Мобильные телефоны',)
+        def resolve(model):
+            return resolve_products(*args,model,'желтый','Apple',products)
+        self.assertEqual(resolve('Apple iPhone 14 Plus Nano-SIM 512GB')['product_id'],'3896854')
+        self.assertEqual(resolve('Apple iPhone 14 Plus Dual SIM 512GB')['product_id'],'4229831')
+        self.assertEqual(resolve('Apple iPhone 14 Plus eSIM 512GB')['product_id'],'3')
+        self.assertEqual(resolve('Apple iPhone 14 Plus 512GB')['status'],'ambiguous')

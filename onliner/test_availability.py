@@ -28,7 +28,8 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(collect_matches(rows,{_freeze(target)})[_freeze(target)],{1,2,3,4})
 
     def test_unknown_color_does_not_match(self):
-        self.assertIsNone(variant('Apple iPad Pro 11" 2025 256GB'))
+        self.assertFalse(matches(variant('Apple iPad Pro 11" 2025 256GB'),variant('Apple iPad Pro 11" 2025 256GB silver')))
+        self.assertTrue(matches(variant('Apple iPhone 16 Pro 128GB Desert Titanium'),variant('Apple iPhone 16 Pro 128GB Desert Titanium')))
 
     def test_no_sim_candidate_does_not_choose_product_id(self):
         # Supplier availability can be counted despite missing SIM, but catalog
@@ -36,3 +37,9 @@ class AvailabilityTests(unittest.TestCase):
         a=variant('Apple iPhone 14 Plus 512GB yellow')
         b=variant('iPhone 14 Plus Dual SIM 512GB yellow')
         self.assertTrue(matches(a,b))
+
+    def test_nano_sim_and_network(self):
+        a=variant('Apple iPhone 18 Pro Nano-SIM 2TB Black')
+        self.assertTrue(matches(a,variant('iPhone 18 Pro Physical SIM 2TB Black')))
+        self.assertFalse(matches(a,variant('iPhone 18 Pro eSIM 2TB Black')))
+        self.assertFalse(matches(a,variant('iPhone 18 Pro Nano-SIM 1TB Black')))

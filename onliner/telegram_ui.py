@@ -109,7 +109,7 @@ async def callback(update,context):
         if len(options)>20:
             lines.append(f'Показаны первые 20 из {len(options)} сохранённых вариантов.')
         lines.append('Это диагностические варианты, не подтверждённые productId. Публикация отключена.')
-        await query.message.reply_text('\\n'.join(lines)[:3900])
+        await query.message.reply_text('\n'.join(lines)[:3900])
     elif action[1]=='item' and len(action)>=3 and action[2].isdigit():
         item=await asyncio.to_thread(store.get_candidate,int(action[2]))
         await query.answer()

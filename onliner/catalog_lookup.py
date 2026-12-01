@@ -5,6 +5,7 @@ import re
 from collections import Counter
 import requests
 from . import comparison as cmp
+from .sim_types import split_sim
 
 log=logging.getLogger(__name__)
 BASE='https://b2bapi.onliner.by'
@@ -16,22 +17,25 @@ def id_map(data):
         raise ValueError('Unexpected Onliner directory response')
     return {str(k):v for k,v in data.items()}
 
-def attrs(name, category):
+def attrs(name, category, source='shop'):
     # Keep year, display size, chip and generation in the base.
     # Normalize Wi-Fi + Cellular spelling without stripping model Plus.
     name=re.sub(r'(?i)wi[\s-]*fi\s*\+\s*cellular','cellular',name)
     # Catalog may put the network in parentheses or combine it with color.
-    a=cmp.spec(name,ALIASES)
+    sim, cleaned=split_sim(name)
+    a=cmp.spec(cleaned if category in ('smartphone','tablet') else name,ALIASES)
+    if category in ('smartphone','tablet'):
+        a['sim']=sim
     if category=='tablet':
         s=cmp.nrm(name)
-        a['connectivity']='cellular' if re.search(r'\b(?:5g|4g|lte|cellular|esim)\b',s) else 'wifi'
+        a['connectivity']='cellular' if sim or re.search(r'\b(?:5g|4g|lte|cellular|esim)\b',s) else 'wifi'
+        # Cellular is the tablet variant; SIM form is not generally specified in directory titles.
+        a['sim']=None
         a['radio']='5g' if re.search(r'\b5g\b',s) else '4g' if re.search(r'\b(?:4g|lte)\b',s) else None
         a['base']=re.sub(r'\b(?:wi\s*fi|cellular|lte)\b',' ',a['base'])
         a['base']=' '.join(a['base'].split())
     elif category=='smartphone' and a['base'].startswith('apple iphone '):
-        if a['sim'] in ('nano','physical'):
-            a['sim']='physical'
-        elif a['sim'] is None:
+        if a['sim'] is None and (source=='catalog' or a['base']=='apple iphone air'):
             a['sim']='esim' if a['base']=='apple iphone air' else 'physical'
     return a
 
@@ -46,7 +50,7 @@ def catalog_name(brand,title):
     m=re.search(r'\(([^()]*)\)\s*$',title)
     if m:
         parts=[p.strip() for p in re.split('[,;]',m.group(1))]
-        specs=[p for p in parts if re.fullmatch(r'(?i)(?:5g|4g|lte|esim|dual esim|wi[\s-]*fi(?:\s*\+\s*cellular)?|cellular)',p)]
+        specs=[p for p in parts if re.fullmatch(r'(?i)(?:5g|4g|lte|wi[\s-]*fi(?:\s*\+\s*cellular)?|cellular)',p) or (split_sim(p)[0] and not split_sim(p)[1])]
         if specs:
             colors=[p for p in parts if p not in specs]
             name=title[:m.start()].strip()+' '+' '.join(specs)
@@ -67,10 +71,12 @@ def resolve_products(category,model,color,brand,products):
     matches=[]
     for pid,title in products.items():
         name,col=catalog_name(brand,title)
-        b=attrs(name,kind)
+        b=attrs(name,kind,source='catalog')
         if not exact_color(color,col):
             continue
-        if not all(a.get(k)==b.get(k) for k in ('base','region','ram','storage','sim','connectivity','anc')):
+        if not all(a.get(k)==b.get(k) for k in ('base','region','ram','storage','connectivity','anc')):
+            continue
+        if a.get('sim') is not None and a['sim']!=b.get('sim'):
             continue
         if a.get('radio')!=b.get('radio'):
             # Cellular may omit the radio generation, but explicit 4G vs 5G
@@ -82,6 +88,12 @@ def resolve_products(category,model,color,brand,products):
             continue
         matches.append((pid,title))
     if len(matches)==1:
+        # An unspecified iPhone SIM is acceptable only for the conventional
+        # physical-SIM listing, not a sole explicitly different variant.
+        if kind=='smartphone' and a['base'].startswith('apple iphone ') and a.get('sim') is None:
+            n,_=catalog_name(brand,matches[0][1])
+            if attrs(n,kind,source='catalog').get('sim')!='physical':
+                return dict(status='ambiguous',match_count=1,options=[{'product_id':matches[0][0],'title':matches[0][1]}])
         pid,title=matches[0]
         return dict(status='exact',product_id=pid,title=title)
     return dict(status='ambiguous' if matches else 'not_found',match_count=len(matches),options=[{'product_id':pid,'title':title} for pid,title in matches[:30]])
