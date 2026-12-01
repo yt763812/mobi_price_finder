@@ -79,7 +79,7 @@ def old_iphone(key, today=None):
 def matches(candidate,offer):
     """Known specs must agree; unknown candidate SIM/network are wildcards."""
     for field in ('model','storage','color','year'):
-        if candidate.get(field) is not None and offer.get(field)!=candidate[field]:
+        if candidate.get(field) is not None and offer.get(field) is not None and offer[field]!=candidate[field]:
             return False
     for field in ('sim','network'):
         if candidate.get(field) is not None and offer.get(field) is not None and offer[field]!=candidate[field]:
