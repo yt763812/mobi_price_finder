@@ -41,7 +41,11 @@ def catalog_label(item):
 def pricing_label(item, detailed=False):
     p=item.get('pricing') or {}
     if p.get('status')!='ok':
-        return 'Рекомендуемая цена: '+{'unresolved_id':'сначала уточнить productId','no_offer':'нет подтверждённой закупки до 2 рабочих дней с известным НДС','no_rate':'курс БСБ недоступен','no_tariff':'тариф категории не задан'}.get(p.get('status'),'повтори сверку')
+        reason='Рекомендуемая цена: '+{'unresolved_id':'сначала уточнить productId','no_offer':'нет подтверждённой закупки до 2 рабочих дней с известным НДС','no_rate':'курс БСБ недоступен','no_tariff':'тариф категории не задан'}.get(p.get('status'),'повтори сверку')
+        d=p.get('diagnostics') or {}
+        if p.get('status')=='no_offer' and d:
+            reason+=f"\nПроверено строк: {d.get('matched_rows',0)}; модификация не подтверждена: {d.get('variant',0)}; доставка: {d.get('delivery',0)}; НДС/цена: {d.get('tax_or_price',0)}"
+        return reason
     tax='с НДС' if p['tax']=='with_vat' else 'без НДС'
     lines=[f"🏪 Поставщик: {p['supplier_name']}",f"🚚 Доставка: {p['delivery_workdays']} раб. дн.",
            f"💰 Закупка: {p['raw']} {p['currency']} ({tax})",

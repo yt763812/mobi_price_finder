@@ -25,3 +25,18 @@ class PricingTests(unittest.TestCase):
         lookup=dict(title='iPhone 18 Pro eSIM 2TB (черный)')
         self.assertTrue(verified_offer(dict(original_name='Apple iPhone 18 Pro eSIM 2Tb (Black) JP'),model,'черный','Мобильные телефоны',lookup))
         self.assertFalse(verified_offer(dict(original_name='Apple iPhone 18 Pro Nano-SIM 2Tb (Black) JP'),model,'черный','Мобильные телефоны',lookup))
+
+
+    def test_short_memory_and_standard_physical_sim(self):
+        model='Apple iPhone 18 Pro Max nano-SIM 256GB'
+        lookup=dict(title='iPhone 18 Pro Max 256GB (черный)')
+        def check(name):
+            return verified_offer(dict(original_name=name),model,'черный','Мобильные телефоны',lookup)
+        self.assertTrue(check('iPhone 18 Pro Max 256 Black SIM+eSIM'))
+        self.assertTrue(check('Apple iPhone 18 Pro Max 256GB Black Nano-SIM'))
+        self.assertFalse(check('iPhone 18 Pro 256 Glacier SIM+eSIM'))
+        self.assertFalse(check('iPhone 18 Pro Max 256 Glacier SIM+eSIM'))
+        self.assertFalse(check('iPhone 18 Pro Max 512 Black SIM+eSIM'))
+        self.assertFalse(check('iPhone 18 Pro Max 256 Black eSIM'))
+        self.assertFalse(check('iPhone 18 Pro Max 256 Black Dual SIM'))
+        self.assertFalse(check('iPhone 18 Pro Max 256 Black'))

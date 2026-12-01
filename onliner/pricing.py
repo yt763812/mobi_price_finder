@@ -4,6 +4,7 @@ from collections import defaultdict, Counter
 import re
 from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
 from . import availability as av, catalog_lookup as cat, comparison as cmp
+from .sim_types import split_sim
 
 D=Decimal
 CENT=D('0.01')
@@ -119,6 +120,35 @@ def verified_offer(row,model,color,category,lookup):
     official=cat.attrs(catalog_model,kind,source='catalog')
     if kind=='smartphone' and 'iphone' in target['base'] and target.get('sim') is None:
         target['sim']=official.get('sim')
+    # iPhone supplier names commonly omit GB and use SIM+eSIM for the
+    # standard physical-slot variant. Compare parsed identity, not word order.
+    if kind=='smartphone' and 'iphone' in target['base']:
+        from product_parser import detect_iphone
+        expected=parse_product(av.candidate_name(model,color))
+        actual=parse_product(name)
+        if actual.get('warnings') or actual.get('product_role')!='device' or set(actual.get('condition') or ()) & {'used','refurbished','activated'}:
+            return False
+        if not detect_iphone(model) or detect_iphone(model)!=detect_iphone(name):
+            return False
+        if not expected.get('storage_gb') or expected['storage_gb']!=actual.get('storage_gb'):
+            return False
+        if expected.get('color') and actual.get('color'):
+            if expected['color']!=actual['color']:return False
+        elif supplier_attrs(name,model,color,kind) is None:
+            return False
+        sim,_=split_sim(name)
+        wanted=target.get('sim')
+        if wanted=='physical':
+            if sim not in ('physical','mixed'):return False
+        elif wanted=='mixed':
+            if sim!='mixed':return False
+        elif not wanted or sim!=wanted:
+            return False
+        if (target.get('region')=='china')!=(actual.get('region')=='China'):
+            return False
+        if expected.get('ram_gb')!=actual.get('ram_gb'):
+            return False
+        return True
     a=supplier_attrs(name,model,color,kind)
     if a is None:return False
     # Unknown required SIM, year, storage, chipset etc cannot confirm purchase.
@@ -153,6 +183,7 @@ def annotate(sheets):
         key=av.candidate_key(row[1],row[2])
         if key:index[key['model']].append((i,key))
     best={}
+    diagnostics=defaultdict(Counter)
     with connect() as conn:
         with conn.cursor(name='onliner_pricing') as cur:
             cur.execute("""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
@@ -160,20 +191,33 @@ def annotate(sheets):
                 FROM offers o JOIN suppliers s ON s.id=o.supplier_id
                 WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
                   AND o.price > 0 AND o.currency IN ('USD','BYN')
-                  AND s.delivery_workdays BETWEEN 0 AND 2""")
+""")
             for offer in cur:
                 if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
                 key=av.variant(offer['original_name'])
                 if not key or key['model'] not in index:continue
                 p=purchase(offer,rate)
-                if not p:continue
                 for i,target in index[key['model']]:
                     row=rows[i]
-                    if not av.matches(target,key) or not verified_offer(offer,row[1],row[2],row[0],row[-2]):
+                    if not av.matches(target,key):continue
+                    d=diagnostics[i]
+                    d['matched_rows']+=1
+                    if not verified_offer(offer,row[1],row[2],row[0],row[-2]):
+                        d['variant']+=1
                         continue
+                    days=offer.get('delivery_workdays')
+                    if days is None or not 0<=days<=2:
+                        d['delivery']+=1
+                        continue
+                    if not p:
+                        d['tax_or_price']+=1
+                        continue
+                    d['eligible']+=1
                     if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
                         best[i]=p
     for i,p in best.items():
         row=rows[i]
         row[-1]=quote(p,row[-2]['section_id'],rate)
+    for i,d in diagnostics.items():
+        rows[i][-1]['diagnostics']=dict(d)
     return dict(Counter(row[-1]['status'] for row in rows))

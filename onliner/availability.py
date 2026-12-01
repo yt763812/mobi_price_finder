@@ -89,7 +89,9 @@ def matches(candidate,offer):
             return False
     if candidate.get('year') and offer.get('year') and candidate['year']!=offer['year']:
         return False
-    if not compatible(candidate.get('sim'),offer.get('sim')):
+    pair={candidate.get('sim'),offer.get('sim')}
+    standard_iphone=candidate['model'].startswith('iphone ') and pair=={'physical','mixed'}
+    if not standard_iphone and not compatible(candidate.get('sim'),offer.get('sim')):
         return False
     x,y=candidate.get('network'),offer.get('network')
     if x and y and x!=y and not ('cellular' in (x,y) and 'wifi' not in (x,y)):

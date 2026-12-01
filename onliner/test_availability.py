@@ -43,3 +43,9 @@ class AvailabilityTests(unittest.TestCase):
         self.assertTrue(matches(a,variant('iPhone 18 Pro Physical SIM 2TB Black')))
         self.assertFalse(matches(a,variant('iPhone 18 Pro eSIM 2TB Black')))
         self.assertFalse(matches(a,variant('iPhone 18 Pro Nano-SIM 1TB Black')))
+
+
+    def test_physical_iphone_mixed_availability(self):
+        a=variant('Apple iPhone 18 Pro Max nano-SIM 256GB Black')
+        self.assertTrue(matches(a,variant('iPhone 18 Pro Max 256 Black SIM+eSIM')))
+        self.assertFalse(matches(a,variant('iPhone 18 Pro 256 Glacier SIM+eSIM')))
