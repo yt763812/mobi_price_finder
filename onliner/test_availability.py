@@ -22,3 +22,31 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(counts,{'old_review':1,'no_supplier':1})
         self.assertEqual(len(sheets[0][1]),1)
         self.assertEqual(sheets[1][1][1][-2:],[2,'old_review'])
+
+
+    def test_real_iphone_18_pro_2tb_and_report_columns(self):
+        from onliner import comparison
+        model='Apple iPhone 18 Pro eSim 2TB'
+        key=candidate_key(model,'черный')
+        rows=[dict(original_name='Apple iPhone 18 Pro eSIM 2Tb (Black) JP',
+                   supplier_id=42,price=2386.63,currency='USD',condition_tags=[])]
+        self.assertEqual(collect_matches(rows,{key})[key],{42})
+        shops, catalog, excluded=comparison.build(
+            [['Категория','Модель (карточка)','Цвет','Цена, BYN'],
+             ['Мобильные телефоны',model,'черный',7620]],
+            [['Раздел','Бренд','Модель','productId'],
+             ['Мобильные телефоны','Apple','iPhone 18 Pro 256GB eSIM (черный)','1']],
+            comparison.get_aliases(None))
+        sheets,_,_=comparison.make_report(shops,catalog,excluded,{}, {})
+        apply_filter(sheets,{key:{42}},date(2026,12,1))
+        count=0
+        for title, lines in sheets:
+            if title not in ('Можно добавить','Проверить','Уже на Onliner'):
+                continue
+            self.assertEqual(len(lines[0]),len(set(lines[0])))
+            for row in lines[1:]:
+                self.assertEqual(len(row),len(lines[0]))
+                if title!='Уже на Onliner':
+                    self.assertEqual(dict(zip(lines[0],row))['Актуальных поставщиков'],1)
+                    count+=1
+        self.assertEqual(count,1)

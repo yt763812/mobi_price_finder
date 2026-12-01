@@ -42,7 +42,9 @@ async def show_candidates(message,offset=0):
                 f'Цвет: {item["color"] or "—"}\nЦена MobiStore: {price}\n'
                 f'Статус: {item["status"]}\nПричина: {item["reason"][:250]}\n'
                 f'productId-кандидаты: {item["candidate_product_ids"][:150] or "—"}')
-        text += f"\nАктуальных поставщиков: {item.get('supplier_count',0)}"
+        count = item.get('supplier_count',0)
+        text += (f"\nАктуальных поставщиков: {count}" if count else "\n⚠️ Количество поставщиков не подтверждено — повтори сверку")
+        text += f"\nСверка #{item['last_job_id']}"
         if item.get('assortment_priority')=='old_review':
             text += '\n⚠️ Старая модель — ручная проверка'
         keys = [[InlineKeyboardButton('🔎 Подробнее',callback_data=f'onl:item:{item["id"]}')]]

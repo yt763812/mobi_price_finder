@@ -357,7 +357,7 @@ def make_report(stores,catalog,excluded,model_colors,confirmations=None):
     catalog_by_id={x['id']:x for x in catalog if x['id']}
     confirmations=confirmations or {}
     labels=['Категория магазина','Модель магазина','Цвет магазина','Цена, BYN','Причина','Варианты Onliner','productId Onliner','Строка магазина']
-    add=[labels];review=[labels];matched=[labels]
+    add=[labels.copy()];review=[labels.copy()];matched=[labels.copy()]
     stats=Counter()
     for s in stores:
         status,reason,candidates=decide(s,index,index.keys(),model_colors)
@@ -678,7 +678,7 @@ def make_report(stores,catalog,excluded,model_colors,confirmations=None):
     palettes=build_palette(stores,catalog)
     catalog_by_id={x['id']:x for x in catalog if x['id']}
     labels=['Категория магазина','Модель магазина','Цвет магазина','Цена, BYN','Причина','Варианты Onliner','productId Onliner','Строка магазина','Определённый цвет Onliner','Метод сопоставления','RAM сайта','Память сайта, GB','SIM сайта','Цвета кандидатов Onliner']
-    add=[labels];review=[labels];matched=[labels];stats=Counter()
+    add=[labels.copy()];review=[labels.copy()];matched=[labels.copy()];stats=Counter()
     for s in stores:
         status,reason,candidates,resolved,method=decide_v9(s,index,index.keys(),model_colors,palettes)
         confirmed=find_confirmation(s,catalog_by_id,confirmations or {})

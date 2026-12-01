@@ -104,8 +104,14 @@ def complete(job_id, sheets, stats, parser_stats):
             rows = next((r for name,r in sheets if name == title), [])
             if not rows: continue
             header = [str(v) for v in rows[0]]
+            if len(set(header)) != len(header):
+                raise RuntimeError('Onliner: duplicate report columns')
             for values in rows[1:]:
+                if len(values) != len(header):
+                    raise RuntimeError('Onliner: report row/header length mismatch')
                 data = dict(zip(header, values))
+                if int(data.get('Актуальных поставщиков') or 0) <= 0:
+                    raise RuntimeError('Onliner: candidate without verified supplier count')
                 model = str(data.get('Модель магазина') or '').strip()
                 if not model: continue
                 category = str(data.get('Категория магазина') or '')
