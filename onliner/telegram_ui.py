@@ -48,7 +48,7 @@ async def show_candidates(message,offset=0):
         text = (f'📦 #{item["id"]} · {item["category"]}\n{item["model"]}\n'
                 f'Цвет: {item["color"] or "—"}\nЦена MobiStore: {price}\n'
                 f'Статус: {item["status"]}\nПричина: {item["reason"][:250]}\n'
-                catalog_label(item))
+                + catalog_label(item))
         count = item.get('supplier_count',0)
         text += (f"\nАктуальных поставщиков: {count}" if count else "\n⚠️ Количество поставщиков не подтверждено — повтори сверку")
         text += f"\nСверка #{item['last_job_id']}"
