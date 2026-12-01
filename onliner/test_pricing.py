@@ -1,0 +1,27 @@
+import unittest
+from decimal import Decimal as D
+from onliner.pricing import purchase,quote,markup,verified_offer
+
+class PricingTests(unittest.TestCase):
+    def test_tiers(self):
+        for amount,expected in [('200','.20'),('200.01','.13'),('400','.13'),('400.01','.10'),('799.99','.10'),('800','.08')]:
+            self.assertEqual(markup(D(amount)),D(expected))
+    def test_formula(self):
+        p=purchase(dict(price='3916.90',currency='BYN',tax_status='without_vat',delivery_workdays=2),D('3'))
+        self.assertEqual(quote(p,181,D('3'))['recommended_byn'],'5489.09')
+    def test_delivery_vat_and_cap(self):
+        row=dict(price='5000',currency='BYN',tax_status='with_vat',delivery_workdays=2)
+        p=purchase(row,D('3'))
+        self.assertEqual(p['cost'],D('5000'))
+        self.assertEqual(quote(p,348,D('3'))['commission_byn'],'270.00')
+        self.assertIsNone(purchase(dict(row,delivery_workdays=3),D('3')))
+        self.assertIsNone(purchase(dict(row,delivery_workdays=None),D('3')))
+        self.assertIsNone(purchase(dict(row,tax_status='unknown'),D('3')))
+    def test_explicit_gross(self):
+        p=purchase(dict(price='100',price_with_vat='120',currency='USD',tax_status='without_vat',delivery_workdays=1),D('3'))
+        self.assertEqual(p['cost'],D('360'))
+    def test_sim_conflict(self):
+        model='Apple iPhone 18 Pro eSIM 2TB'
+        lookup=dict(title='iPhone 18 Pro eSIM 2TB (черный)')
+        self.assertTrue(verified_offer(dict(original_name='Apple iPhone 18 Pro eSIM 2Tb (Black) JP'),model,'черный','Мобильные телефоны',lookup))
+        self.assertFalse(verified_offer(dict(original_name='Apple iPhone 18 Pro Nano-SIM 2Tb (Black) JP'),model,'черный','Мобильные телефоны',lookup))

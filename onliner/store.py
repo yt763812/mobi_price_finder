@@ -50,6 +50,7 @@ def init():
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS supplier_count INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS assortment_priority TEXT NOT NULL DEFAULT 'normal'")
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS catalog_lookup JSONB NOT NULL DEFAULT '{}'::jsonb")
+        conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS pricing JSONB NOT NULL DEFAULT '{}'::jsonb")
         conn.execute('''CREATE TABLE IF NOT EXISTS onliner_decisions (
           id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
           candidate_id BIGINT NOT NULL REFERENCES onliner_candidates(id),
@@ -123,14 +124,14 @@ def complete(job_id, sheets, stats, parser_stats):
                 reason = str(data.get('Причина') or '')
                 candidates = str(data.get('productId Onliner') or '')
                 conn.execute('''INSERT INTO onliner_candidates
-                    (fingerprint,first_job_id,last_job_id,category,model,color,price_byn,reason,candidate_product_ids,review_kind,status,supplier_count,assortment_priority,catalog_lookup)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    (fingerprint,first_job_id,last_job_id,category,model,color,price_byn,reason,candidate_product_ids,review_kind,status,supplier_count,assortment_priority,catalog_lookup,pricing)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (fingerprint) DO UPDATE SET last_job_id=EXCLUDED.last_job_id,
                     price_byn=EXCLUDED.price_byn,reason=EXCLUDED.reason,
                     candidate_product_ids=EXCLUDED.candidate_product_ids,
-                    review_kind=EXCLUDED.review_kind,supplier_count=EXCLUDED.supplier_count,assortment_priority=EXCLUDED.assortment_priority,catalog_lookup=EXCLUDED.catalog_lookup,last_seen_at=now()''',
+                    review_kind=EXCLUDED.review_kind,supplier_count=EXCLUDED.supplier_count,assortment_priority=EXCLUDED.assortment_priority,catalog_lookup=EXCLUDED.catalog_lookup,pricing=EXCLUDED.pricing,last_seen_at=now()''',
                     (fingerprint,job_id,job_id,category,model,color,price,reason,candidates,kind,
-                     'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal'),Jsonb(data.get('Результат поиска в каталоге') or {})))
+                     'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal'),Jsonb(data.get('Результат поиска в каталоге') or {}),Jsonb(data.get('Рекомендация цены') or {})))
                 if kind == 'candidate': pending += 1
                 else: review += 1
         summary = dict(stats)

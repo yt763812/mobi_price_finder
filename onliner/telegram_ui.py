@@ -38,6 +38,24 @@ def catalog_label(item):
     return 'productId: '+{'ambiguous':'неоднозначное совпадение','not_found':'точная карточка не найдена','api_error':'ошибка справочного API','section_unknown':'раздел не определён','brand_unknown':'производитель не определён'}.get(result.get('status'),'поиск ещё не выполнен')
 
 
+def pricing_label(item, detailed=False):
+    p=item.get('pricing') or {}
+    if p.get('status')!='ok':
+        return 'Рекомендуемая цена: '+{'unresolved_id':'сначала уточнить productId','no_offer':'нет подтверждённой закупки до 2 рабочих дней с известным НДС','no_rate':'курс БСБ недоступен','no_tariff':'тариф категории не задан'}.get(p.get('status'),'повтори сверку')
+    tax='с НДС' if p['tax']=='with_vat' else 'без НДС'
+    lines=[f"🏪 Поставщик: {p['supplier_name']}",f"🚚 Доставка: {p['delivery_workdays']} раб. дн.",
+           f"💰 Закупка: {p['raw']} {p['currency']} ({tax})",
+           f"Себестоимость с НДС: {p['cost_byn']} BYN",
+           f"💵 Рекомендуемая цена: {p['recommended_byn']} BYN"]
+    if detailed:
+        lines.extend([f"Позиция поставщика: {p['original_name']}",
+            f"Курс БСБ: {p['rate']} BYN/USD",
+            f"Наценка {p['markup_percent']}%: {p['markup_byn']} BYN",
+            f"Комиссия {p['commission_percent']}%: {p['commission_byn']} BYN",
+            f"Эквайринг 4%: {p['acquiring_byn']} BYN"])
+    return '\n'.join(lines)
+
+
 async def show_candidates(message,offset=0):
     rows = await asyncio.to_thread(store.list_candidates,offset,5)
     if not rows:
@@ -49,6 +67,7 @@ async def show_candidates(message,offset=0):
                 f'Цвет: {item["color"] or "—"}\nЦена MobiStore: {price}\n'
                 f'Статус: {item["status"]}\nПричина: {item["reason"][:250]}\n'
                 + catalog_label(item))
+        text += '\n'+pricing_label(item)
         count = item.get('supplier_count',0)
         text += (f"\nАктуальных поставщиков: {count}" if count else "\n⚠️ Количество поставщиков не подтверждено — повтори сверку")
         text += f"\nСверка #{item['last_job_id']}"
@@ -124,7 +143,7 @@ async def callback(update,context):
                    InlineKeyboardButton('❌ Отклонить',callback_data=f'onl:decide:{item["id"]}:rejected')]]
         await query.message.reply_text(
             f'#{item["id"]} {item["model"]} ({item["color"]})\n'
-            f'Причина: {item["reason"]}\n{catalog_label(item)}\n{decision_info}\nПубликации не будет.',
+            f'Причина: {item["reason"]}\n{catalog_label(item)}\n{pricing_label(item,True)}\n{decision_info}\nПубликации не будет.',
             reply_markup=InlineKeyboardMarkup(keys) if keys else None)
     elif action[1]=='decide' and len(action)==4 and action[2].isdigit():
         if not can_approve(update):

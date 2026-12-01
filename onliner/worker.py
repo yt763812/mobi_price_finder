@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import requests
 
-from . import comparison, parser, exporter, store, availability, catalog_lookup
+from . import comparison, parser, exporter, store, availability, catalog_lookup, pricing
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 log = logging.getLogger(__name__)
@@ -92,6 +92,9 @@ async def process(job_id):
     store.stage(job_id,'lookup_product_ids')
     stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets)
     log.info('Job %s catalog lookup: %s',job_id,stats['catalog_lookup'])
+    store.stage(job_id,'calculate_prices')
+    stats['pricing'] = await asyncio.to_thread(pricing.annotate, sheets)
+    log.info('Job %s pricing: %s',job_id,stats['pricing'])
     store.stage(job_id,'save_results')
     summary = store.complete(job_id,sheets,stats,{
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
@@ -104,6 +107,7 @@ async def process(job_id):
            f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
            f'Нет подтверждённой закупки: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
            f'Поиск productId: {summary.get("catalog_lookup",{})}.\n'
+           f'Расчёт цен: {summary.get("pricing",{})}.\n'
            'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')
 
 

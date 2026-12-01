@@ -1,0 +1,179 @@
+"""Read-only, conservative procurement recommendation; no publishing."""
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
+from collections import defaultdict, Counter
+import re
+from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
+from . import availability as av, catalog_lookup as cat, comparison as cmp
+
+D=Decimal
+CENT=D('0.01')
+VAT=D('.20')
+ACQUIRING=D('.04')
+# Tariff-inclusive commission percentages and maximum commission (BYN).
+TARIFFS={22:('3.92',0),140:('5.08',450),40:('7.94',0),181:('3.52',0),
+         131:('7.23',0),193:('2.84',0),134:('7.80',0),284:('5.25',0),
+         787:('8.98',0),348:('6.83',270),481:('7.74',0),775:('5.75',0),
+         574:('8.07',0),631:('7.11',0),127:('5.59',0),281:('9.75',0)}
+
+def positive(value):
+    try:
+        n=D(str(value))
+        return n if n.is_finite() and n>0 else None
+    except (InvalidOperation,TypeError,ValueError):
+        return None
+
+def money(n):
+    return str(n.quantize(CENT,rounding=ROUND_HALF_UP))
+
+def markup(usd):
+    return D('.20') if usd<=200 else D('.13') if usd<=400 else D('.10') if usd<800 else D('.08')
+
+def purchase(offer,rate):
+    rate=positive(rate)
+    raw=positive(offer.get('price'))
+    currency=str(offer.get('currency') or '').upper()
+    days=offer.get('delivery_workdays')
+    if not rate or not raw or currency not in ('USD','BYN') or days is None or not 0<=days<=2:
+        return None
+    tax=offer.get('tax_status') or 'unknown'
+    supplier=str(offer.get('supplier_name') or '')
+    if supplier.strip().casefold() in ('shop.a1.by','shop.mts.by'):
+        tax='with_vat'
+    explicit_gross=positive(offer.get('price_with_vat'))
+    if tax=='with_vat':
+        gross=raw
+    elif tax=='without_vat':
+        gross=explicit_gross or raw*(1+VAT)
+        if gross<raw: return None
+    else:
+        return None
+    mult=rate if currency=='USD' else D(1)
+    return dict(raw=raw,currency=currency,tax=tax,cost=gross*mult,usd=raw if currency=='USD' else raw/rate,
+                raw_byn=raw*mult,supplier_name=supplier,supplier_id=offer.get('supplier_id'),
+                original_name=offer.get('original_name',''),delivery_workdays=days)
+
+def quote(p,section_id,rate):
+    try: tariff=TARIFFS[int(section_id)]
+    except (KeyError,ValueError,TypeError): return None
+    k=D(tariff[0])/100
+    cap=D(tariff[1])
+    m=markup(p['usd'])
+    cost=p['cost']
+    base=cost*(1+m)
+    sale=base/(1-k-ACQUIRING)
+    if cap and sale*k>cap:
+        sale=(base+cap)/(1-ACQUIRING)
+    sale=sale.quantize(CENT,rounding=ROUND_CEILING)
+    commission=min(sale*k,cap) if cap else sale*k
+    return dict(status='ok',supplier_name=p['supplier_name'],supplier_id=p['supplier_id'],
+        original_name=p['original_name'],delivery_workdays=p['delivery_workdays'],
+        currency=p['currency'],raw=money(p['raw']),tax=p['tax'],raw_byn=money(p['raw_byn']),
+        raw_usd=money(p['usd']),cost_byn=money(cost),vat_byn=money(cost-p['raw_byn']),
+        markup_percent=str(m*100),markup_byn=money(cost*m),
+        commission_percent=tariff[0],commission_byn=money(commission),
+        acquiring_percent='4',acquiring_byn=money(sale*ACQUIRING),
+        recommended_byn=money(sale),rate=str(rate))
+
+def supplier_attrs(name,model,color,kind):
+    """Use full model identity, not the broad availability key, for a price."""
+    p=parse_product(name)
+    if p.get('warnings') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
+        return None
+    s=cmp.nrm(name)
+    # Strip exact known color aliases only, preserving model, size, chip, RAM.
+    candidates={cmp.nrm(color)}
+    for _,aliases in COLORS:
+        if cmp.nrm(color) in {cmp.nrm(x) for x in aliases}:
+            candidates.update(cmp.nrm(x) for x in aliases)
+    for alias in cmp.COLOR_ALIAS:
+        if cat.exact_color(color,alias): candidates.add(alias)
+    removed=False
+    for alias in sorted(candidates,key=len,reverse=True):
+        if not alias: continue
+        pat=r'(?<!\w)'+re.escape(alias)+r'(?!\w)'
+        if re.search(pat,s):
+            s=re.sub(pat,' ',s)
+            removed=True
+            break
+    if not removed: return None
+    # Compare regional variants separately; China must never be treated as global.
+    china=p.get('region')=='China'
+    for region,aliases in REGION_TEXT:
+        for alias in sorted(aliases,key=len,reverse=True):
+            s=re.sub(r'(?<!\w)'+re.escape(cmp.nrm(alias))+r'(?!\w)',' ',s)
+    s=' '.join(s.split())
+    if cmp.nrm(model).startswith('apple ') and not s.startswith('apple '):
+        s='apple '+s
+    a=cat.attrs(s,kind)
+    if china: a['region']='china'
+    return a
+
+def verified_offer(row,model,color,category,lookup):
+    name=row.get('original_name') or ''
+    kind=cmp.category({'cat':category})
+    # Official catalog title has the final SIM/network specification.
+    target=cat.attrs(cat.strip_color(model,color),kind)
+    title=lookup.get('title') or ''
+    brand=cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
+    catalog_model,_=cat.catalog_name(brand,title)
+    official=cat.attrs(catalog_model,kind,source='catalog')
+    if kind=='smartphone' and 'iphone' in target['base'] and target.get('sim') is None:
+        target['sim']=official.get('sim')
+    a=supplier_attrs(name,model,color,kind)
+    if a is None:return False
+    # Unknown required SIM, year, storage, chipset etc cannot confirm purchase.
+    if any(a.get(k)!=target.get(k) for k in ('base','region','ram','storage','sim','connectivity','anc')):
+        return False
+    if a.get('radio')!=target.get('radio'):
+        if kind!='tablet' or target.get('connectivity')!='cellular' or (a.get('radio') and target.get('radio')):
+            return False
+    return True
+
+def annotate(sheets):
+    from .store import connect
+    from price_history import get_bsb_usd_sale_rate
+    rows=[]
+    for title,lines in sheets:
+        if title in ('Можно добавить','Проверить') and lines:
+            lines[0].append('Рекомендация цены')
+            for row in lines[1:]:
+                lookup=row[-1]
+                row.append({'status':'unresolved_id'} if lookup.get('status')!='exact' else {'status':'no_offer'})
+                if lookup.get('status')=='exact': rows.append(row)
+    if not rows:return {}
+    rate=get_bsb_usd_sale_rate()
+    if not positive(rate):
+        for row in rows:row[-1]={'status':'no_rate'}
+        return {'no_rate':len(rows)}
+    index=defaultdict(list)
+    for i,row in enumerate(rows):
+        if int(row[-2].get('section_id') or 0) not in TARIFFS:
+            row[-1]={'status':'no_tariff'}
+            continue
+        key=av.candidate_key(row[1],row[2])
+        if key:index[key['model']].append((i,key))
+    best={}
+    with connect() as conn:
+        with conn.cursor(name='onliner_pricing') as cur:
+            cur.execute("""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
+                o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays
+                FROM offers o JOIN suppliers s ON s.id=o.supplier_id
+                WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
+                  AND o.price > 0 AND o.currency IN ('USD','BYN')
+                  AND s.delivery_workdays BETWEEN 0 AND 2""")
+            for offer in cur:
+                if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
+                key=av.variant(offer['original_name'])
+                if not key or key['model'] not in index:continue
+                p=purchase(offer,rate)
+                if not p:continue
+                for i,target in index[key['model']]:
+                    row=rows[i]
+                    if not av.matches(target,key) or not verified_offer(offer,row[1],row[2],row[0],row[-2]):
+                        continue
+                    if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
+                        best[i]=p
+    for i,p in best.items():
+        row=rows[i]
+        row[-1]=quote(p,row[-2]['section_id'],rate)
+    return dict(Counter(row[-1]['status'] for row in rows))
