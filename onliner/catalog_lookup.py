@@ -84,7 +84,7 @@ def resolve_products(category,model,color,brand,products):
     if len(matches)==1:
         pid,title=matches[0]
         return dict(status='exact',product_id=pid,title=title)
-    return dict(status='ambiguous' if matches else 'not_found',match_count=len(matches))
+    return dict(status='ambiguous' if matches else 'not_found',match_count=len(matches),options=[{'product_id':pid,'title':title} for pid,title in matches[:30]])
 
 class Catalog:
     def __init__(self,session):
