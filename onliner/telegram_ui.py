@@ -42,6 +42,9 @@ async def show_candidates(message,offset=0):
                 f'Цвет: {item["color"] or "—"}\nЦена MobiStore: {price}\n'
                 f'Статус: {item["status"]}\nПричина: {item["reason"][:250]}\n'
                 f'productId-кандидаты: {item["candidate_product_ids"][:150] or "—"}')
+        text += f"\nАктуальных поставщиков: {item.get('supplier_count',0)}"
+        if item.get('assortment_priority')=='old_review':
+            text += '\n⚠️ Старая модель — ручная проверка'
         keys = [[InlineKeyboardButton('🔎 Подробнее',callback_data=f'onl:item:{item["id"]}')]]
         await message.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
     if len(rows) == 5:
