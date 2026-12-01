@@ -49,6 +49,7 @@ def init():
           last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS supplier_count INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS assortment_priority TEXT NOT NULL DEFAULT 'normal'")
+        conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS catalog_lookup JSONB NOT NULL DEFAULT '{}'::jsonb")
         conn.execute('''CREATE TABLE IF NOT EXISTS onliner_decisions (
           id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
           candidate_id BIGINT NOT NULL REFERENCES onliner_candidates(id),
@@ -122,14 +123,14 @@ def complete(job_id, sheets, stats, parser_stats):
                 reason = str(data.get('Причина') or '')
                 candidates = str(data.get('productId Onliner') or '')
                 conn.execute('''INSERT INTO onliner_candidates
-                    (fingerprint,first_job_id,last_job_id,category,model,color,price_byn,reason,candidate_product_ids,review_kind,status,supplier_count,assortment_priority)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    (fingerprint,first_job_id,last_job_id,category,model,color,price_byn,reason,candidate_product_ids,review_kind,status,supplier_count,assortment_priority,catalog_lookup)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (fingerprint) DO UPDATE SET last_job_id=EXCLUDED.last_job_id,
                     price_byn=EXCLUDED.price_byn,reason=EXCLUDED.reason,
                     candidate_product_ids=EXCLUDED.candidate_product_ids,
-                    review_kind=EXCLUDED.review_kind,supplier_count=EXCLUDED.supplier_count,assortment_priority=EXCLUDED.assortment_priority,last_seen_at=now()''',
+                    review_kind=EXCLUDED.review_kind,supplier_count=EXCLUDED.supplier_count,assortment_priority=EXCLUDED.assortment_priority,catalog_lookup=EXCLUDED.catalog_lookup,last_seen_at=now()''',
                     (fingerprint,job_id,job_id,category,model,color,price,reason,candidates,kind,
-                     'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal')))
+                     'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal'),Jsonb(data.get('Результат поиска в каталоге') or {})))
                 if kind == 'candidate': pending += 1
                 else: review += 1
         summary = dict(stats)
@@ -161,6 +162,7 @@ def decide(candidate_id, actor_id, new_status):
             row = conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
             if not row: return 'missing'
             if row['status'] not in ('pending','needs_review'): return 'already'
+            if new_status=='approved' and (row.get('catalog_lookup') or {}).get('status')!='exact': return 'unresolved'
             conn.execute('''UPDATE onliner_candidates SET status=%s,decision_by=%s,decided_at=now() WHERE id=%s''',(new_status,actor_id,candidate_id))
             conn.execute('''INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
                 VALUES (%s,%s,%s,%s)''',(candidate_id,actor_id,row['status'],new_status))

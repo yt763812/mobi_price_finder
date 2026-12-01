@@ -31,6 +31,13 @@ async def command(update,context):
     await update.effective_message.reply_text('🛍 Onlíner — управление ассортиментом\nПубликация через API отключена.',reply_markup=panel_keyboard())
 
 
+def catalog_label(item):
+    result=item.get('catalog_lookup') or {}
+    if result.get('status')=='exact':
+        return f"productId: {result['product_id']}\nКарточка Onlíner: {result['title']}"
+    return 'productId: '+{'ambiguous':'неоднозначное совпадение','not_found':'точная карточка не найдена','api_error':'ошибка справочного API','section_unknown':'раздел не определён','brand_unknown':'производитель не определён'}.get(result.get('status'),'поиск ещё не выполнен')
+
+
 async def show_candidates(message,offset=0):
     rows = await asyncio.to_thread(store.list_candidates,offset,5)
     if not rows:
@@ -41,7 +48,7 @@ async def show_candidates(message,offset=0):
         text = (f'📦 #{item["id"]} · {item["category"]}\n{item["model"]}\n'
                 f'Цвет: {item["color"] or "—"}\nЦена MobiStore: {price}\n'
                 f'Статус: {item["status"]}\nПричина: {item["reason"][:250]}\n'
-                f'productId-кандидаты: {item["candidate_product_ids"][:150] or "—"}')
+                catalog_label(item))
         count = item.get('supplier_count',0)
         text += (f"\nАктуальных поставщиков: {count}" if count else "\n⚠️ Количество поставщиков не подтверждено — повтори сверку")
         text += f"\nСверка #{item['last_job_id']}"
@@ -92,12 +99,12 @@ async def callback(update,context):
         decision_info=(f'Решение: {item["status"]}, администратор {item["decision_by"]}'
                        if item['decision_by'] else 'Решение ещё не принято.')
         keys=[]
-        if item['status'] in ('pending','needs_review') and can_approve(update):
+        if item['status'] in ('pending','needs_review') and can_approve(update) and (item.get('catalog_lookup') or {}).get('status')=='exact':
             keys=[[InlineKeyboardButton('✅ Одобрить',callback_data=f'onl:decide:{item["id"]}:approved'),
                    InlineKeyboardButton('❌ Отклонить',callback_data=f'onl:decide:{item["id"]}:rejected')]]
         await query.message.reply_text(
             f'#{item["id"]} {item["model"]} ({item["color"]})\n'
-            f'Причина: {item["reason"]}\n{decision_info}\nПубликации не будет.',
+            f'Причина: {item["reason"]}\n{catalog_label(item)}\n{decision_info}\nПубликации не будет.',
             reply_markup=InlineKeyboardMarkup(keys) if keys else None)
     elif action[1]=='decide' and len(action)==4 and action[2].isdigit():
         if not can_approve(update):

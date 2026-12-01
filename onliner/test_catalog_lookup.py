@@ -1,0 +1,30 @@
+import unittest
+from onliner.catalog_lookup import resolve_products,id_map,Catalog
+from unittest.mock import Mock
+
+class CatalogLookupTests(unittest.TestCase):
+    def test_ipad_5g(self):
+        products={'1':'iPad 11" 2025 Wi-Fi 256GB (серебристый)',
+                  '2':'iPad 11" 2025 5G 128GB (серебристый)',
+                  '3':'iPad 11" 2025 5G 256GB (голубой)',
+                  '4':'iPad 11" 2025 Wi-Fi + Cellular 256GB (Silver)',
+                  '5':'iPad 11" 2025 LTE 256GB (серебристый)',
+                  '6':'iPad 11" 2024 5G 256GB (серебристый)'}
+        args=('Планшеты','Apple iPad 11" 2025 5G 256GB','серебристый','Apple')
+        self.assertEqual(resolve_products(*args,products)['product_id'],'4')
+        products['7']=products['4']
+        self.assertEqual(resolve_products(*args,products)['status'],'ambiguous')
+        del products['4'];del products['7']
+        self.assertEqual(resolve_products(*args,products)['status'],'not_found')
+    def test_id_map(self):
+        self.assertEqual(id_map({'3593709':'Pixel Buds Pro'}),{'3593709':'Pixel Buds Pro'})
+        with self.assertRaises(ValueError):
+            id_map({'error':'denied'})
+    def test_catalog_cache(self):
+        session=Mock()
+        responses=[{'284':'Планшеты'},{'2':'Apple'},{'3':'iPad 11" 2025 5G 256GB (серебристый)'}]
+        session.get.side_effect=[Mock(json=Mock(return_value=x)) for x in responses]
+        c=Catalog(session)
+        for _ in range(2):
+            self.assertEqual(c.resolve('Планшеты','Apple iPad 11" 2025 5G 256GB','серебристый')['product_id'],'3')
+        self.assertEqual(session.get.call_count,3)
