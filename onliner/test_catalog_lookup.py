@@ -40,3 +40,12 @@ class CatalogLookupTests(unittest.TestCase):
         self.assertEqual(resolve('Apple iPhone 14 Plus Dual SIM 512GB')['product_id'],'4229831')
         self.assertEqual(resolve('Apple iPhone 14 Plus eSIM 512GB')['product_id'],'3')
         self.assertEqual(resolve('Apple iPhone 14 Plus 512GB')['status'],'ambiguous')
+
+
+    def test_android_catalog_ignores_sim_but_iphone_does_not(self):
+        products={'1':'X9e Pro 8GB/256GB международная версия (черный)'}
+        result=resolve_products('Мобильные телефоны','HONOR X9e Pro 8/256GB Nano-SIM','черный','HONOR',products)
+        self.assertEqual(result['status'],'exact')
+        products={'1':'iPhone 14 Plus eSIM 512GB (желтый)'}
+        result=resolve_products('Мобильные телефоны','Apple iPhone 14 Plus Nano-SIM 512GB','желтый','Apple',products)
+        self.assertEqual(result['status'],'not_found')

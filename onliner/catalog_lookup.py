@@ -76,8 +76,11 @@ def resolve_products(category,model,color,brand,products):
             continue
         if not all(a.get(k)==b.get(k) for k in ('base','region','ram','storage','connectivity','anc')):
             continue
-        if a.get('sim') is not None and a['sim']!=b.get('sim'):
-            continue
+        # Android SIM labels are not a separate Onliner product variant.
+        # Apple iPhone SIM versions remain distinct and are resolved strictly.
+        if kind=='smartphone' and a['base'].startswith('apple iphone '):
+            if a.get('sim') is not None and a['sim']!=b.get('sim'):
+                continue
         if a.get('radio')!=b.get('radio'):
             # Cellular may omit the radio generation, but explicit 4G vs 5G
             # is always a conflict. Only allow generic Cellular for tablets.

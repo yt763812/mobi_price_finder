@@ -36,7 +36,10 @@ def purchase(offer,rate):
     days=offer.get('delivery_workdays')
     if not rate or not raw or currency not in ('USD','BYN') or days is None or not 0<=days<=2:
         return None
-    tax=offer.get('tax_status') or 'unknown'
+    # A missing/blank VAT declaration means the supplier is not charging VAT.
+    tax=offer.get('tax_status') or 'without_vat'
+    if str(tax).strip().lower() in ('unknown','не указан','не указано','not specified','n/a'):
+        tax='without_vat'
     supplier=str(offer.get('supplier_name') or '')
     if supplier.strip().casefold() in ('shop.a1.by','shop.mts.by'):
         tax='with_vat'
@@ -161,9 +164,12 @@ def verified_offer(row,model,color,category,lookup):
         left,right=a.get(k),target.get(k)
         if left is not None and right is not None and left!=right:
             return False
-    left,right=a.get('sim'),target.get('sim')
-    if left is not None and right is not None and left!=right:
-        return False
+    # Per business rule, SIM is not a matching discriminator for non-Apple phones.
+    # Apple SIM variants remain strict because they are distinct devices.
+    if kind=='smartphone' and target['base'].startswith('apple iphone '):
+        left,right=a.get('sim'),target.get('sim')
+        if left is not None and right is not None and left!=right:
+            return False
     if a.get('radio')!=target.get('radio'):
         if kind!='tablet' or target.get('connectivity')!='cellular' or (a.get('radio') and target.get('radio')):
             return False

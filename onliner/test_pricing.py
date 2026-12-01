@@ -16,7 +16,9 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(quote(p,348,D('3'))['commission_byn'],'270.00')
         self.assertIsNone(purchase(dict(row,delivery_workdays=3),D('3')))
         self.assertIsNone(purchase(dict(row,delivery_workdays=None),D('3')))
-        self.assertIsNone(purchase(dict(row,tax_status='unknown'),D('3')))
+        self.assertIsNotNone(purchase(dict(row,tax_status='unknown'),D('3')))
+        self.assertIsNotNone(purchase(dict(row,tax_status=None),D('3')))
+        self.assertIsNotNone(purchase(dict(row,tax_status=''),D('3')))
     def test_explicit_gross(self):
         p=purchase(dict(price='100',price_with_vat='120',currency='USD',tax_status='without_vat',delivery_workdays=1),D('3'))
         self.assertEqual(p['cost'],D('360'))
@@ -61,4 +63,18 @@ class PricingTests(unittest.TestCase):
         lookup=dict(title='X9e Pro 8GB/256GB международная версия (черный)')
         self.assertFalse(verified_offer(
             dict(original_name='HONOR X9e Pro 8GB/512GB Nano-SIM Black'),
+            model,'черный','Мобильные телефоны',lookup))
+
+
+    def test_non_apple_sim_is_not_a_variant(self):
+        model='HONOR X9e Pro 8/256GB'
+        lookup=dict(title='X9e Pro 8GB/256GB международная версия (черный)')
+        self.assertTrue(verified_offer(
+            dict(original_name='HONOR X9e Pro 8GB/256GB Nano-SIM Black'),
+            model,'черный','Мобильные телефоны',lookup))
+        self.assertTrue(verified_offer(
+            dict(original_name='HONOR X9e Pro 8GB/256GB eSIM Black'),
+            model,'черный','Мобильные телефоны',lookup))
+        self.assertTrue(verified_offer(
+            dict(original_name='HONOR X9e Pro 8GB/256GB Dual SIM Black'),
             model,'черный','Мобильные телефоны',lookup))
