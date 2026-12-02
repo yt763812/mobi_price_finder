@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import requests
 
 from . import comparison, parser, exporter, store, availability, catalog_lookup, pricing
+from . import review_pipeline
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 log = logging.getLogger(__name__)
@@ -83,18 +84,23 @@ async def process(job_id):
     shops, positions, excluded = comparison.build(shop_table(valid_rows),onliner_table(online),aliases)
     sheets,stats,_ = comparison.make_report(shops,positions,excluded,{}, {})
     stats['onliner_positions_total'] = len(online)
+    store.stage(job_id,'lookup_product_ids')
+    stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True)
+    stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')})
+    log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     store.stage(job_id,'check_supplier_availability')
-    stats['availability'] = await asyncio.to_thread(availability.filter_candidates, sheets)
+    stats['availability'] = await asyncio.to_thread(availability.filter_candidates, sheets, True)
     log.info('Job %s supplier availability: %s',job_id,stats['availability'])
     for title, rows in sheets:
-        if title in ('Можно добавить','Проверить'):
+        if title in ('Можно добавить','Проверить','Уже на Onliner'):
             stats[title] = len(rows)-1
-    store.stage(job_id,'lookup_product_ids')
-    stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets)
-    log.info('Job %s catalog lookup: %s',job_id,stats['catalog_lookup'])
     store.stage(job_id,'calculate_prices')
     stats['pricing'] = await asyncio.to_thread(pricing.annotate, sheets)
     log.info('Job %s pricing: %s',job_id,stats['pricing'])
+    review_pipeline.finalize(sheets)
+    for title, rows in sheets:
+        if title in ('Можно добавить','Проверить'):
+            stats[title] = len(rows)-1
     store.stage(job_id,'save_results')
     summary = store.complete(job_id,sheets,stats,{
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
@@ -105,7 +111,7 @@ async def process(job_id):
            f'Товарных карточек MobiStore: {parser_summary.get("products_discovered", 0)}.\n'
            f'Вариантов MobiStore с ценой: {parser_summary.get("api_variants_priced", 0)}.\n'
            f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
-           f'Нет подтверждённой закупки: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
+           f'Без предварительного совпадения поставщика: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
            f'Поиск productId: {summary.get("catalog_lookup",{})}.\n'
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
            'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')

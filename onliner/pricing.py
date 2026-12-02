@@ -216,13 +216,14 @@ def annotate(sheets):
     for title,lines in sheets:
         if title in ('Можно добавить','Проверить') and lines:
             count_col=lines[0].index('Актуальных поставщиков')
+            lookup_col=lines[0].index('Результат поиска в каталоге')
             lines[0].append('Рекомендация цены')
             for row in lines[1:]:
-                lookup=row[-1]
+                lookup=row[lookup_col]
                 row.append({'status':'unresolved_id'} if lookup.get('status')!='exact' else {'status':'no_offer'})
                 if lookup.get('status')=='exact':
                     rows.append(row)
-                    count_columns.append(count_col)
+                    count_columns.append((count_col,lookup_col))
     if not rows:return {}
     rate=get_bsb_usd_sale_rate()
     if not positive(rate):
@@ -230,13 +231,14 @@ def annotate(sheets):
         return {'no_rate':len(rows)}
     index=defaultdict(list)
     for i,row in enumerate(rows):
-        if int(row[-2].get('section_id') or 0) not in TARIFFS:
+        if int(row[count_columns[i][1]].get('section_id') or 0) not in TARIFFS:
             row[-1]={'status':'no_tariff'}
             continue
         key=av.candidate_key(row[1],row[2])
         if key:index[key['model']].append((i,key))
     best={}
     diagnostics=defaultdict(Counter)
+    model_suppliers=defaultdict(set)
     confirmed=defaultdict(set)
     fast=defaultdict(set)
     eligible=defaultdict(set)
@@ -259,9 +261,12 @@ def annotate(sheets):
                     row=rows[i]
                     # Use broad discovery here too; offer_mismatch is the
                     # authoritative RAM check and records its rejection reason.
-                    if not av.matches(target,key,check_ram=False):continue
+                    # Model index is discovery only; strict verification below
+                    # determines color, memory, region and network.
+                    if cmp.category({'cat':row[0]})!='smartphone' and not av.matches(target,key,check_ram=False):continue
                     d=diagnostics[i]
                     d['matched_rows']+=1
+                    model_suppliers[i].add(offer['supplier_id'])
                     reason=offer_mismatch(offer,row[1],row[2],row[0],row[-2])
                     if reason is not None:
                         d['variant']+=1
@@ -287,9 +292,9 @@ def annotate(sheets):
         row[-1]=quote(p,row[-2]['section_id'],rate)
     for i,row in enumerate(rows):
         if row[-1]['status']=='no_tariff':continue
-        row[count_columns[i]]=len(confirmed[i])
+        row[count_columns[i][0]]=len(confirmed[i])
         row[-1]['diagnostics']=dict(diagnostics[i])
-        row[-1]['supplier_counts']={'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
+        row[-1]['supplier_counts']={'model':len(model_suppliers[i]),'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
         row[-1]['rejection_reasons']=dict(rejection_reasons[i])
         row[-1]['rejection_examples']=rejection_examples[i]
     return dict(Counter(row[-1]['status'] for row in rows))

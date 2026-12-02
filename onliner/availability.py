@@ -136,7 +136,7 @@ def collect_matches(rows, targets):
                 found[frozen].add(row['supplier_id'])
     return found
 
-def apply_filter(sheets, found, today=None):
+def apply_filter(sheets, found, today=None, retain_missing=False):
     counts=Counter()
     deferred=[]
     for title,rows in sheets:
@@ -149,7 +149,8 @@ def apply_filter(sheets, found, today=None):
             n=len(found.get(_freeze(key),()))
             if not n:
                 counts['no_supplier']+=1
-                continue
+                if not retain_missing:
+                    continue
             old=old_iphone(key,today)
             priority='old_review' if old else 'high' if n>=2 else 'normal'
             row.extend([n,priority])
@@ -170,12 +171,12 @@ def _freeze(value):
     if value is None:return None
     return tuple(sorted(value.items()))
 
-def filter_candidates(sheets):
+def filter_candidates(sheets, retain_missing=False):
     from .store import connect
     targets={_freeze(candidate_key(row[1],row[2])) for title,rows in sheets
              if title in ('Можно добавить','Проверить') for row in rows[1:]}
     targets.discard(None)
-    if not targets: return apply_filter(sheets,{})
+    if not targets: return apply_filter(sheets,{},retain_missing=retain_missing)
 
     # One streaming pass; count suppliers once each, never load the million-row
     # supplier catalog into memory. Only fresh, priced offers qualify.
@@ -186,4 +187,4 @@ def filter_candidates(sheets):
                 WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
                   AND o.price > 0 AND o.currency IN ('USD','BYN')""")
             found=collect_matches(cur,targets)
-    return apply_filter(sheets,found)
+    return apply_filter(sheets,found,retain_missing=retain_missing)

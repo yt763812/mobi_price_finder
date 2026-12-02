@@ -70,7 +70,8 @@ def supplier_label(item):
     counts=p.get('supplier_counts')
     if counts is None:
         return f"Предварительно найдено поставщиков: {item.get('supplier_count',0)} (точный подбор не выполнен)"
-    return (f"Поставщиков точной модификации: {counts['confirmed']}\n"
+    prefix=f"Поставщиков модели: {counts['model']}\n" if 'model' in counts else ''
+    return (prefix+f"Поставщиков точной модификации: {counts['confirmed']}\n"
             f"С доставкой до 2 раб. дней: {counts['fast']}")
 
 
@@ -160,7 +161,7 @@ async def callback(update,context):
         decision_info=(f'Решение: {item["status"]}, администратор {item["decision_by"]}'
                        if item['decision_by'] else 'Решение ещё не принято.')
         keys=[]
-        if item['status'] in ('pending','needs_review') and can_approve(update) and (item.get('catalog_lookup') or {}).get('status')=='exact':
+        if item['status'] in ('pending','needs_review') and can_approve(update) and (item.get('catalog_lookup') or {}).get('status')=='exact' and (item.get('pricing') or {}).get('status')=='ok':
             keys=[[InlineKeyboardButton('✅ Одобрить',callback_data=f'onl:decide:{item["id"]}:approved'),
                    InlineKeyboardButton('❌ Отклонить',callback_data=f'onl:decide:{item["id"]}:rejected')]]
         await query.message.reply_text(

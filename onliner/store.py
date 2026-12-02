@@ -163,7 +163,7 @@ def decide(candidate_id, actor_id, new_status):
             row = conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
             if not row: return 'missing'
             if row['status'] not in ('pending','needs_review'): return 'already'
-            if new_status=='approved' and (row.get('catalog_lookup') or {}).get('status')!='exact': return 'unresolved'
+            if new_status=='approved' and ((row.get('catalog_lookup') or {}).get('status')!='exact' or (row.get('pricing') or {}).get('status')!='ok'): return 'unresolved'
             conn.execute('''UPDATE onliner_candidates SET status=%s,decision_by=%s,decided_at=now() WHERE id=%s''',(new_status,actor_id,candidate_id))
             conn.execute('''INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
                 VALUES (%s,%s,%s,%s)''',(candidate_id,actor_id,row['status'],new_status))

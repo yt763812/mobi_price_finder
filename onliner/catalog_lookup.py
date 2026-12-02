@@ -169,11 +169,11 @@ class Catalog:
         result.update(section_id=sid,manufacturer_id=mid)
         return result
 
-def annotate(sheets):
+def annotate(sheets, include_existing=False):
     """Reuse each directory once per job; never publish or promote ambiguity."""
     rows=[]
     for title,lines in sheets:
-        if title in ('Можно добавить','Проверить') and lines:
+        if title in ('Можно добавить','Проверить') + (('Уже на Onliner',) if include_existing else ()) and lines:
             lines[0].append('Результат поиска в каталоге')
             for row in lines[1:]:
                 row.append({})
