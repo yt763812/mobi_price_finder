@@ -951,7 +951,7 @@ def decide_v9(item,index,keys,model_colors,palettes):
                 choose_candidates(no_color),'','неполная модификация')
     # Use the shared radio and color rules for exact smartphone matches.
     if category(item)=='smartphone':
-        exact=[x for x in possible if identity.color_matches(attrs['base'],item['ck'],x['ck'])
+        exact=[x for x in possible if identity.color_matches(attrs['base'],item['ck'],x['ck'],attrs.get('radio'),x['attrs'].get('radio'))
                and identity.radio_matches(attrs.get('radio'),x['attrs'].get('radio'),attrs['base'])]
         safe=[x for x in exact if not [p for p in variant_uncertainties(attrs,x['attrs'],'smartphone')
                                      if p!='4G/5G отсутствует в одном источнике']]
