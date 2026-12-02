@@ -38,3 +38,22 @@ class UnifiedIdentityTests(unittest.TestCase):
         result = resolve_products('Мобильные телефоны','Xiaomi POCO F9 Ultra 16/512GB Nano-SIM',
             'черный','POCO',{'5348262':'F9 Ultra 16GB/512GB международная версия (черный)'})
         self.assertEqual(result['status'], 'exact')
+
+    def test_iphone_16_esim_not_ram(self):
+        products={'4622272':'iPhone 16 128GB (черный)',
+                  '4690589':'iPhone 16 Dual eSim 128GB (черный)',
+                  '4691513':'iPhone 16 Dual SIM 128GB (черный)'}
+        result=resolve_products('Мобильные телефоны','Apple iPhone 16 eSim 128GB','черный','Apple',products)
+        self.assertEqual(result['status'],'exact')
+        self.assertEqual(result['product_id'],'4690589')
+        self.assertEqual(identity.normalize_name('Apple iPhone 16 128GB'),'Apple iPhone 16 128GB')
+
+    def test_a17_network_variants(self):
+        products={'4994691':'Galaxy A17 4G SM-A175F 6GB/128GB (черный)',
+                  '4894030':'Galaxy A17 5G SM-A176B 6GB/128GB (черный)'}
+        result=resolve_products('Мобильные телефоны','Samsung Galaxy A17 4G 6/128GB','черный','Samsung',products)
+        self.assertEqual(result['status'],'exact')
+        self.assertEqual(result['product_id'],'4994691')
+
+    def test_unrelated_huawei_family(self):
+        self.assertFalse(identity.near_model('huawei pura 90s pro','huawei mate 90 pro'))
