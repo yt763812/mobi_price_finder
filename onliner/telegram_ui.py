@@ -41,10 +41,15 @@ def catalog_label(item):
 def pricing_label(item, detailed=False):
     p=item.get('pricing') or {}
     if p.get('status')!='ok':
-        reason='Рекомендуемая цена: '+{'unresolved_id':'сначала уточнить productId','no_offer':'нет подтверждённой закупки до 2 рабочих дней с известным НДС','no_rate':'курс БСБ недоступен','no_tariff':'тариф категории не задан'}.get(p.get('status'),'повтори сверку')
+        reason='Рекомендуемая цена: '+{'unresolved_id':'сначала уточнить productId','no_offer':'нет подтверждённой закупки до 2 рабочих дней','no_rate':'курс БСБ недоступен','no_tariff':'тариф категории не задан'}.get(p.get('status'),'повтори сверку')
         d=p.get('diagnostics') or {}
         if p.get('status')=='no_offer' and d:
             reason+=f"\nПроверено строк: {d.get('matched_rows',0)}; модификация не подтверждена: {d.get('variant',0)}; доставка: {d.get('delivery',0)}; НДС/цена: {d.get('tax_or_price',0)}"
+        if detailed:
+            for k,n in (p.get('rejection_reasons') or {}).items():
+                reason+=f'\n• {k}: {n}'
+            for example in p.get('rejection_examples') or []:
+                reason+=f"\n{example['supplier']}: {example['name']} — {example['reason']}"
         return reason
     tax='с НДС' if p['tax']=='with_vat' else 'без НДС'
     lines=[f"🏪 Поставщик: {p['supplier_name']}",f"🚚 Доставка: {p['delivery_workdays']} раб. дн.",
@@ -60,6 +65,15 @@ def pricing_label(item, detailed=False):
     return '\n'.join(lines)
 
 
+def supplier_label(item):
+    p=item.get('pricing') or {}
+    counts=p.get('supplier_counts')
+    if counts is None:
+        return f"Предварительно найдено поставщиков: {item.get('supplier_count',0)} (точный подбор не выполнен)"
+    return (f"Поставщиков точной модификации: {counts['confirmed']}\n"
+            f"С доставкой до 2 раб. дней: {counts['fast']}")
+
+
 async def show_candidates(message,offset=0):
     rows = await asyncio.to_thread(store.list_candidates,offset,5)
     if not rows:
@@ -72,8 +86,7 @@ async def show_candidates(message,offset=0):
                 f'Статус: {item["status"]}\nПричина: {item["reason"][:250]}\n'
                 + catalog_label(item))
         text += '\n'+pricing_label(item)
-        count = item.get('supplier_count',0)
-        text += (f"\nАктуальных поставщиков: {count}" if count else "\n⚠️ Количество поставщиков не подтверждено — повтори сверку")
+        text += '\n'+supplier_label(item)
         text += f"\nСверка #{item['last_job_id']}"
         if item.get('assortment_priority')=='old_review':
             text += '\n⚠️ Старая модель — ручная проверка'
@@ -152,7 +165,7 @@ async def callback(update,context):
                    InlineKeyboardButton('❌ Отклонить',callback_data=f'onl:decide:{item["id"]}:rejected')]]
         await query.message.reply_text(
             f'#{item["id"]} {item["model"]} ({item["color"]})\n'
-            f'Причина: {item["reason"]}\n{catalog_label(item)}\n{pricing_label(item,True)}\n{decision_info}\nПубликации не будет.',
+            f'Причина: {item["reason"]}\n{catalog_label(item)}\n{pricing_label(item,True)}\n{supplier_label(item)}\n{decision_info}\nПубликации не будет.',
             reply_markup=InlineKeyboardMarkup(keys) if keys else None)
     elif action[1]=='decide' and len(action)==4 and action[2].isdigit():
         if not can_approve(update):

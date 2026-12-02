@@ -49,3 +49,10 @@ class AvailabilityTests(unittest.TestCase):
         a=variant('Apple iPhone 18 Pro Max nano-SIM 256GB Black')
         self.assertTrue(matches(a,variant('iPhone 18 Pro Max 256 Black SIM+eSIM')))
         self.assertFalse(matches(a,variant('iPhone 18 Pro 256 Glacier SIM+eSIM')))
+
+
+    def test_ram_separates_redmi_variants(self):
+        target=variant('Xiaomi Redmi 17 4G 4/256GB Black')
+        self.assertTrue(matches(target,variant('Xiaomi Redmi 17 4Gb 256Gb Black EU')))
+        self.assertFalse(matches(target,variant('Xiaomi Redmi 17 6/256 Black EU')))
+        self.assertFalse(matches(target,variant('Xiaomi Redmi 17 256GB Black EU')))

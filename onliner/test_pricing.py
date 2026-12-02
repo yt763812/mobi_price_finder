@@ -123,3 +123,14 @@ class PricingTests(unittest.TestCase):
                      'Xiaomi Redmi 17 6/256 Black EU 5G',
                      'Xiaomi Redmi 17 6/256 Blue EU'):
             with self.subTest(name=name):self.assertFalse(check(name))
+
+
+    def test_rejection_reason_is_specific(self):
+        from onliner.pricing import offer_mismatch
+        model='Xiaomi Redmi 17 4G 4/256GB'
+        lookup=dict(title='Redmi 17 4GB/256GB международная версия (черный)')
+        def reason(name):
+            return offer_mismatch(dict(original_name=name),model,'черный','Мобильные телефоны',lookup)
+        self.assertEqual(reason('Xiaomi Redmi 17 6/256 Black EU'),'RAM')
+        self.assertEqual(reason('Xiaomi Redmi 17 4/128 Black EU'),'накопитель')
+        self.assertIsNone(reason('Xiaomi Redmi 17 4Gb 256Gb Black EU'))

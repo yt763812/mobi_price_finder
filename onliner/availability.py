@@ -58,6 +58,7 @@ def variant(name, explicit_color=None):
     return {
         'model':model,
         'storage':int(storage) if storage is not None else None,
+        'ram':p.get('ram_gb'),
         'color':color,
         'year':_year(name),
         'sim':sim,
@@ -87,6 +88,8 @@ def matches(candidate,offer):
     for field in ('model','storage','color'):
         if candidate.get(field)!=offer.get(field):
             return False
+    if candidate.get('ram') is not None and candidate['ram']!=offer.get('ram'):
+        return False
     if candidate.get('year') and offer.get('year') and candidate['year']!=offer['year']:
         return False
     pair={candidate.get('sim'),offer.get('sim')}

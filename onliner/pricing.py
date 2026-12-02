@@ -130,7 +130,7 @@ def supplier_attrs(name,model,color,kind):
     if china: a['region']='china'
     return a
 
-def verified_offer(row,model,color,category,lookup):
+def offer_mismatch(row,model,color,category,lookup):
     name=row.get('original_name') or ''
     kind=cmp.category({'cat':category})
     # Official catalog title has the final SIM/network specification.
@@ -148,30 +148,30 @@ def verified_offer(row,model,color,category,lookup):
         expected=parse_product(av.candidate_name(model,color))
         actual=parse_product(name)
         if actual.get('warnings') or actual.get('product_role')!='device' or set(actual.get('condition') or ()) & {'used','refurbished','activated'}:
-            return False
+            return 'состояние или неоднозначные характеристики'
         if not detect_iphone(model) or detect_iphone(model)!=detect_iphone(name):
-            return False
+            return 'модель'
         if not expected.get('storage_gb') or expected['storage_gb']!=actual.get('storage_gb'):
-            return False
+            return 'накопитель'
         if expected.get('color') and actual.get('color'):
-            if expected['color']!=actual['color']:return False
+            if expected['color']!=actual['color']:return 'цвет'
         elif supplier_attrs(name,model,color,kind) is None:
-            return False
+            return 'цвет или характеристики'
         sim,_=split_sim(name)
         wanted=target.get('sim')
         if wanted=='physical':
-            if sim not in ('physical','mixed'):return False
+            if sim not in ('physical','mixed'):return 'SIM'
         elif wanted=='mixed':
-            if sim!='mixed':return False
+            if sim!='mixed':return 'SIM'
         elif not wanted or sim!=wanted:
-            return False
+            return 'SIM'
         if (target.get('region')=='china')!=(actual.get('region')=='China'):
-            return False
+            return 'регион'
         if expected.get('ram_gb')!=actual.get('ram_gb'):
-            return False
-        return True
+            return 'RAM'
+        return None
     a=supplier_attrs(name,model,color,kind)
-    if a is None:return False
+    if a is None:return 'цвет или неоднозначные характеристики'
     # Compare recognized physical RAM/storage against the official SKU as
     # well as the shop name. Missing RAM cannot confirm an explicitly sized
     # Android variant; do not borrow prices from 4/256 for 6/256.
@@ -179,7 +179,7 @@ def verified_offer(row,model,color,category,lookup):
         for field in ('ram','storage'):
             required=target.get(field) if target.get(field) is not None else official.get(field)
             if required is not None and a.get(field)!=required:
-                return False
+                return 'RAM' if field=='ram' else 'накопитель'
     # Unknown required SIM, year, storage, chipset etc cannot confirm purchase.
     # Product identity must match. Optional attributes (especially SIM) are
     # discriminators only when the candidate/catalog actually specifies them.
@@ -189,31 +189,38 @@ def verified_offer(row,model,color,category,lookup):
     for k in ('base','region','ram','storage','connectivity','anc'):
         left,right=a.get(k),target.get(k)
         if left is not None and right is not None and left!=right:
-            return False
+            return {'base':'модель/дополнительные обозначения','region':'регион','ram':'RAM','storage':'накопитель','connectivity':'подключение','anc':'шумоподавление'}[k]
     # Per business rule, SIM is not a matching discriminator for non-Apple phones.
     # Apple SIM variants remain strict because they are distinct devices.
     if kind=='smartphone' and target['base'].startswith('apple iphone '):
         left,right=a.get('sim'),target.get('sim')
         if left is not None and right is not None and left!=right:
-            return False
+            return 'SIM'
     # Use the same missing-radio policy as the official catalog lookup.
     # The catalog can supply an explicit radio label absent in MobiStore.
     wanted=target.get('radio') or official.get('radio')
     if not cat.radio_compatible(wanted,a.get('radio'),kind,False,target.get('connectivity')):
-        return False
-    return True
+        return '4G/5G'
+    return None
+
+def verified_offer(row,model,color,category,lookup):
+    return offer_mismatch(row,model,color,category,lookup) is None
 
 def annotate(sheets):
     from .store import connect
     from price_history import get_bsb_usd_sale_rate
     rows=[]
+    count_columns=[]
     for title,lines in sheets:
         if title in ('Можно добавить','Проверить') and lines:
+            count_col=lines[0].index('Актуальных поставщиков')
             lines[0].append('Рекомендация цены')
             for row in lines[1:]:
                 lookup=row[-1]
                 row.append({'status':'unresolved_id'} if lookup.get('status')!='exact' else {'status':'no_offer'})
-                if lookup.get('status')=='exact': rows.append(row)
+                if lookup.get('status')=='exact':
+                    rows.append(row)
+                    count_columns.append(count_col)
     if not rows:return {}
     rate=get_bsb_usd_sale_rate()
     if not positive(rate):
@@ -228,6 +235,11 @@ def annotate(sheets):
         if key:index[key['model']].append((i,key))
     best={}
     diagnostics=defaultdict(Counter)
+    confirmed=defaultdict(set)
+    fast=defaultdict(set)
+    eligible=defaultdict(set)
+    rejection_reasons=defaultdict(Counter)
+    rejection_examples=defaultdict(list)
     with connect() as conn:
         with conn.cursor(name='onliner_pricing') as cur:
             cur.execute("""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
@@ -246,22 +258,34 @@ def annotate(sheets):
                     if not av.matches(target,key):continue
                     d=diagnostics[i]
                     d['matched_rows']+=1
-                    if not verified_offer(offer,row[1],row[2],row[0],row[-2]):
+                    reason=offer_mismatch(offer,row[1],row[2],row[0],row[-2])
+                    if reason is not None:
                         d['variant']+=1
+                        rejection_reasons[i][reason]+=1
+                        if len(rejection_examples[i])<5:
+                            rejection_examples[i].append({'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason})
                         continue
+                    confirmed[i].add(offer['supplier_id'])
                     days=offer.get('delivery_workdays')
                     if days is None or not 0<=days<=2:
                         d['delivery']+=1
                         continue
+                    fast[i].add(offer['supplier_id'])
                     if not p:
                         d['tax_or_price']+=1
                         continue
                     d['eligible']+=1
+                    eligible[i].add(offer['supplier_id'])
                     if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
                         best[i]=p
     for i,p in best.items():
         row=rows[i]
         row[-1]=quote(p,row[-2]['section_id'],rate)
-    for i,d in diagnostics.items():
-        rows[i][-1]['diagnostics']=dict(d)
+    for i,row in enumerate(rows):
+        if row[-1]['status']=='no_tariff':continue
+        row[count_columns[i]]=len(confirmed[i])
+        row[-1]['diagnostics']=dict(diagnostics[i])
+        row[-1]['supplier_counts']={'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
+        row[-1]['rejection_reasons']=dict(rejection_reasons[i])
+        row[-1]['rejection_examples']=rejection_examples[i]
     return dict(Counter(row[-1]['status'] for row in rows))
