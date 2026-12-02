@@ -267,7 +267,7 @@ def annotate(sheets):
                     d=diagnostics[i]
                     d['matched_rows']+=1
                     model_suppliers[i].add(offer['supplier_id'])
-                    reason=offer_mismatch(offer,row[1],row[2],row[0],row[-2])
+                    reason=offer_mismatch(offer,row[1],row[2],row[0],row[count_columns[i][1]])
                     if reason is not None:
                         d['variant']+=1
                         rejection_reasons[i][reason]+=1
@@ -289,7 +289,7 @@ def annotate(sheets):
                         best[i]=p
     for i,p in best.items():
         row=rows[i]
-        row[-1]=quote(p,row[-2]['section_id'],rate)
+        row[-1]=quote(p,row[count_columns[i][1]]['section_id'],rate)
     for i,row in enumerate(rows):
         if row[-1]['status']=='no_tariff':continue
         row[count_columns[i][0]]=len(confirmed[i])

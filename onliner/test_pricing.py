@@ -134,3 +134,33 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(reason('Xiaomi Redmi 17 6/256 Black EU'),'RAM')
         self.assertEqual(reason('Xiaomi Redmi 17 4/128 Black EU'),'накопитель')
         self.assertIsNone(reason('Xiaomi Redmi 17 4Gb 256Gb Black EU'))
+
+    def test_annotate_catalog_column_before_supplier_columns(self):
+        from unittest.mock import patch, MagicMock
+        import sys
+        from types import SimpleNamespace
+        from onliner import pricing
+        headers=['Категория магазина','Модель магазина','Цвет магазина','Цена, BYN',
+                 'Результат поиска в каталоге','Актуальных поставщиков','Приоритет ассортимента']
+        lookup={'status':'exact','section_id':'181','product_id':'5320320',
+                'title':'Redmi 17 4GB/256GB международная версия (темно-синий)'}
+        row=['Мобильные телефоны','Xiaomi Redmi 17 4G 4/256GB','синий',730,lookup,8,'high']
+        sheets=[('Можно добавить',[headers,row])]
+        offer=dict(original_name='Xiaomi Redmi 17 4/256 Black EU',supplier_id=1,
+                   supplier_name='Test',price='100',currency='USD',
+                   tax_status='with_vat',delivery_workdays=1,condition_tags=[])
+        key={'model':'redmi 17'}
+        connect=MagicMock()
+        conn=connect.return_value.__enter__.return_value
+        cursor=conn.cursor.return_value.__enter__.return_value
+        cursor.__iter__.return_value=iter([offer])
+        # Isolate I/O and parser: exercise the full annotation loop and both
+        # accesses to the saved catalog result using the new report layout.
+        with patch.dict(sys.modules,{'onliner.store':SimpleNamespace(connect=connect),
+                                    'price_history':SimpleNamespace(get_bsb_usd_sale_rate=lambda:D('3'))}), patch.object(pricing.av,'candidate_key',return_value=key), patch.object(pricing.av,'variant',return_value=key), patch.object(pricing,'offer_mismatch',return_value=None) as verify:
+            result=pricing.annotate(sheets)
+        verify.assert_called_once_with(offer,row[1],row[2],row[0],lookup)
+        self.assertEqual(result,{'ok':1})
+        self.assertEqual(row[-1]['status'],'ok')
+        self.assertEqual(row[5],1)
+        self.assertEqual(row[4],lookup)
