@@ -77,9 +77,9 @@ def get_aliases(path):
             if src and dst:out[kind][src]=dst
     return out
 
-REGIONS=[('china',r'\b(?:китайская|китайский|china|chinese|cn)\s*(?:версия|version)?\b'),
+REGIONS=[('china',r'\b(?:китайская|китайский|китай|china|chinese|cn)\s*(?:версия|version)?\b'),
          ('india',r'\b(?:индийская|индийский|india|indian)\s*(?:версия|version)?\b'),
-         ('global',r'\b(?:международная|международный|глобальная|global|international|европейская|европейский)\s*(?:версия|version)?\b')]
+         ('global',r'\b(?:международная|международный|глобальная|глобальный|global|international|европейская|европейский|eu)\s*(?:версия|version)?\b')]
 
 def spec(name,aliases):
     s=nrm(name);reg='global'
@@ -812,7 +812,9 @@ def spec(name, aliases):
     s = nrm(name)
     # China remains a separate product. All other region labels, including India,
     # are normalized to international for the purposes of this shop's matching policy.
-    if attrs['region'] != 'china':
+    if '🇨🇳' in str(name):
+        attrs['region'] = 'china'
+    elif attrs['region'] != 'china':
         attrs['region'] = 'global'
     attrs['region_explicit'] = attrs['region'] == 'china'
     return attrs

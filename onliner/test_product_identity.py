@@ -59,3 +59,10 @@ class UnifiedIdentityTests(unittest.TestCase):
 
     def test_unrelated_huawei_family(self):
         self.assertFalse(identity.near_model('huawei pura 90s pro','huawei mate 90 pro'))
+
+    def test_unmarked_region_matches_international_not_china(self):
+        products={'5320321':'Redmi 17 4GB/256GB международная версия (фиолетовый)',
+                  '999':'Redmi 17 4GB/256GB китайская версия (фиолетовый)'}
+        result=resolve_products('Мобильные телефоны','Xiaomi Redmi 17 4G 4/256GB','фиолетовый','Xiaomi',products)
+        self.assertEqual(result['status'],'exact')
+        self.assertEqual(result['product_id'],'5320321')

@@ -175,3 +175,15 @@ class PricingTests(unittest.TestCase):
         self.assertTrue(verified_offer(dict(original_name='Смартфон Xiaomi Redmi 17 6/256 Black EU'),model,'черный','Мобильные телефоны',lookup))
         self.assertFalse(verified_offer(dict(original_name='Смартфон Xiaomi Redmi 17 4/256 Black EU'),model,'черный','Мобильные телефоны',lookup))
         self.assertFalse(verified_offer(dict(original_name='Смартфон Xiaomi Redmi 17 5G 6/256 Black EU'),model,'черный','Мобильные телефоны',lookup))
+
+    def test_international_default_and_explicit_china(self):
+        model='Xiaomi Redmi 17 4G 4/256GB'
+        lookup=dict(title='Redmi 17 4GB/256GB международная версия (черный)')
+        def check(name):
+            return verified_offer(dict(original_name=name),model,'черный','Мобильные телефоны',lookup)
+        for suffix in ('',' международная версия',' Global version',' EU version'):
+            with self.subTest(suffix=suffix):
+                self.assertTrue(check('Xiaomi Redmi 17 4/256 Black'+suffix))
+        for suffix in (' CN',' Китайская версия',' 🇨🇳'):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(check('Xiaomi Redmi 17 4/256 Black'+suffix))

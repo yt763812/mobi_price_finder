@@ -105,10 +105,10 @@ def supplier_attrs(name,model,color,kind):
             break
     if not removed: return None
     # Compare regional variants separately; China must never be treated as global.
-    china=p.get('region')=='China'
+    china=p.get('region')=='China' or cat.attrs(name,kind).get('region')=='china'
     for region,aliases in REGION_TEXT:
         for alias in sorted(aliases,key=len,reverse=True):
-            s=re.sub(r'(?<!\w)'+re.escape(cmp.nrm(alias))+r'(?!\w)',' ',s)
+            s=re.sub(r'(?<!\w)'+re.escape(cmp.nrm(alias))+r'(?!\w)(?:\s+(?:версия|version)\b)?',' ',s)
     s=' '.join(s.split())
     if cmp.nrm(model).startswith('apple ') and not s.startswith('apple '):
         s='apple '+s
@@ -169,7 +169,7 @@ def offer_mismatch(row,model,color,category,lookup):
             if sim!='mixed':return 'SIM'
         elif not wanted or sim!=wanted:
             return 'SIM'
-        if (target.get('region')=='china')!=(actual.get('region')=='China'):
+        if (target.get('region')=='china')!=(actual.get('region')=='China' or cat.attrs(name,kind).get('region')=='china'):
             return 'регион'
         if expected.get('ram_gb')!=actual.get('ram_gb'):
             return 'RAM'
