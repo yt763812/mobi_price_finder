@@ -13,6 +13,7 @@ import argparse
 from pathlib import Path
 from collections import defaultdict, Counter
 import csv, re, unicodedata, difflib
+from . import product_identity as identity
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
@@ -807,7 +808,7 @@ FIXED_RAM_FAMILIES = {
 
 
 def spec(name, aliases):
-    attrs = _v10_spec(name, aliases)
+    attrs = _v10_spec(identity.normalize_name(name), aliases)
     s = nrm(name)
     # China remains a separate product. All other region labels, including India,
     # are normalized to international for the purposes of this shop's matching policy.
@@ -821,6 +822,8 @@ def spec(name, aliases):
 
 
 def normalize_v11_source(item, source):
+    if category(item) == 'smartphone':
+        item['attrs'] = identity.smartphone_fields(item['attrs'])
     attrs = item['attrs']
     base = attrs['base']
     attrs['sim_inferred'] = False
@@ -949,6 +952,15 @@ def decide_v9(item,index,keys,model_colors,palettes):
                     choose_candidates(definite),'(цвет на Onliner не задан)','цвет не учитывается')
         return ('Проверить','На Onliner цвет отсутствует, но другие характеристики описаны неполно',
                 choose_candidates(no_color),'','неполная модификация')
+    # Use the shared radio and color rules for exact smartphone matches.
+    if category(item)=='smartphone':
+        exact=[x for x in possible if identity.color_matches(attrs['base'],item['ck'],x['ck'])
+               and identity.radio_matches(attrs.get('radio'),x['attrs'].get('radio'),attrs['base'])]
+        safe=[x for x in exact if not [p for p in variant_uncertainties(attrs,x['attrs'],'smartphone')
+                                     if p!='4G/5G отсутствует в одном источнике']]
+        if safe:
+            return ('Уже на Onliner','Совпали модель, модификация и цвет по общим правилам',
+                    choose_candidates(safe),safe[0]['ck'],'автоматически')
     # Fall back to the established model-aware palette algorithm.
     return _v10_decide(item,index,keys,model_colors,palettes)
 
