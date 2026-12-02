@@ -57,6 +57,42 @@ def init():
           actor_id BIGINT NOT NULL,
           previous_status TEXT NOT NULL, new_status TEXT NOT NULL,
           changed_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
+        init_learning(conn)
+
+
+def init_learning(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_color_learning (
+        product_id TEXT NOT NULL, category TEXT NOT NULL, model TEXT NOT NULL,
+        shop_color TEXT NOT NULL, supplier_color TEXT NOT NULL,
+        accepted BOOLEAN NOT NULL, actor_id BIGINT NOT NULL,
+        decided_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY(product_id,category,model,shop_color,supplier_color))""")
+
+
+def learned_colors():
+    with connect() as conn:
+        return conn.execute('SELECT * FROM onliner_color_learning').fetchall()
+
+
+def decide_color(candidate_id, index, actor_id, accepted):
+    if actor_id not in approval_ids():return 'denied'
+    from .learning import scope
+    with connect() as conn:
+        row=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
+        if not row or row['status'] not in ('pending','needs_review'):return 'missing'
+        lookup=row.get('catalog_lookup') or {}
+        options=(row.get('pricing') or {}).get('color_suggestions') or []
+        if lookup.get('status')!='exact' or not 0<=index<len(options):return 'missing'
+        ex=options[index]
+        key=scope(lookup,row['category'],row['model'],row['color'])
+        if not key or not ex.get('color'):return 'missing'
+        conn.execute("""INSERT INTO onliner_color_learning
+            (product_id,category,model,shop_color,supplier_color,accepted,actor_id)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT(product_id,category,model,shop_color,supplier_color)
+            DO UPDATE SET accepted=EXCLUDED.accepted,actor_id=EXCLUDED.actor_id,decided_at=now()""",
+            (*key,ex['color'],bool(accepted),actor_id))
+        return 'ok'
 
 
 def enqueue(user_id):
@@ -147,6 +183,8 @@ def counts():
 
 QUEUE_FILTERS={
     'all': 'TRUE',
+    'fast_review': "pricing->>'status'='no_offer' AND COALESCE((pricing->'supplier_counts'->>'fast_model')::int,0)>0 AND COALESCE((pricing->'supplier_counts'->>'fast')::int,0)=0",
+    'learning': "pricing->>'status'='no_offer' AND jsonb_array_length(COALESCE(pricing->'color_suggestions','[]'::jsonb))>0",
     'ready': "pricing->>'status'='ok'",
     'procurement': "catalog_lookup->>'status'='exact' AND COALESCE(pricing->>'status','')<>'ok'",
     'missing': "catalog_lookup->>'status'='not_found'",

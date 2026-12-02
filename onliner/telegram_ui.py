@@ -26,6 +26,8 @@ def panel_keyboard(counts=None):
          InlineKeyboardButton('📦 Все',callback_data='onl:list:0')],
         [InlineKeyboardButton(label('✅ Готовые предложения','ready'),callback_data='onl:list:0:ready')],
         [InlineKeyboardButton(label('💰 Есть ID, нет цены','procurement'),callback_data='onl:list:0:procurement')],
+        [InlineKeyboardButton(label('⚡ Быстрые поставщики — проверка','fast_review'),callback_data='onl:list:0:fast_review')],
+        [InlineKeyboardButton(label('🧠 Обучение: цвета','learning'),callback_data='onl:list:0:learning')],
         [InlineKeyboardButton(label('🔍 Нет карточки','missing'),callback_data='onl:list:0:missing')],
         [InlineKeyboardButton(label('⚠️ Неоднозначные','ambiguous'),callback_data='onl:list:0:ambiguous')],
         [InlineKeyboardButton(label('🗂 Прочие ошибки ID','other'),callback_data='onl:list:0:other')],
@@ -117,6 +119,8 @@ async def show_candidates(message,offset=0,group='all'):
         keys = [[InlineKeyboardButton('🔎 Подробнее',callback_data=f'onl:item:{item["id"]}')]]
         if (item.get('catalog_lookup') or {}).get('status') in ('ambiguous','not_found'):
             keys.append([InlineKeyboardButton('🧭 Диагностика productId',callback_data=f'onl:diag:{item["id"]}')])
+        if (item.get('pricing') or {}).get('color_suggestions'):
+            keys.append([InlineKeyboardButton('🧠 Проверить цвета',callback_data=f'onl:learn:{item["id"]}')])
         await message.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
     if len(rows) == 5:
         await message.reply_text('Следующие позиции:',reply_markup=InlineKeyboardMarkup([
@@ -195,6 +199,36 @@ async def callback(update,context):
             lines.append(f'Показаны первые 20 из {len(options)} сохранённых вариантов.')
         lines.append('Это диагностические варианты, не подтверждённые productId. Публикация отключена.')
         await query.message.reply_text('\n'.join(lines)[:3900])
+    elif action[1]=='learn' and len(action)==3 and action[2].isdigit():
+        await query.answer()
+        if not can_approve(update):
+            await query.message.reply_text('Обучение доступно согласующим администраторам.')
+            return
+        item=await asyncio.to_thread(store.get_candidate,int(action[2]))
+        if not item:
+            await query.message.reply_text('Позиция уже недоступна.')
+            return
+        options=(item.get('pricing') or {}).get('color_suggestions') or []
+        if not options:
+            await query.message.reply_text('Нет предложений для обучения.')
+        for i,ex in enumerate(options):
+            await query.message.reply_text(
+                f"🧠 Только для данной карточки productId {(item.get('catalog_lookup') or {}).get('product_id')}\n"
+                f"{item['model']}\nMobiStore: {item['color']}\nПоставщик: {ex['color']}\n"
+                f"{ex['supplier']}: {ex['name']}\n{ex['price']} {ex['currency']}; {ex['days']} раб. дн.\n"
+                "Это одна заводская расцветка? Подтверждение не публикует товар.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('✅ Одна расцветка',callback_data=f'onl:color:{item["id"]}:{i}:yes'),
+                    InlineKeyboardButton('❌ Разные',callback_data=f'onl:color:{item["id"]}:{i}:no')]]))
+    elif action[1]=='color' and len(action)==5 and action[2].isdigit() and action[3].isdigit() and action[4] in ('yes','no'):
+        if not can_approve(update):
+            await query.answer('Нет доступа',show_alert=True)
+            return
+        result=await asyncio.to_thread(store.decide_color,int(action[2]),int(action[3]),update.effective_user.id,action[4]=='yes')
+        await query.answer('Правило сохранено' if result=='ok' else 'Позиция недоступна',show_alert=result!='ok')
+        if result=='ok':
+            try:await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:pass
+            await query.message.reply_text('Решение сохранено в PostgreSQL. Будет учтено при следующей сверке. Публикации нет.')
     elif action[1]=='item' and len(action)>=3 and action[2].isdigit():
         item=await asyncio.to_thread(store.get_candidate,int(action[2]))
         await query.answer()

@@ -134,7 +134,15 @@ def supplier_attrs(name,model,color,kind):
     if china: a['region']='china'
     return a
 
-def offer_mismatch(row,model,color,category,lookup):
+def offer_mismatch(row,model,color,category,lookup, *, learned=None):
+    from .learning import scope
+    aliases=(learned or {}).get(scope(lookup,category,model,color),())
+    # Only replace an explicitly recognized color token, never bypass validation.
+    if aliases:
+        from .learning import supplier_color, substitute_color
+        detected=supplier_color(row.get('original_name') or '')
+        if detected in aliases:
+            row=dict(row, original_name=substitute_color(row['original_name'],detected,color))
     name=row.get('original_name') or ''
     kind=cmp.category({'cat':category})
     # Official catalog title has the final SIM/network specification.
@@ -224,6 +232,7 @@ def verified_offer(row,model,color,category,lookup):
 
 def annotate(sheets):
     from .store import connect
+    from .learning import scope, supplier_color, substitute_color, load_rules
     from price_history import get_bsb_usd_sale_rate
     rows=[]
     count_columns=[]
@@ -261,6 +270,11 @@ def annotate(sheets):
             for prefix in prefixes:
                 if prefix and ' ' in prefix:
                     model_prefixes[prefix.split()[0]][prefix].add(i)
+    # Load a stable snapshot once per sync, not once per price-list row.
+    # Existing unit-test doubles may provide only connect().
+    from . import store
+    learned,denied=load_rules(store.learned_colors()) if hasattr(store,'learned_colors') else ({},{})
+    color_suggestions=defaultdict(dict)
     best={}
     diagnostics=defaultdict(Counter)
     model_suppliers=defaultdict(set)
@@ -312,11 +326,23 @@ def annotate(sheets):
                     d=diagnostics[i]
                     d['matched_rows']+=1
                     model_suppliers[i].add(offer['supplier_id'])
-                    reason=offer_mismatch(offer,row[1],row[2],row[0],row[count_columns[i][1]])
+                    lookup=row[count_columns[i][1]]
+                    reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned else offer_mismatch(offer,row[1],row[2],row[0],lookup)
                     if reason is not None:
                         d['variant']+=1
                         rejection_reasons[i][reason]+=1
                         if quick:
+                            # Suggest only when changing the identified color alone
+                            # makes the full, independent verifier succeed.
+                            if p and reason in ('цвет','цвет не подтверждён','цвет или характеристики') and len(color_suggestions[i])<5:
+                                k=scope(lookup,row[0],row[1],row[2])
+                                alt=supplier_color(offer['original_name'])
+                                if k and alt and alt not in color_suggestions[i] and alt not in denied.get(k,()):
+                                    changed=substitute_color(offer['original_name'],alt,row[2])
+                                    if changed!=offer['original_name'] and offer_mismatch(dict(offer,original_name=changed),row[1],row[2],row[0],lookup) is None:
+                                        color_suggestions[i][alt]={'color':alt,'name':offer['original_name'][:220],
+                                            'supplier':str(offer.get('supplier_name') or '')[:80],
+                                            'days':days,'price':str(offer['price']),'currency':str(offer['currency'])}
                             fast_rejections[i][reason]+=1
                             if len(fast_examples[i])<3:
                                 fast_examples[i].append({'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason})
@@ -355,6 +381,7 @@ def annotate(sheets):
         row[-1]['confirmed_examples']=sorted(confirmed_examples[i].values(),key=lambda x:(x['days'] is None,x['days'] if x['days'] is not None else 0,x['supplier']))[:10]
         row[-1]['fast_rejection_reasons']=dict(fast_rejections[i])
         row[-1]['fast_rejection_examples']=fast_examples[i]
+        row[-1]['color_suggestions']=list(color_suggestions[i].values()) if row[-1]['status']=='no_offer' else []
         row[-1]['supplier_counts']['fast_model']=len(fast_model_suppliers[i])
         if row[-1]['status']=='no_offer':
             row[-1]['failure_stage']=('no_model' if not model_suppliers[i] else 'variant' if not confirmed[i] else 'delivery' if not fast[i] else 'tax_or_price')
