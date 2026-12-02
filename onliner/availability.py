@@ -87,8 +87,13 @@ def old_iphone(key, today=None):
 
 def matches(candidate,offer, *, check_ram=True):
     """Known specs must agree; unknown candidate SIM/network are wildcards."""
-    for field in ('model','storage','color'):
+    for field in ('model','storage'):
         if candidate.get(field)!=offer.get(field):
+            return False
+    if candidate.get('color')!=offer.get('color'):
+        base=candidate['model']
+        if base=='redmi 17': base='xiaomi redmi 17'
+        if not identity.color_matches(base,candidate.get('color'),offer.get('color'),candidate.get('network'),offer.get('network')):
             return False
     if check_ram and candidate.get('ram') is not None and candidate['ram']!=offer.get('ram'):
         return False
