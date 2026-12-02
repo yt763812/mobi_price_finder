@@ -170,9 +170,11 @@ def verified_offer(row,model,color,category,lookup):
         left,right=a.get('sim'),target.get('sim')
         if left is not None and right is not None and left!=right:
             return False
-    if a.get('radio')!=target.get('radio'):
-        if kind!='tablet' or target.get('connectivity')!='cellular' or (a.get('radio') and target.get('radio')):
-            return False
+    # Use the same missing-radio policy as the official catalog lookup.
+    # The catalog can supply an explicit radio label absent in MobiStore.
+    wanted=target.get('radio') or official.get('radio')
+    if not cat.radio_compatible(wanted,a.get('radio'),kind,False,target.get('connectivity')):
+        return False
     return True
 
 def annotate(sheets):

@@ -67,6 +67,12 @@ def exact_color(a,b):
     a,b=cmp.color_key(a,ALIASES),cmp.color_key(b,ALIASES)
     return a==b or (a in cmp.COLOR_ALIAS and b in cmp.COLOR_ALIAS and cmp.COLOR_ALIAS[a]==cmp.COLOR_ALIAS[b])
 
+def radio_compatible(a,b,kind,iphone=False,connectivity=None):
+    if a==b:return True
+    if a and b:return False
+    return (kind=='smartphone' and not iphone) or (kind=='tablet' and connectivity=='cellular')
+
+
 def resolve_products(category,model,color,brand,products):
     kind=cmp.category({'cat':category})
     a=attrs(strip_color(model,color),kind)
@@ -89,14 +95,8 @@ def resolve_products(category,model,color,brand,products):
         if iphone and a.get('sim') is not None and a['sim']!=b.get('sim'):
             reasons.append('SIM')
         ar,br=a.get('radio'),b.get('radio')
-        if ar!=br:
-            # Missing network label may be tolerated for Android smartphones
-            # only if there is exactly one otherwise compatible catalog card.
-            # An explicitly different generation is always a conflict.
-            android_missing=kind=='smartphone' and not iphone and (ar is None or br is None)
-            tablet_generic=kind=='tablet' and a['connectivity']=='cellular' and not (ar and br)
-            if not (android_missing or tablet_generic):
-                reasons.append('4G/5G')
+        if not radio_compatible(ar,br,kind,iphone,a.get('connectivity')):
+            reasons.append('4G/5G')
         if kind in ('smartphone','tablet') and not a.get('storage'):
             reasons.append('не указана память')
         if reasons:

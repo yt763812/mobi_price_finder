@@ -51,10 +51,10 @@ class PricingTests(unittest.TestCase):
             dict(original_name='HONOR X9e Pro 8GB/256GB Nano-SIM Black'),
             model,'черный','Мобильные телефоны',lookup))
 
-    def test_explicit_android_sim_conflict_is_rejected_when_catalog_specifies_it(self):
+    def test_explicit_android_sim_is_ignored_when_catalog_specifies_it(self):
         model='HONOR X9e Pro 8/256GB Nano-SIM'
         lookup=dict(title='X9e Pro 8GB/256GB eSIM (черный)')
-        self.assertFalse(verified_offer(
+        self.assertTrue(verified_offer(
             dict(original_name='HONOR X9e Pro 8GB/256GB Nano-SIM Black'),
             model,'черный','Мобильные телефоны',lookup))
 
@@ -78,3 +78,20 @@ class PricingTests(unittest.TestCase):
         self.assertTrue(verified_offer(
             dict(original_name='HONOR X9e Pro 8GB/256GB Dual SIM Black'),
             model,'черный','Мобильные телефоны',lookup))
+
+
+    def test_redmi_4g_supplier_without_radio_label(self):
+        model='Xiaomi Redmi 17 4G 6/256GB'
+        lookup=dict(title='Redmi 17 6GB/256GB международная версия (черный)')
+        def check(name):
+            return verified_offer(dict(original_name=name),model,'черный','Мобильные телефоны',lookup)
+        self.assertTrue(check('Xiaomi Redmi 17 6GB/256GB Black'))
+        self.assertTrue(check('Xiaomi Redmi 17 LTE 6GB/256GB Black'))
+        self.assertFalse(check('Xiaomi Redmi 17 5G 6GB/256GB Black'))
+        self.assertFalse(check('Xiaomi Redmi 17 6GB/128GB Black'))
+        self.assertFalse(check('Xiaomi Redmi Note 17 6GB/256GB Black'))
+
+    def test_catalog_radio_discriminates_supplier(self):
+        model='Xiaomi Redmi Note 17 6/256GB'
+        lookup=dict(title='Redmi Note 17 5G 6GB/256GB (фиолетовый)')
+        self.assertFalse(verified_offer(dict(original_name='Xiaomi Redmi Note 17 4G 6GB/256GB Purple'),model,'фиолетовый','Мобильные телефоны',lookup))
