@@ -5,6 +5,7 @@ import re
 from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
 from . import availability as av, catalog_lookup as cat, comparison as cmp
 from .sim_types import split_sim
+from . import product_identity as identity
 
 D=Decimal
 CENT=D('0.01')
@@ -83,14 +84,14 @@ def supplier_attrs(name,model,color,kind):
     p=parse_product(name)
     if p.get('warnings') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None
-    s=cmp.nrm(name)
+    s=cmp.nrm(identity.normalize_name(name) if kind=='smartphone' else name)
     # Strip exact known color aliases only, preserving model, size, chip, RAM.
     candidates={cmp.nrm(color)}
     for _,aliases in COLORS:
         if cmp.nrm(color) in {cmp.nrm(x) for x in aliases}:
             candidates.update(cmp.nrm(x) for x in aliases)
-    for alias in cmp.COLOR_ALIAS:
-        if cat.exact_color(color,alias): candidates.add(alias)
+    for alias in set(cmp.COLOR_ALIAS) | set(identity.MODEL_COLORS.get(cat.attrs(model,kind)['base'],{})):
+        if (identity.color_matches(cat.attrs(model,kind)['base'],color,alias) if kind=='smartphone' else cat.exact_color(color,alias)): candidates.add(alias)
     removed=False
     for alias in sorted(candidates,key=len,reverse=True):
         if not alias: continue
@@ -199,7 +200,8 @@ def offer_mismatch(row,model,color,category,lookup):
     # Use the same missing-radio policy as the official catalog lookup.
     # The catalog can supply an explicit radio label absent in MobiStore.
     wanted=target.get('radio') or official.get('radio')
-    if not cat.radio_compatible(wanted,a.get('radio'),kind,False,target.get('connectivity')):
+    radio_ok=identity.radio_matches(wanted,a.get('radio'),target['base']) if kind=='smartphone' else cat.radio_compatible(wanted,a.get('radio'),kind,False,target.get('connectivity'))
+    if not radio_ok:
         return '4G/5G'
     return None
 
