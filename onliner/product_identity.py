@@ -1,0 +1,70 @@
+"""Shared, conservative smartphone identity rules for Onliner review.
+
+No fuzzy match is sufficient to approve a product or a supplier price.
+The legacy comparison parser remains responsible for non-phone categories.
+"""
+import re
+from difflib import SequenceMatcher
+
+# Only previously agreed model-specific color synonyms. Redmi 17 blue/dark
+# blue is a review suggestion until the factory palette has been confirmed.
+MODEL_COLORS = {
+    'apple iphone duo': {'серебристый': 'звездный белый', 'темно синий': 'ночное небо'},
+    'honor 600': {'белое золото': 'бежевый'},
+    'honor magic8 pro': {'золотой рассвет': 'золотистый', 'небесная лазурь': 'голубой',
+                         'черный бархат': 'черный'},
+}
+
+def normalize_name(name):
+    """Normalize memory spelling and known brand prefixes without losing tiers."""
+    s = str(name or '')
+    s = re.sub(r'(?i)^\s*xiaomi\s+(?=poco\b)', '', s)
+    s = re.sub(r'(?i)^\s*(?=redmi\b)', 'Xiaomi ', s)
+    s = re.sub(r'(?i)\b(?:4g\s*/\s*lte|lte)\b', '4G', s)
+    # Restrict bare capacity pairs to familiar RAM and storage values.
+    pair = r'(?<![\w.])(4|6|8|12|16|18|24|32|48|64|96)\s*(?:gb|гб|g)?\s*(?:[/+]|\s+(?=\d+\s*(?:gb|гб|g)\b))\s*(64|128|256|512|1024|2048)\s*(?:gb|гб|g)?(?![\w.])'
+    return re.sub(pair, lambda m: f'{m[1]}GB/{m[2]}GB', s, flags=re.I)
+
+def smartphone_fields(attrs):
+    """Canonical identity; Android SIM is descriptive, not a SKU discriminator."""
+    a = dict(attrs)
+    base = a.get('base', '')
+    if base.startswith('xiaomi poco '):
+        base = base[len('xiaomi '):]
+    if base.startswith('redmi '):
+        base = 'xiaomi ' + base
+    a['base'] = base
+    if not base.startswith('apple iphone '):
+        a['sim'] = None
+    if base == 'samsung galaxy a17':
+        a['radio'] = None
+    return a
+
+def color_key(base, color):
+    from . import comparison as cmp
+    key = cmp.color_key(color, cmp.get_aliases(None))
+    key = cmp.COLOR_ALIAS.get(key, key)
+    return MODEL_COLORS.get(base, {}).get(key, key)
+
+def color_matches(base, first, second):
+    a, b = color_key(base, first), color_key(base, second)
+    return bool(a and b and a == b)
+
+def radio_matches(first, second, base):
+    if base == 'samsung galaxy a17' or first == second:
+        return True
+    if first and second:
+        return False
+    return not base.startswith('apple iphone ') and '5g' not in (first, second)
+
+def near_model(first, second):
+    """Diagnostics only; never used to assign an ID or price."""
+    if not first or not second:
+        return False
+    return SequenceMatcher(None, first, second).ratio() >= .65
+
+def likely_color(base, first, second):
+    """Unverified color suggestions are never exact matches."""
+    return base == 'xiaomi redmi 17' and {
+        color_key(base, first), color_key(base, second)
+    } == {'синий', 'темно синий'}
