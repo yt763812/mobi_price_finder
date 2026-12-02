@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 
 import requests
 
-from . import comparison, parser, exporter, store, availability, catalog_lookup, pricing
+from . import comparison, mobistore_api, exporter, store, availability, catalog_lookup, pricing
 from . import review_pipeline
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
 log = logging.getLogger(__name__)
 
 
@@ -60,8 +60,11 @@ async def process(job_id):
     store.stage(job_id,'fetch_onliner')
     online = await asyncio.to_thread(fetch_positions)
     log.info('Job %s: Onliner offers %s',job_id,len(online))
-    store.stage(job_id,'parse_mobistore')
-    catalog = await parser.collect_catalog(persist=False)
+    store.stage(job_id,'fetch_mobistore_api')
+    log.info('Job %s: fetching MobiStore REST API only',job_id)
+    def progress(page,total):
+        store.stage(job_id,f'fetch_mobistore_api {page}/{total or "?"}')
+    catalog = await asyncio.to_thread(mobistore_api.collect_catalog, progress=progress, max_seconds=600)
     log.info('Job %s: MobiStore source=%s pages=%s products=%s priced_products=%s priced_variants=%s skipped_unpriced_variants=%s issues=%s',
              job_id,catalog.get('source','web_scraper'),catalog.get('api_pages','—'),
              catalog['products_discovered'],catalog['products_priced'],

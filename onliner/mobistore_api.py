@@ -101,15 +101,20 @@ def product_rows(product: dict[str, Any], fetched_at: str) -> tuple[list[list[An
     return rows, priced_variants, skipped_unpriced
 
 
-def _request_page(session: requests.Session, api_key: str, page: int, count: int) -> dict[str, Any]:
+def _request_page(session: requests.Session, api_key: str, page: int, count: int, deadline=None) -> dict[str, Any]:
     last_error: Exception | None = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        remaining=deadline-time.monotonic() if deadline is not None else None
+        if remaining is not None and remaining<=0:
+            raise RuntimeError(f"MobiStore API: превышен лимит времени загрузки (страница {page})")
+        timeout=REQUEST_TIMEOUT if remaining is None else tuple(min(t,max(0.1,remaining/2)) for t in REQUEST_TIMEOUT)
+        log.info("MobiStore API requesting page %s, attempt %s/%s",page,attempt,MAX_ATTEMPTS)
         try:
             response = session.get(
                 API_URL,
                 params={"count": count, "page": page, "visible": 1},
                 headers={**HEADERS, "X-Api-Key": api_key},
-                timeout=REQUEST_TIMEOUT,
+                timeout=timeout,
             )
             if response.status_code == 429 or response.status_code >= 500:
                 response.raise_for_status()
@@ -158,7 +163,7 @@ def deduplicate_rows(rows):
     return list(unique.values()), duplicate_rows, price_conflicts
 
 
-def collect_catalog(*, count: int = DEFAULT_COUNT) -> dict[str, Any]:
+def collect_catalog(*, count: int = DEFAULT_COUNT, progress=None, max_seconds=600) -> dict[str, Any]:
     """Fetch and validate every visible API page; return the legacy catalog contract."""
     api_key = os.getenv("MOBISTORE_API_KEY", "").strip()
     if not api_key:
@@ -173,10 +178,14 @@ def collect_catalog(*, count: int = DEFAULT_COUNT) -> dict[str, Any]:
     expected_pages: int | None = None
     expected_products: int | None = None
 
+    deadline=time.monotonic()+max_seconds
     with requests.Session() as session:
         page = 1
         while True:
-            payload = _request_page(session, api_key, page, count)
+            if progress:progress(page,expected_pages)
+            payload = _request_page(session, api_key, page, count, deadline)
+            if time.monotonic()>deadline:
+                raise RuntimeError(f'MobiStore API: превышен лимит времени загрузки (страница {page})')
             pagination = payload.get("pagination")
             products = payload.get("products")
             if not isinstance(pagination, dict) or not isinstance(products, dict):
