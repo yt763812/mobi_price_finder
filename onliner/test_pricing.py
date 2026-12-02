@@ -95,3 +95,13 @@ class PricingTests(unittest.TestCase):
         model='Xiaomi Redmi Note 17 6/256GB'
         lookup=dict(title='Redmi Note 17 5G 6GB/256GB (фиолетовый)')
         self.assertFalse(verified_offer(dict(original_name='Xiaomi Redmi Note 17 4G 6GB/256GB Purple'),model,'фиолетовый','Мобильные телефоны',lookup))
+
+
+    def test_unlabelled_redmi_note_does_not_buy_5g(self):
+        model='Xiaomi Redmi Note 17 6/256GB'
+        lookup=dict(title='Redmi Note 17 6GB/256GB международная версия (фиолетовый)')
+        def check(name):
+            return verified_offer(dict(original_name=name),model,'фиолетовый','Мобильные телефоны',lookup)
+        self.assertTrue(check('Xiaomi Redmi Note 17 6GB/256GB Purple'))
+        self.assertTrue(check('Xiaomi Redmi Note 17 4G 6GB/256GB Purple'))
+        self.assertFalse(check('Xiaomi Redmi Note 17 5G 6GB/256GB Purple'))

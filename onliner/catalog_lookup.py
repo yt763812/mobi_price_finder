@@ -70,6 +70,8 @@ def exact_color(a,b):
 def radio_compatible(a,b,kind,iphone=False,connectivity=None):
     if a==b:return True
     if a and b:return False
+    # An unlabelled Android variant is not evidence of 5G.
+    if kind=='smartphone' and not iphone and '5g' in (a,b):return False
     return (kind=='smartphone' and not iphone) or (kind=='tablet' and connectivity=='cellular')
 
 
@@ -78,6 +80,7 @@ def resolve_products(category,model,color,brand,products):
     a=attrs(strip_color(model,color),kind)
     matches=[]
     rejected=[]
+    radio_matches=[]
     for pid,title in products.items():
         name,col=catalog_name(brand,title)
         b=attrs(name,kind,source='catalog')
@@ -103,6 +106,9 @@ def resolve_products(category,model,color,brand,products):
             rejected.append((len(reasons),str(pid),title,reasons))
             continue
         matches.append((pid,title))
+        if ar==br:radio_matches.append((pid,title))
+    if kind=='smartphone' and not a['base'].startswith('apple iphone ') and radio_matches:
+        matches=radio_matches
     if len(matches)==1:
         # An unspecified iPhone SIM is acceptable only for the conventional
         # physical-SIM listing, not a sole explicitly different variant.

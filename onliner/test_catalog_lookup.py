@@ -81,5 +81,17 @@ class CatalogLookupTests(unittest.TestCase):
         result=resolve_products(*args,{'2':'Redmi 17 5G 6GB/128GB (черный)'})
         self.assertEqual(result['status'],'not_found')
         self.assertIn('4G/5G',result['options'][0]['reasons'])
-        self.assertEqual(resolve_products(*args,{'1':'Redmi 17 6GB/128GB (черный)','2':'Redmi 17 4G 6GB/128GB (черный)'})['status'],'ambiguous')
+        self.assertEqual(resolve_products(*args,{'1':'Redmi 17 6GB/128GB (черный)','2':'Redmi 17 4G 6GB/128GB (черный)'})['product_id'],'2')
         self.assertEqual(resolve_products(*args,{'1':'Redmi 17 4G 6GB/256GB (черный)'})['status'],'not_found')
+
+
+    def test_redmi_note_17_real_diagnostic(self):
+        products={'5339851':'Redmi Note 17 5G 6GB/256GB международная версия (фиолетовый)',
+                  '5339750':'Redmi Note 17 6GB/256GB международная версия (фиолетовый)'}
+        def resolve(model,entries=products):
+            return resolve_products('Мобильные телефоны',model,'фиолетовый','Xiaomi',entries)
+        self.assertEqual(resolve('Xiaomi Redmi Note 17 6/256GB')['product_id'],'5339750')
+        self.assertEqual(resolve('Xiaomi Redmi Note 17 4G 6/256GB')['product_id'],'5339750')
+        self.assertEqual(resolve('Xiaomi Redmi Note 17 5G 6/256GB')['product_id'],'5339851')
+        self.assertEqual(resolve('Xiaomi Redmi Note 17 6/256GB',{'5339851':products['5339851']})['status'],'not_found')
+        self.assertEqual(resolve('Xiaomi Redmi Note 17 6/256GB',dict(products,other=products['5339750']))['status'],'ambiguous')
