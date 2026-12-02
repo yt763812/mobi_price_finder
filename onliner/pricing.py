@@ -83,7 +83,7 @@ def supplier_attrs(name,model,color,kind):
     """Use full model identity, not the broad availability key, for a price."""
     name=identity.normalize_name(name) if kind=='smartphone' else name
     p=parse_product(name)
-    if p.get('warnings') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
+    if p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None
     s=cmp.nrm(identity.normalize_name(name) if kind=='smartphone' else name)
     # Strip exact known color aliases only, preserving model, size, chip, RAM.
@@ -91,8 +91,10 @@ def supplier_attrs(name,model,color,kind):
     for _,aliases in COLORS:
         if cmp.nrm(color) in {cmp.nrm(x) for x in aliases}:
             candidates.update(cmp.nrm(x) for x in aliases)
-    for alias in set(cmp.COLOR_ALIAS) | set(identity.MODEL_COLORS.get(cat.attrs(model,kind)['base'],{})) | {'темно синий','dark blue','navy blue','синий'}:
-        if (identity.color_matches(cat.attrs(model,kind)['base'],color,alias,cat.attrs(model,kind).get('radio'),cat.attrs(name,kind).get('radio')) if kind=='smartphone' else cat.exact_color(color,alias)): candidates.add(alias)
+    target=cat.attrs(model,kind)
+    supplier_radio=cat.attrs(name,kind).get('radio') if kind=='smartphone' else None
+    for alias in set(cmp.COLOR_ALIAS) | set(identity.MODEL_COLORS.get(target['base'],{})) | {'темно синий','dark blue','navy blue','синий'}:
+        if (identity.color_matches(target['base'],color,alias,target.get('radio'),supplier_radio) if kind=='smartphone' else cat.exact_color(color,alias)): candidates.add(alias)
     removed=False
     for alias in sorted(candidates,key=len,reverse=True):
         if not alias: continue
@@ -172,8 +174,11 @@ def offer_mismatch(row,model,color,category,lookup):
         if expected.get('ram_gb')!=actual.get('ram_gb'):
             return 'RAM'
         return None
+    parsed=parse_product(identity.normalize_name(name) if kind=='smartphone' else name)
+    if parsed.get('warnings'):return 'неоднозначные характеристики'
+    if parsed.get('is_accessory') or parsed.get('product_role') in ('accessory','component') or set(parsed.get('condition') or ()) & {'used','refurbished','activated'}:return 'состояние или тип товара'
     a=supplier_attrs(name,model,color,kind)
-    if a is None:return 'цвет или неоднозначные характеристики'
+    if a is None:return 'цвет не подтверждён'
     # Compare recognized physical RAM/storage against the official SKU as
     # well as the shop name. Missing RAM cannot confirm an explicitly sized
     # Android variant; do not borrow prices from 4/256 for 6/256.
@@ -231,7 +236,7 @@ def annotate(sheets):
         for row in rows:row[-1]={'status':'no_rate'}
         return {'no_rate':len(rows)}
     index=defaultdict(list)
-    model_prefixes=defaultdict(list)
+    model_prefixes=defaultdict(lambda:defaultdict(set))
     for i,row in enumerate(rows):
         if int(row[count_columns[i][1]].get('section_id') or 0) not in TARIFFS:
             row[-1]={'status':'no_tariff'}
@@ -246,7 +251,7 @@ def annotate(sheets):
                 prefixes.add(base.split(' ',1)[1])
             for prefix in prefixes:
                 if prefix and ' ' in prefix:
-                    model_prefixes[prefix.split()[0]].append((prefix,i))
+                    model_prefixes[prefix.split()[0]][prefix].add(i)
     best={}
     diagnostics=defaultdict(Counter)
     model_suppliers=defaultdict(set)
@@ -255,6 +260,7 @@ def annotate(sheets):
     eligible=defaultdict(set)
     rejection_reasons=defaultdict(Counter)
     rejection_examples=defaultdict(list)
+    confirmed_examples=defaultdict(dict)
     with connect() as conn:
         with conn.cursor(name='onliner_pricing') as cur:
             cur.execute("""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
@@ -269,9 +275,9 @@ def annotate(sheets):
                 selected=dict(index.get(key['model'],())) if key else {}
                 normalized=cmp.nrm(identity.normalize_name(offer['original_name']))
                 first=normalized.split()[0] if normalized else ''
-                for prefix,i in model_prefixes.get(first,()):
+                for prefix,indices in model_prefixes.get(first,{}).items():
                     if normalized==prefix or normalized.startswith(prefix+' '):
-                        selected.setdefault(i,None)
+                        for i in indices:selected.setdefault(i,None)
                 if not selected:continue
                 p=purchase(offer,rate)
                 for i,target in selected.items():
@@ -293,6 +299,11 @@ def annotate(sheets):
                         continue
                     confirmed[i].add(offer['supplier_id'])
                     days=offer.get('delivery_workdays')
+                    sid=offer['supplier_id']
+                    if sid not in confirmed_examples[i] and len(confirmed_examples[i])<10:
+                        confirmed_examples[i][sid]={'supplier':str(offer.get('supplier_name') or '')[:80],
+                            'name':str(offer['original_name'])[:180], 'days':days,
+                            'price':str(offer['price']), 'currency':str(offer['currency'])}
                     if days is None or not 0<=days<=2:
                         d['delivery']+=1
                         continue
@@ -314,6 +325,7 @@ def annotate(sheets):
         row[-1]['supplier_counts']={'model':len(model_suppliers[i]),'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
         row[-1]['rejection_reasons']=dict(rejection_reasons[i])
         row[-1]['rejection_examples']=rejection_examples[i]
+        row[-1]['confirmed_examples']=list(confirmed_examples[i].values())
         if row[-1]['status']=='no_offer':
             row[-1]['failure_stage']=('no_model' if not model_suppliers[i] else 'variant' if not confirmed[i] else 'delivery' if not fast[i] else 'tax_or_price')
     return dict(Counter(row[-1]['status'] for row in rows))

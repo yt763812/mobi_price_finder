@@ -164,3 +164,14 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(row[-1]['status'],'ok')
         self.assertEqual(row[5],1)
         self.assertEqual(row[4],lookup)
+
+    def test_supplier_phone_prefix(self):
+        from onliner import product_identity as identity
+        self.assertEqual(identity.normalize_name('Смартфон Xiaomi POCO C95 Pro 8/256GB зеленый'),
+                         'POCO C95 Pro 8GB/256GB зеленый')
+        self.assertTrue(identity.normalize_name('Чехол для смартфона POCO C95 Pro').startswith('Чехол'))
+        model='Xiaomi Redmi 17 4G 6/256GB'
+        lookup=dict(title='Redmi 17 6GB/256GB международная версия (черный)')
+        self.assertTrue(verified_offer(dict(original_name='Смартфон Xiaomi Redmi 17 6/256 Black EU'),model,'черный','Мобильные телефоны',lookup))
+        self.assertFalse(verified_offer(dict(original_name='Смартфон Xiaomi Redmi 17 4/256 Black EU'),model,'черный','Мобильные телефоны',lookup))
+        self.assertFalse(verified_offer(dict(original_name='Смартфон Xiaomi Redmi 17 5G 6/256 Black EU'),model,'черный','Мобильные телефоны',lookup))

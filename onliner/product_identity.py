@@ -17,6 +17,8 @@ MODEL_COLORS = {
 def normalize_name(name):
     """Normalize memory spelling and known brand prefixes without losing tiers."""
     s = str(name or '')
+    # Leading product-type labels are not part of a model.
+    s = re.sub(r'(?i)^\s*(?:смартфон|smartphone|мобильный телефон|mobile phone)\s*[:\-]?\s+(?=\w)', '', s)
     s = re.sub(r'(?i)^\s*xiaomi\s+(?=poco\b)', '', s)
     s = re.sub(r'(?i)^\s*(?=redmi\b)', 'Xiaomi ', s)
     s = re.sub(r'(?i)\b(?:4g\s*/\s*lte|lte)\b', '4G', s)

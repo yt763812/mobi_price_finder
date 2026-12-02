@@ -57,6 +57,12 @@ def pricing_label(item, detailed=False):
         if p.get('failure_stage')=='no_model':
             reason+='\nВ поисковом индексе нет предложений модели (не доказательство отсутствия товара).'
         if detailed:
+            examples=p.get('confirmed_examples') or []
+            if examples:
+                reason+='\nПоставщики точной модификации (примеры):'
+                for ex in examples[:5]:
+                    days=ex['days'] if ex['days'] is not None else 'не указан'
+                    reason+=f"\n• {ex['supplier']}: {ex['price']} {ex['currency']}; срок: {days} раб. дн."
             for k,n in (p.get('rejection_reasons') or {}).items():
                 reason+=f'\n• {k}: {n}'
             for example in p.get('rejection_examples') or []:
@@ -151,6 +157,8 @@ async def callback(update,context):
             labels={'no_model':'Нет строк модели в поисковом индексе','variant':'Не подтверждена модификация','delivery':'Нет доставки до 2 дней','tax_or_price':'Не прошли НДС/цена'}
             lines=['📈 Причины отсутствия закупочной цены (товары):']
             for key,n in stats.get('stages',{}).items(): lines.append(f'{labels.get(key,key)}: {n}')
+            for category,counts in stats.get('by_category',{}).items():
+                lines.append(category+': '+', '.join(f'{labels.get(k,k)} — {v}' for k,v in counts.items()))
             lines.append('Причины несовпадения характеристик (строки прайсов, могут повторяться):')
             for key,n in stats.get('reasons',{}).items(): lines.append(f'{key}: {n}')
             await query.message.reply_text('\n'.join(lines)[:3900])
@@ -166,7 +174,7 @@ async def callback(update,context):
             await query.message.reply_text('Диагностика недоступна: в сохранённом результате нет списка карточек-кандидатов. Запусти новую сверку.')
             return
         if not options:
-            await query.message.reply_text('В текущей выгрузке производителя нет карточек с совпадающей нормализованной моделью. Проверь название модели или производителя.')
+            await query.message.reply_text(f"В текущей выгрузке производителя не найдено совпадение.\nПроизводитель: {result.get('manufacturer_name','—')} (ID {result.get('manufacturer_id','—')})\nКарточек в ответе API: {result.get('directory_count','—')}\nНормализованная модель: {result.get('normalized_model','—')}\nЭто не подтверждает отсутствие товара во всём каталоге Onlíner.")
             return
         lines=[f'🔍 Диагностика productId · #{item["id"]}',item['model'],f'Цвет: {item["color"] or "—"}',f'Найдено карточек: {result.get("match_count",len(options))}','']
         for option in options[:20]:

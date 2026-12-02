@@ -166,7 +166,8 @@ class Catalog:
         mid,brand=brands[0]
         products=self.get(f'/sections/{sid}/manufacturers/{mid}/products')
         result=resolve_products(category,model,color,brand,products)
-        result.update(section_id=sid,manufacturer_id=mid)
+        result.update(section_id=sid,manufacturer_id=mid,manufacturer_name=brand,
+                      directory_count=len(products),normalized_model=attrs(strip_color(model,color),kind)['base'])
         return result
 
 def annotate(sheets, include_existing=False):

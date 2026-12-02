@@ -97,8 +97,9 @@ async def process(job_id):
     store.stage(job_id,'calculate_prices')
     stats['pricing'] = await asyncio.to_thread(pricing.annotate, sheets)
     log.info('Job %s pricing: %s',job_id,stats['pricing'])
-    from collections import Counter
+    from collections import Counter, defaultdict
     stages,reasons=Counter(),Counter()
+    by_category=defaultdict(Counter)
     for title, lines in sheets:
         if title in ('Можно добавить','Проверить'):
             col=lines[0].index('Рекомендация цены')
@@ -106,8 +107,10 @@ async def process(job_id):
                 p=row[col]
                 if p.get('status')=='no_offer':
                     stages[p.get('failure_stage','unknown')]+=1
+                    by_category[row[0]][p.get('failure_stage','unknown')]+=1
                     reasons.update(p.get('rejection_reasons') or {})
-    stats['procurement_diagnostics']={'stages':dict(stages),'reasons':dict(reasons.most_common())}
+    stats['procurement_diagnostics']={'stages':dict(stages),'reasons':dict(reasons.most_common()),
+        'by_category':{k:dict(v) for k,v in by_category.items()}}
     review_pipeline.finalize(sheets)
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить'):
