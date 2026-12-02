@@ -145,10 +145,28 @@ def counts():
         return conn.execute("SELECT status,count(*) AS n FROM onliner_candidates GROUP BY status").fetchall()
 
 
-def list_candidates(offset=0, limit=5):
+QUEUE_FILTERS={
+    'all': 'TRUE',
+    'ready': "pricing->>'status'='ok'",
+    'procurement': "catalog_lookup->>'status'='exact' AND COALESCE(pricing->>'status','')<>'ok'",
+    'missing': "catalog_lookup->>'status'='not_found'",
+    'ambiguous': "catalog_lookup->>'status'='ambiguous'",
+    'other': "COALESCE(catalog_lookup->>'status','') NOT IN ('exact','not_found','ambiguous')",
+}
+
+def list_candidates(offset=0, limit=5, group='all'):
+    clause=QUEUE_FILTERS.get(group)
+    if clause is None: raise ValueError('unknown queue group')
     with connect() as conn:
         return conn.execute("""SELECT * FROM onliner_candidates WHERE status IN ('pending','needs_review')
+            AND ("""+clause+""")
             ORDER BY CASE WHEN assortment_priority='old_review' THEN 2 WHEN status='pending' THEN 0 ELSE 1 END,supplier_count DESC,id LIMIT %s OFFSET %s""",(limit,offset)).fetchall()
+
+def queue_counts():
+    with connect() as conn:
+        row=conn.execute("""SELECT """+', '.join('count(*) FILTER (WHERE ('+clause+')) AS '+key for key,clause in QUEUE_FILTERS.items() if key!='all')+"""
+            FROM onliner_candidates WHERE status IN ('pending','needs_review')""").fetchone()
+        return dict(row)
 
 
 def get_candidate(candidate_id):

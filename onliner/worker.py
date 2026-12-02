@@ -97,6 +97,17 @@ async def process(job_id):
     store.stage(job_id,'calculate_prices')
     stats['pricing'] = await asyncio.to_thread(pricing.annotate, sheets)
     log.info('Job %s pricing: %s',job_id,stats['pricing'])
+    from collections import Counter
+    stages,reasons=Counter(),Counter()
+    for title, lines in sheets:
+        if title in ('Можно добавить','Проверить'):
+            col=lines[0].index('Рекомендация цены')
+            for row in lines[1:]:
+                p=row[col]
+                if p.get('status')=='no_offer':
+                    stages[p.get('failure_stage','unknown')]+=1
+                    reasons.update(p.get('rejection_reasons') or {})
+    stats['procurement_diagnostics']={'stages':dict(stages),'reasons':dict(reasons.most_common())}
     review_pipeline.finalize(sheets)
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить'):
@@ -114,6 +125,7 @@ async def process(job_id):
            f'Без предварительного совпадения поставщика: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
            f'Поиск productId: {summary.get("catalog_lookup",{})}.\n'
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
+           f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'
            'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')
 
 

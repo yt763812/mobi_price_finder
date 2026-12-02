@@ -16,11 +16,20 @@ def can_approve(update):
     return bool(update.effective_user and update.effective_user.id in store.approval_ids())
 
 
-def panel_keyboard():
+def panel_keyboard(counts=None):
+    counts=counts or {}
+    def label(text,key):
+        return text+(' · '+str(counts[key]) if key in counts else '')
     return InlineKeyboardMarkup([
         [InlineKeyboardButton('🔄 Запустить сверку',callback_data='onl:run')],
         [InlineKeyboardButton('📊 Статус',callback_data='onl:status'),
-         InlineKeyboardButton('📦 Кандидаты',callback_data='onl:list:0')]
+         InlineKeyboardButton('📦 Все',callback_data='onl:list:0')],
+        [InlineKeyboardButton(label('✅ Готовые предложения','ready'),callback_data='onl:list:0:ready')],
+        [InlineKeyboardButton(label('💰 Есть ID, нет цены','procurement'),callback_data='onl:list:0:procurement')],
+        [InlineKeyboardButton(label('🔍 Нет карточки','missing'),callback_data='onl:list:0:missing')],
+        [InlineKeyboardButton(label('⚠️ Неоднозначные','ambiguous'),callback_data='onl:list:0:ambiguous')],
+        [InlineKeyboardButton(label('🗂 Прочие ошибки ID','other'),callback_data='onl:list:0:other')],
+        [InlineKeyboardButton('📈 Причины отказа закупки',callback_data='onl:procstats')]
     ])
 
 
@@ -28,7 +37,7 @@ async def command(update,context):
     if not can_launch(update):
         await update.effective_message.reply_text('🔒 Раздел доступен только администраторам Onlíner.')
         return
-    await update.effective_message.reply_text('🛍 Onlíner — управление ассортиментом\nПубликация через API отключена.',reply_markup=panel_keyboard())
+    await update.effective_message.reply_text('🛍 Onlíner — управление ассортиментом\nПубликация через API отключена.',reply_markup=panel_keyboard(await asyncio.to_thread(store.queue_counts)))
 
 
 def catalog_label(item):
@@ -45,6 +54,8 @@ def pricing_label(item, detailed=False):
         d=p.get('diagnostics') or {}
         if p.get('status')=='no_offer' and d:
             reason+=f"\nПроверено строк: {d.get('matched_rows',0)}; модификация не подтверждена: {d.get('variant',0)}; доставка: {d.get('delivery',0)}; НДС/цена: {d.get('tax_or_price',0)}"
+        if p.get('failure_stage')=='no_model':
+            reason+='\nВ поисковом индексе нет предложений модели (не доказательство отсутствия товара).'
         if detailed:
             for k,n in (p.get('rejection_reasons') or {}).items():
                 reason+=f'\n• {k}: {n}'
@@ -75,8 +86,8 @@ def supplier_label(item):
             f"С доставкой до 2 раб. дней: {counts['fast']}")
 
 
-async def show_candidates(message,offset=0):
-    rows = await asyncio.to_thread(store.list_candidates,offset,5)
+async def show_candidates(message,offset=0,group='all'):
+    rows = await asyncio.to_thread(store.list_candidates,offset,5,group)
     if not rows:
         await message.reply_text('Нет кандидатов, ожидающих решения.')
         return
@@ -97,7 +108,7 @@ async def show_candidates(message,offset=0):
         await message.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
     if len(rows) == 5:
         await message.reply_text('Следующие позиции:',reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton('➡️ Далее',callback_data=f'onl:list:{offset+5}')]]))
+            [InlineKeyboardButton('➡️ Далее',callback_data=f'onl:list:{offset+5}:{group}')]]))
 
 
 async def callback(update,context):
@@ -128,7 +139,21 @@ async def callback(update,context):
     elif action[1]=='list':
         await query.answer()
         offset=int(action[2]) if len(action)>2 and action[2].isdigit() else 0
-        await show_candidates(query.message,min(offset,10000))
+        group=action[3] if len(action)>3 and action[3] in store.QUEUE_FILTERS else 'all'
+        await show_candidates(query.message,min(offset,10000),group)
+    elif action[1]=='procstats':
+        await query.answer()
+        job=await asyncio.to_thread(store.current_job)
+        stats=(job.get('summary') or {}).get('procurement_diagnostics') if job and job['state']=='completed' else None
+        if not stats:
+            await query.message.reply_text('Статистика появится после новой завершённой сверки.')
+        else:
+            labels={'no_model':'Нет строк модели в поисковом индексе','variant':'Не подтверждена модификация','delivery':'Нет доставки до 2 дней','tax_or_price':'Не прошли НДС/цена'}
+            lines=['📈 Причины отсутствия закупочной цены (товары):']
+            for key,n in stats.get('stages',{}).items(): lines.append(f'{labels.get(key,key)}: {n}')
+            lines.append('Причины несовпадения характеристик (строки прайсов, могут повторяться):')
+            for key,n in stats.get('reasons',{}).items(): lines.append(f'{key}: {n}')
+            await query.message.reply_text('\n'.join(lines)[:3900])
     elif action[1]=='diag' and len(action)==3 and action[2].isdigit():
         item=await asyncio.to_thread(store.get_candidate,int(action[2]))
         await query.answer()

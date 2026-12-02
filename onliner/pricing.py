@@ -81,6 +81,7 @@ def quote(p,section_id,rate):
 
 def supplier_attrs(name,model,color,kind):
     """Use full model identity, not the broad availability key, for a price."""
+    name=identity.normalize_name(name) if kind=='smartphone' else name
     p=parse_product(name)
     if p.get('warnings') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None
@@ -230,12 +231,22 @@ def annotate(sheets):
         for row in rows:row[-1]={'status':'no_rate'}
         return {'no_rate':len(rows)}
     index=defaultdict(list)
+    model_prefixes=defaultdict(list)
     for i,row in enumerate(rows):
         if int(row[count_columns[i][1]].get('section_id') or 0) not in TARIFFS:
             row[-1]={'status':'no_tariff'}
             continue
         key=av.candidate_key(row[1],row[2])
         if key:index[key['model']].append((i,key))
+        if cmp.category({'cat':row[0]})=='smartphone':
+            base=cat.attrs(cat.strip_color(row[1],row[2]),'smartphone')['base']
+            # Exact model prefix is a discovery fallback, never approval evidence.
+            prefixes={base}
+            if base.startswith(('apple iphone ','xiaomi redmi ')):
+                prefixes.add(base.split(' ',1)[1])
+            for prefix in prefixes:
+                if prefix and ' ' in prefix:
+                    model_prefixes[prefix.split()[0]].append((prefix,i))
     best={}
     diagnostics=defaultdict(Counter)
     model_suppliers=defaultdict(set)
@@ -255,15 +266,21 @@ def annotate(sheets):
             for offer in cur:
                 if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
                 key=av.variant(offer['original_name'])
-                if not key or key['model'] not in index:continue
+                selected=dict(index.get(key['model'],())) if key else {}
+                normalized=cmp.nrm(identity.normalize_name(offer['original_name']))
+                first=normalized.split()[0] if normalized else ''
+                for prefix,i in model_prefixes.get(first,()):
+                    if normalized==prefix or normalized.startswith(prefix+' '):
+                        selected.setdefault(i,None)
+                if not selected:continue
                 p=purchase(offer,rate)
-                for i,target in index[key['model']]:
+                for i,target in selected.items():
                     row=rows[i]
                     # Use broad discovery here too; offer_mismatch is the
                     # authoritative RAM check and records its rejection reason.
                     # Model index is discovery only; strict verification below
                     # determines color, memory, region and network.
-                    if cmp.category({'cat':row[0]})!='smartphone' and not av.matches(target,key,check_ram=False):continue
+                    if cmp.category({'cat':row[0]})!='smartphone' and (not target or not key or not av.matches(target,key,check_ram=False)):continue
                     d=diagnostics[i]
                     d['matched_rows']+=1
                     model_suppliers[i].add(offer['supplier_id'])
@@ -297,4 +314,6 @@ def annotate(sheets):
         row[-1]['supplier_counts']={'model':len(model_suppliers[i]),'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
         row[-1]['rejection_reasons']=dict(rejection_reasons[i])
         row[-1]['rejection_examples']=rejection_examples[i]
+        if row[-1]['status']=='no_offer':
+            row[-1]['failure_stage']=('no_model' if not model_suppliers[i] else 'variant' if not confirmed[i] else 'delivery' if not fast[i] else 'tax_or_price')
     return dict(Counter(row[-1]['status'] for row in rows))
