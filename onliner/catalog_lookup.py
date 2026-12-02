@@ -6,6 +6,7 @@ from collections import Counter
 import requests
 from . import comparison as cmp
 from .sim_types import split_sim
+from . import product_identity as identity
 
 log=logging.getLogger(__name__)
 BASE='https://b2bapi.onliner.by'
@@ -24,6 +25,8 @@ def attrs(name, category, source='shop'):
     # Catalog may put the network in parentheses or combine it with color.
     if category=='smartphone':
         name=re.sub(r'(?i)\b(?:4g\s*/?\s*lte|lte)\b','4G',name)
+    if category=='smartphone':
+        name=identity.normalize_name(name)
     sim, cleaned=split_sim(name)
     a=cmp.spec(cleaned if category in ('smartphone','tablet') else name,ALIASES)
     if category in ('smartphone','tablet'):
@@ -39,7 +42,7 @@ def attrs(name, category, source='shop'):
     elif category=='smartphone' and a['base'].startswith('apple iphone '):
         if a['sim'] is None and (source=='catalog' or a['base']=='apple iphone air'):
             a['sim']='esim' if a['base']=='apple iphone air' else 'physical'
-    return a
+    return identity.smartphone_fields(a) if category=='smartphone' else a
 
 def strip_color(name,color):
     if not color:
@@ -81,14 +84,18 @@ def resolve_products(category,model,color,brand,products):
     matches=[]
     rejected=[]
     radio_matches=[]
+    nearby=[]
     for pid,title in products.items():
         name,col=catalog_name(brand,title)
         b=attrs(name,kind,source='catalog')
         if a['base']!=b['base']:
+            if kind=='smartphone' and identity.near_model(a['base'],b['base']):
+                nearby.append({'product_id':str(pid),'title':title,'reasons':['модель: '+a['base']+' != '+b['base']]})
             continue
         reasons=[]
-        if not exact_color(color,col):
-            reasons.append('цвет')
+        color_ok=identity.color_matches(a['base'],color,col) if kind=='smartphone' else exact_color(color,col)
+        if not color_ok:
+            reasons.append('цвет (возможный синоним, требуется подтверждение)' if kind=='smartphone' and identity.likely_color(a['base'],color,col) else 'цвет')
         for field,label in (('region','регион'),('storage','накопитель'),('connectivity','подключение'),('anc','шумоподавление')):
             if a.get(field)!=b.get(field):
                 reasons.append(label)
@@ -98,7 +105,8 @@ def resolve_products(category,model,color,brand,products):
         if iphone and a.get('sim') is not None and a['sim']!=b.get('sim'):
             reasons.append('SIM')
         ar,br=a.get('radio'),b.get('radio')
-        if not radio_compatible(ar,br,kind,iphone,a.get('connectivity')):
+        radio_ok=identity.radio_matches(ar,br,a['base']) if kind=='smartphone' else radio_compatible(ar,br,kind,iphone,a.get('connectivity'))
+        if not radio_ok:
             reasons.append('4G/5G')
         if kind in ('smartphone','tablet') and not a.get('storage'):
             reasons.append('не указана память')
@@ -120,7 +128,7 @@ def resolve_products(category,model,color,brand,products):
         return dict(status='exact',product_id=pid,title=title)
     if not matches:
         rejected.sort(key=lambda x:(x[0],x[1]))
-        return dict(status='not_found',match_count=0,options=[{'product_id':pid,'title':title,'reasons':reasons} for _,pid,title,reasons in rejected[:20]])
+        return dict(status='not_found',match_count=0,options=[{'product_id':pid,'title':title,'reasons':reasons} for _,pid,title,reasons in rejected[:20]] + nearby[:max(0,20-len(rejected))])
     return dict(status='ambiguous',match_count=len(matches),options=[{'product_id':pid,'title':title} for pid,title in matches[:30]])
 
 class Catalog:
@@ -148,6 +156,11 @@ class Catalog:
         manufacturers=self.get(f'/sections/{sid}/manufacturers')
         norm=cmp.nrm(model)
         brands=[(mid,brand) for mid,brand in manufacturers.items() if norm.startswith(cmp.nrm(brand)+' ')]
+        if kind=='smartphone' and not brands:
+            norm=cmp.nrm(identity.normalize_name(model))
+            brands=[(mid,brand) for mid,brand in manufacturers.items() if norm.startswith(cmp.nrm(brand)+' ')]
+        if kind=='smartphone' and not brands and norm.startswith('poco '):
+            brands=[(mid,brand) for mid,brand in manufacturers.items() if cmp.nrm(brand)=='xiaomi']
         if len(brands)!=1:
             return dict(status='brand_unknown')
         mid,brand=brands[0]
