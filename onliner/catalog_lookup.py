@@ -22,6 +22,8 @@ def attrs(name, category, source='shop'):
     # Normalize Wi-Fi + Cellular spelling without stripping model Plus.
     name=re.sub(r'(?i)wi[\s-]*fi\s*\+\s*cellular','cellular',name)
     # Catalog may put the network in parentheses or combine it with color.
+    if category=='smartphone':
+        name=re.sub(r'(?i)\b(?:4g\s*/?\s*lte|lte)\b','4G',name)
     sim, cleaned=split_sim(name)
     a=cmp.spec(cleaned if category in ('smartphone','tablet') else name,ALIASES)
     if category in ('smartphone','tablet'):
@@ -69,33 +71,36 @@ def resolve_products(category,model,color,brand,products):
     kind=cmp.category({'cat':category})
     a=attrs(strip_color(model,color),kind)
     matches=[]
+    rejected=[]
     for pid,title in products.items():
         name,col=catalog_name(brand,title)
         b=attrs(name,kind,source='catalog')
+        if a['base']!=b['base']:
+            continue
+        reasons=[]
         if not exact_color(color,col):
-            continue
-        # Onliner sometimes omits RAM from the public product title even
-        # when the supplier/MobiStore gives it (e.g. 4/256GB vs 256GB).
-        # Treat missing catalog RAM as unknown, not as a contradiction.
-        # If both sides specify RAM, it must still match. Since all other
-        # identity fields remain strict and we require a unique result below,
-        # this cannot silently select between multiple RAM variants.
-        if not all(a.get(k)==b.get(k) for k in ('base','region','storage','connectivity','anc')):
-            continue
+            reasons.append('цвет')
+        for field,label in (('region','регион'),('storage','накопитель'),('connectivity','подключение'),('anc','шумоподавление')):
+            if a.get(field)!=b.get(field):
+                reasons.append(label)
         if a.get('ram') is not None and b.get('ram') is not None and a['ram']!=b['ram']:
-            continue
-        # Android SIM labels are not a separate Onliner product variant.
-        # Apple iPhone SIM versions remain distinct and are resolved strictly.
-        if kind=='smartphone' and a['base'].startswith('apple iphone '):
-            if a.get('sim') is not None and a['sim']!=b.get('sim'):
-                continue
-        if a.get('radio')!=b.get('radio'):
-            # Cellular may omit the radio generation, but explicit 4G vs 5G
-            # is always a conflict. Only allow generic Cellular for tablets.
-            if kind!='tablet' or a['connectivity']!='cellular' or (a.get('radio') and b.get('radio')):
-                continue
-        # A phone/tablet without explicit capacity is not publishable.
+            reasons.append('RAM')
+        iphone=kind=='smartphone' and a['base'].startswith('apple iphone ')
+        if iphone and a.get('sim') is not None and a['sim']!=b.get('sim'):
+            reasons.append('SIM')
+        ar,br=a.get('radio'),b.get('radio')
+        if ar!=br:
+            # Missing network label may be tolerated for Android smartphones
+            # only if there is exactly one otherwise compatible catalog card.
+            # An explicitly different generation is always a conflict.
+            android_missing=kind=='smartphone' and not iphone and (ar is None or br is None)
+            tablet_generic=kind=='tablet' and a['connectivity']=='cellular' and not (ar and br)
+            if not (android_missing or tablet_generic):
+                reasons.append('4G/5G')
         if kind in ('smartphone','tablet') and not a.get('storage'):
+            reasons.append('не указана память')
+        if reasons:
+            rejected.append((len(reasons),str(pid),title,reasons))
             continue
         matches.append((pid,title))
     if len(matches)==1:
@@ -107,7 +112,10 @@ def resolve_products(category,model,color,brand,products):
                 return dict(status='ambiguous',match_count=1,options=[{'product_id':matches[0][0],'title':matches[0][1]}])
         pid,title=matches[0]
         return dict(status='exact',product_id=pid,title=title)
-    return dict(status='ambiguous' if matches else 'not_found',match_count=len(matches),options=[{'product_id':pid,'title':title} for pid,title in matches[:30]])
+    if not matches:
+        rejected.sort(key=lambda x:(x[0],x[1]))
+        return dict(status='not_found',match_count=0,options=[{'product_id':pid,'title':title,'reasons':reasons} for _,pid,title,reasons in rejected[:20]])
+    return dict(status='ambiguous',match_count=len(matches),options=[{'product_id':pid,'title':title} for pid,title in matches[:30]])
 
 class Catalog:
     def __init__(self,session):

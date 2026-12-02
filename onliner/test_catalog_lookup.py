@@ -72,3 +72,14 @@ class CatalogLookupTests(unittest.TestCase):
         products={'1':'Redmi 17 4G 256GB (черный)','2':'Redmi 17 4G 256GB (черный)'}
         result=resolve_products('Мобильные телефоны','Xiaomi Redmi 17 4G 4/256GB','черный','Xiaomi',products)
         self.assertEqual(result['status'],'ambiguous')
+
+
+    def test_android_radio_missing_and_lte(self):
+        args=('Мобильные телефоны','Xiaomi Redmi 17 4G 6/128GB','черный','Xiaomi')
+        self.assertEqual(resolve_products(*args,{'1':'Redmi 17 6GB/128GB (черный)'})['product_id'],'1')
+        self.assertEqual(resolve_products(*args,{'1':'Redmi 17 LTE 6GB/128GB (черный)'})['product_id'],'1')
+        result=resolve_products(*args,{'2':'Redmi 17 5G 6GB/128GB (черный)'})
+        self.assertEqual(result['status'],'not_found')
+        self.assertIn('4G/5G',result['options'][0]['reasons'])
+        self.assertEqual(resolve_products(*args,{'1':'Redmi 17 6GB/128GB (черный)','2':'Redmi 17 4G 6GB/128GB (черный)'})['status'],'ambiguous')
+        self.assertEqual(resolve_products(*args,{'1':'Redmi 17 4G 6GB/256GB (черный)'})['status'],'not_found')

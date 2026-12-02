@@ -78,7 +78,7 @@ async def show_candidates(message,offset=0):
         if item.get('assortment_priority')=='old_review':
             text += '\n⚠️ Старая модель — ручная проверка'
         keys = [[InlineKeyboardButton('🔎 Подробнее',callback_data=f'onl:item:{item["id"]}')]]
-        if (item.get('catalog_lookup') or {}).get('status')=='ambiguous':
+        if (item.get('catalog_lookup') or {}).get('status') in ('ambiguous','not_found'):
             keys.append([InlineKeyboardButton('🧭 Диагностика productId',callback_data=f'onl:diag:{item["id"]}')])
         await message.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
     if len(rows) == 5:
@@ -123,12 +123,17 @@ async def callback(update,context):
             return
         result=item.get('catalog_lookup') or {}
         options=result.get('options') or []
-        if result.get('status')!='ambiguous' or not options:
+        if result.get('status') not in ('ambiguous','not_found'):
             await query.message.reply_text('Диагностика недоступна: в сохранённом результате нет списка карточек-кандидатов. Запусти новую сверку.')
+            return
+        if not options:
+            await query.message.reply_text('В текущей выгрузке производителя нет карточек с совпадающей нормализованной моделью. Проверь название модели или производителя.')
             return
         lines=[f'🔍 Диагностика productId · #{item["id"]}',item['model'],f'Цвет: {item["color"] or "—"}',f'Найдено карточек: {result.get("match_count",len(options))}','']
         for option in options[:20]:
             lines.append(f'• {option["product_id"]} — {option["title"]}')
+            if option.get('reasons'):
+                lines.append('  Не совпало: '+', '.join(option['reasons']))
         if len(options)>20:
             lines.append(f'Показаны первые 20 из {len(options)} сохранённых вариантов.')
         lines.append('Это диагностические варианты, не подтверждённые productId. Публикация отключена.')
