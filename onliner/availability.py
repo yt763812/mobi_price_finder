@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 import re
 from product_parser import parse_product
 from . import comparison
+from . import product_identity as identity
 from .sim_types import split_sim, compatible
 
 def positive(value):
@@ -40,6 +41,7 @@ def _model(parsed,name):
     return comparison.nrm(name)
 
 def variant(name, explicit_color=None):
+    name=identity.normalize_name(name)
     p=parse_product(name)
     if set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None
@@ -94,7 +96,7 @@ def matches(candidate,offer, *, check_ram=True):
         return False
     pair={candidate.get('sim'),offer.get('sim')}
     standard_iphone=candidate['model'].startswith('iphone ') and pair=={'physical','mixed'}
-    if not standard_iphone and not compatible(candidate.get('sim'),offer.get('sim')):
+    if candidate['model'].startswith('iphone ') and not standard_iphone and not compatible(candidate.get('sim'),offer.get('sim')):
         return False
     x,y=candidate.get('network'),offer.get('network')
     if x and y and x!=y and not ('cellular' in (x,y) and 'wifi' not in (x,y)):
