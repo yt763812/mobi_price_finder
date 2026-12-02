@@ -94,6 +94,7 @@ def resolve_products(category,model,color,brand,products):
                 nearby.append({'product_id':str(pid),'title':title,'reasons':['модель: '+a['base']+' != '+b['base']]})
             continue
         reasons=[]
+        if identity.conflicting_codes(model,title):reasons.append('заводской код')
         color_ok=identity.color_matches(a['base'],color,col,a.get('radio'),b.get('radio')) if kind=='smartphone' else exact_color(color,col)
         if not color_ok:
             reasons.append('цвет (возможный синоним, требуется подтверждение)' if kind=='smartphone' and identity.likely_color(a['base'],color,col) else 'цвет')

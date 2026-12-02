@@ -57,6 +57,12 @@ def pricing_label(item, detailed=False):
         if p.get('failure_stage')=='no_model':
             reason+='\nВ поисковом индексе нет предложений модели (не доказательство отсутствия товара).'
         if detailed:
+            fast_reasons=p.get('fast_rejection_reasons') or {}
+            if fast_reasons:
+                reason+='\nОтказы поставщиков с доставкой до 2 дней:'
+                for k,n in fast_reasons.items():reason+=f'\n• {k}: {n}'
+                for ex in p.get('fast_rejection_examples',[])[:3]:
+                    reason+=f"\n{ex['supplier']}: {ex['name']} — {ex['reason']}"
             examples=p.get('confirmed_examples') or []
             if examples:
                 reason+='\nПоставщики точной модификации (примеры):'
@@ -162,6 +168,10 @@ async def callback(update,context):
             lines.append('Причины несовпадения характеристик (строки прайсов, могут повторяться):')
             for key,n in stats.get('reasons',{}).items(): lines.append(f'{key}: {n}')
             await query.message.reply_text('\n'.join(lines)[:3900])
+            if 'fast_blocked' in stats:
+                fast_lines=[f"Товаров с быстрыми поставщиками, но без точной модификации: {stats['fast_blocked']}"]
+                fast_lines.extend(f'{k}: {n}' for k,n in stats.get('fast_reasons',{}).items())
+                await query.message.reply_text('\n'.join(fast_lines)[:3900])
     elif action[1]=='diag' and len(action)==3 and action[2].isdigit():
         item=await asyncio.to_thread(store.get_candidate,int(action[2]))
         await query.answer()

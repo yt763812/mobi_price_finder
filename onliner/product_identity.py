@@ -91,8 +91,31 @@ def normalize_device_name(name,kind=None):
     if kind in (None,'headphones','tablet','watch'):
         s=re.sub(r'(?i)^(?=(?:airpods|ipad|apple watch)\b)',lambda m:'' if s.lower().startswith('apple ') else 'Apple ',s) if not s.lower().startswith('apple watch') else s
         s=re.sub(r'(?i)^(?=galaxy\s+(?:tab|buds|watch)\b)','Samsung ',s)
+    if kind in (None,'tablet','headphones','watch'):
+        s=re.sub(r'(?i)^samsung\s+(?=(?:tab|buds|watch)\b)','Samsung Galaxy ',s)
     if kind=='tablet':
         s=normalize_name(s)
     if kind=='smartphone':
         s=normalize_name(s)
     return s
+
+
+def factory_codes(name):
+    """Recognize Samsung device codes, not arbitrary supplier SKU strings."""
+    return frozenset('sm'+m.lower() for m in re.findall(
+        r'(?i)(?<!\w)sm[\s-]?([a-z]\d{3,5}[a-z0-9]*)(?!\w)',str(name or '')))
+
+def conflicting_codes(first,second):
+    a,b=factory_codes(first),factory_codes(second)
+    return bool(a and b and a.isdisjoint(b))
+
+def discovery_conflict(base,name):
+    """Reject explicit different model families/tiers before variant comparison."""
+    from . import comparison as cmp
+    s=cmp.nrm(normalize_name(normalize_device_name(name)))
+    # These families have an explicit, stable model token immediately after brand.
+    pattern=r'^(?:xiaomi )?redmi (?:note )?\d+[a-z]?(?: (?:pro plus|pro|plus|ultra))?\b'
+    a,b=re.match(pattern,base),re.match(pattern,s)
+    if a and b:
+        return a.group().removeprefix('xiaomi ')!=b.group().removeprefix('xiaomi ')
+    return False

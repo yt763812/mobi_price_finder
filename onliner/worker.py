@@ -98,7 +98,8 @@ async def process(job_id):
     stats['pricing'] = await asyncio.to_thread(pricing.annotate, sheets)
     log.info('Job %s pricing: %s',job_id,stats['pricing'])
     from collections import Counter, defaultdict
-    stages,reasons=Counter(),Counter()
+    stages,reasons,fast_reasons=Counter(),Counter(),Counter()
+    fast_blocked=0
     by_category=defaultdict(Counter)
     for title, lines in sheets:
         if title in ('Можно добавить','Проверить'):
@@ -109,8 +110,12 @@ async def process(job_id):
                     stages[p.get('failure_stage','unknown')]+=1
                     by_category[row[0]][p.get('failure_stage','unknown')]+=1
                     reasons.update(p.get('rejection_reasons') or {})
+                    fast_reasons.update(p.get('fast_rejection_reasons') or {})
+                    counts=p.get('supplier_counts') or {}
+                    if counts.get('fast_model',0) and not counts.get('fast',0):fast_blocked+=1
     stats['procurement_diagnostics']={'stages':dict(stages),'reasons':dict(reasons.most_common()),
-        'by_category':{k:dict(v) for k,v in by_category.items()}}
+        'by_category':{k:dict(v) for k,v in by_category.items()},
+        'fast_reasons':dict(fast_reasons.most_common()),'fast_blocked':fast_blocked}
     review_pipeline.finalize(sheets)
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить'):

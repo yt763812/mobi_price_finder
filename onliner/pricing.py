@@ -143,6 +143,7 @@ def offer_mismatch(row,model,color,category,lookup):
     brand=cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
     catalog_model,_=cat.catalog_name(brand,title)
     official=cat.attrs(catalog_model,kind,source='catalog')
+    if identity.conflicting_codes(model,name) or identity.conflicting_codes(title,name):return 'заводской код'
     if kind=='smartphone' and 'iphone' in target['base'] and target.get('sim') is None:
         target['sim']=official.get('sim')
     # iPhone supplier names commonly omit GB and use SIM+eSIM for the
@@ -268,6 +269,9 @@ def annotate(sheets):
     eligible=defaultdict(set)
     rejection_reasons=defaultdict(Counter)
     rejection_examples=defaultdict(list)
+    fast_rejections=defaultdict(Counter)
+    fast_examples=defaultdict(list)
+    fast_model_suppliers=defaultdict(set)
     confirmed_examples=defaultdict(dict)
     with connect() as conn:
         with conn.cursor(name='onliner_pricing') as cur:
@@ -300,6 +304,11 @@ def annotate(sheets):
                     # Model index is discovery only; strict verification below
                     # determines color, memory, region and network.
                     if cmp.category({'cat':row[0]}) not in ('smartphone','tablet','headphones','watch') and (not target or not key or not av.matches(target,key,check_ram=False)):continue
+                    kind=cmp.category({'cat':row[0]})
+                    if kind=='smartphone' and identity.discovery_conflict(cat.attrs(cat.strip_color(row[1],row[2]),kind)['base'],offer['original_name']):continue
+                    days=offer.get('delivery_workdays')
+                    quick=days is not None and 0<=days<=2
+                    if quick:fast_model_suppliers[i].add(offer['supplier_id'])
                     d=diagnostics[i]
                     d['matched_rows']+=1
                     model_suppliers[i].add(offer['supplier_id'])
@@ -307,13 +316,18 @@ def annotate(sheets):
                     if reason is not None:
                         d['variant']+=1
                         rejection_reasons[i][reason]+=1
+                        if quick:
+                            fast_rejections[i][reason]+=1
+                            if len(fast_examples[i])<3:
+                                fast_examples[i].append({'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason})
                         if len(rejection_examples[i])<5:
                             rejection_examples[i].append({'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason})
                         continue
                     confirmed[i].add(offer['supplier_id'])
                     days=offer.get('delivery_workdays')
                     sid=offer['supplier_id']
-                    if sid not in confirmed_examples[i] and len(confirmed_examples[i])<10:
+                    previous=confirmed_examples[i].get(sid)
+                    if previous is None or (days is not None and (previous['days'] is None or days<previous['days'])):
                         confirmed_examples[i][sid]={'supplier':str(offer.get('supplier_name') or '')[:80],
                             'name':str(offer['original_name'])[:180], 'days':days,
                             'price':str(offer['price']), 'currency':str(offer['currency'])}
@@ -338,7 +352,10 @@ def annotate(sheets):
         row[-1]['supplier_counts']={'model':len(model_suppliers[i]),'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
         row[-1]['rejection_reasons']=dict(rejection_reasons[i])
         row[-1]['rejection_examples']=rejection_examples[i]
-        row[-1]['confirmed_examples']=list(confirmed_examples[i].values())
+        row[-1]['confirmed_examples']=sorted(confirmed_examples[i].values(),key=lambda x:(x['days'] is None,x['days'] if x['days'] is not None else 0,x['supplier']))[:10]
+        row[-1]['fast_rejection_reasons']=dict(fast_rejections[i])
+        row[-1]['fast_rejection_examples']=fast_examples[i]
+        row[-1]['supplier_counts']['fast_model']=len(fast_model_suppliers[i])
         if row[-1]['status']=='no_offer':
             row[-1]['failure_stage']=('no_model' if not model_suppliers[i] else 'variant' if not confirmed[i] else 'delivery' if not fast[i] else 'tax_or_price')
     return dict(Counter(row[-1]['status'] for row in rows))
