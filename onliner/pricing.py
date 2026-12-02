@@ -81,7 +81,7 @@ def quote(p,section_id,rate):
 
 def supplier_attrs(name,model,color,kind):
     """Use full model identity, not the broad availability key, for a price."""
-    name=identity.normalize_name(name) if kind=='smartphone' else name
+    name=identity.normalize_device_name(name,kind)
     p=parse_product(name)
     if p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None
@@ -174,7 +174,7 @@ def offer_mismatch(row,model,color,category,lookup):
         if expected.get('ram_gb')!=actual.get('ram_gb'):
             return 'RAM'
         return None
-    parsed=parse_product(identity.normalize_name(name) if kind=='smartphone' else name)
+    parsed=parse_product(identity.normalize_device_name(name,kind))
     if parsed.get('warnings'):return 'неоднозначные характеристики'
     if parsed.get('is_accessory') or parsed.get('product_role') in ('accessory','component') or set(parsed.get('condition') or ()) & {'used','refurbished','activated'}:return 'состояние или тип товара'
     a=supplier_attrs(name,model,color,kind)
@@ -182,7 +182,7 @@ def offer_mismatch(row,model,color,category,lookup):
     # Compare recognized physical RAM/storage against the official SKU as
     # well as the shop name. Missing RAM cannot confirm an explicitly sized
     # Android variant; do not borrow prices from 4/256 for 6/256.
-    if kind=='smartphone':
+    if kind in ('smartphone','tablet'):
         for field in ('ram','storage'):
             required=target.get(field) if target.get(field) is not None else official.get(field)
             if required is not None and a.get(field)!=required:
@@ -197,6 +197,13 @@ def offer_mismatch(row,model,color,category,lookup):
         left,right=a.get(k),target.get(k)
         if left is not None and right is not None and left!=right:
             return {'base':'модель/дополнительные обозначения','region':'регион','ram':'RAM','storage':'накопитель','connectivity':'подключение','anc':'шумоподавление'}[k]
+    # For newly expanded categories never use an omitted required feature as a wildcard.
+    if kind in ('tablet','headphones','watch'):
+        for field,label in (('storage','накопитель'),('ram','RAM'),('connectivity','подключение'),('anc','шумоподавление')):
+            required=target.get(field) if target.get(field) is not None else official.get(field)
+            if required is not None and a.get(field)!=required:return label
+        # Any additional model/edition/case-size/connector tokens must remain equal.
+        if a['base']!=official['base']:return 'модель/комплектация каталога'
     # Per business rule, SIM is not a matching discriminator for non-Apple phones.
     # Apple SIM variants remain strict because they are distinct devices.
     if kind=='smartphone' and target['base'].startswith('apple iphone '):
@@ -243,11 +250,12 @@ def annotate(sheets):
             continue
         key=av.candidate_key(row[1],row[2])
         if key:index[key['model']].append((i,key))
-        if cmp.category({'cat':row[0]})=='smartphone':
-            base=cat.attrs(cat.strip_color(row[1],row[2]),'smartphone')['base']
+        kind=cmp.category({'cat':row[0]})
+        if kind in ('smartphone','tablet','headphones','watch'):
+            base=cat.attrs(cat.strip_color(row[1],row[2]),kind)['base']
             # Exact model prefix is a discovery fallback, never approval evidence.
             prefixes={base}
-            if base.startswith(('apple iphone ','xiaomi redmi ')):
+            if base.startswith(('apple iphone ','xiaomi redmi ','apple ipad ','apple airpods ','samsung galaxy ')):
                 prefixes.add(base.split(' ',1)[1])
             for prefix in prefixes:
                 if prefix and ' ' in prefix:
@@ -273,11 +281,16 @@ def annotate(sheets):
                 if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
                 key=av.variant(offer['original_name'])
                 selected=dict(index.get(key['model'],())) if key else {}
-                normalized=cmp.nrm(identity.normalize_name(offer['original_name']))
-                first=normalized.split()[0] if normalized else ''
-                for prefix,indices in model_prefixes.get(first,{}).items():
-                    if normalized==prefix or normalized.startswith(prefix+' '):
-                        for i in indices:selected.setdefault(i,None)
+                normalized_names={cmp.nrm(identity.normalize_name(offer['original_name'])),
+                                  cmp.nrm(identity.normalize_device_name(offer['original_name']))}
+                for normalized in normalized_names:
+                    first=normalized.split()[0] if normalized else ''
+                    # Match model tokens independent of intervening memory/network tokens.
+                    # Discovery only: the strict verifier still decides identity.
+                    for prefix,indices in model_prefixes.get(first,{}).items():
+                        tokens=iter(normalized.split())
+                        if all(any(word==part for word in tokens) for part in prefix.split()):
+                            for i in indices:selected.setdefault(i,None)
                 if not selected:continue
                 p=purchase(offer,rate)
                 for i,target in selected.items():
@@ -286,7 +299,7 @@ def annotate(sheets):
                     # authoritative RAM check and records its rejection reason.
                     # Model index is discovery only; strict verification below
                     # determines color, memory, region and network.
-                    if cmp.category({'cat':row[0]})!='smartphone' and (not target or not key or not av.matches(target,key,check_ram=False)):continue
+                    if cmp.category({'cat':row[0]}) not in ('smartphone','tablet','headphones','watch') and (not target or not key or not av.matches(target,key,check_ram=False)):continue
                     d=diagnostics[i]
                     d['matched_rows']+=1
                     model_suppliers[i].add(offer['supplier_id'])

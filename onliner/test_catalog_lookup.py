@@ -95,3 +95,16 @@ class CatalogLookupTests(unittest.TestCase):
         self.assertEqual(resolve('Xiaomi Redmi Note 17 5G 6/256GB')['product_id'],'5339851')
         self.assertEqual(resolve('Xiaomi Redmi Note 17 6/256GB',{'5339851':products['5339851']})['status'],'not_found')
         self.assertEqual(resolve('Xiaomi Redmi Note 17 6/256GB',dict(products,other=products['5339750']))['status'],'ambiguous')
+
+    def test_device_prefixes_and_international_default(self):
+        from onliner.catalog_lookup import attrs
+        self.assertEqual(attrs('Наушники AirPods Pro 3','headphones')['base'],
+                         attrs('Apple AirPods Pro 3','headphones')['base'])
+        self.assertEqual(attrs('Планшет iPad 11 2025 256GB','tablet')['base'],
+                         attrs('Apple iPad 11 2025 256GB','tablet')['base'])
+        self.assertEqual(attrs('Apple iPad 11 2025 256GB','tablet')['region'],'global')
+        self.assertEqual(attrs('Apple iPad 11 2025 256GB китайская версия','tablet')['region'],'china')
+        self.assertNotEqual(attrs('Apple iPad 11 2025 256GB','tablet')['connectivity'],
+                            attrs('Apple iPad 11 2025 256GB 5G','tablet')['connectivity'])
+        self.assertNotEqual(attrs('Apple Watch Series 10 42mm','watch')['base'],
+                            attrs('Apple Watch Series 10 46mm','watch')['base'])

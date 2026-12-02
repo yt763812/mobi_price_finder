@@ -78,3 +78,21 @@ def likely_color(base, first, second):
     return base == 'xiaomi redmi 17' and {
         color_key(base, first), color_key(base, second)
     } == {'синий', 'темно синий'}
+
+
+# Category labels are removable only at the beginning of a device title.
+CATEGORY_PREFIXES=r'(?:беспроводные наушники|проводные наушники|наушники|гарнитура|wireless headphones|headphones|earbuds|headset|планшетный компьютер|планшет|tablet|умные часы|смарт часы|смарт-часы|smartwatch|smart watch|фитнес браслет|фитнес-браслет|fitness tracker)'
+
+def normalize_device_name(name,kind=None):
+    s=str(name or '').strip()
+    if kind in (None,'headphones','tablet','watch'):
+        s=re.sub(r'(?i)^'+CATEGORY_PREFIXES+r'\s*[:\-]?\s+(?=\w)','',s)
+    # Brand omitted only for these unambiguous product families.
+    if kind in (None,'headphones','tablet','watch'):
+        s=re.sub(r'(?i)^(?=(?:airpods|ipad|apple watch)\b)',lambda m:'' if s.lower().startswith('apple ') else 'Apple ',s) if not s.lower().startswith('apple watch') else s
+        s=re.sub(r'(?i)^(?=galaxy\s+(?:tab|buds|watch)\b)','Samsung ',s)
+    if kind=='tablet':
+        s=normalize_name(s)
+    if kind=='smartphone':
+        s=normalize_name(s)
+    return s

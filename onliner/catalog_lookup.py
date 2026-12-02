@@ -19,6 +19,7 @@ def id_map(data):
     return {str(k):v for k,v in data.items()}
 
 def attrs(name, category, source='shop'):
+    name=identity.normalize_device_name(name,category)
     # Keep year, display size, chip and generation in the base.
     # Normalize Wi-Fi + Cellular spelling without stripping model Plus.
     name=re.sub(r'(?i)wi[\s-]*fi\s*\+\s*cellular','cellular',name)
