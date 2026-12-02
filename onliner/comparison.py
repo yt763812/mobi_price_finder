@@ -815,9 +815,6 @@ def spec(name, aliases):
     if attrs['region'] != 'china':
         attrs['region'] = 'global'
     attrs['region_explicit'] = attrs['region'] == 'china'
-    # A separate 4G/5G radio token is not a distinction for Galaxy A17 listings.
-    if attrs['base'] == 'samsung galaxy a17':
-        attrs['radio'] = None
     return attrs
 
 
@@ -891,9 +888,9 @@ def same_variant(a,b):
     for k in ('ram','storage','sim','connectivity','anc'):
         if a.get(k) is not None and b.get(k) is not None and a[k]!=b[k]:
             return False
-    # Radio is informative for smartphones other than Galaxy A17; for tablets,
+    # Radio is informative for smartphones; for tablets,
     # connectivity is the meaningful discriminator instead.
-    if a['base']!='samsung galaxy a17' and not ('ipad' in a['base'] or 'ipad' in b['base']):
+    if not ('ipad' in a['base'] or 'ipad' in b['base']):
         if a.get('radio') and b.get('radio') and a['radio']!=b['radio']:
             return False
     return True
@@ -914,8 +911,8 @@ def variant_uncertainties(a,b,category_name):
             problems.append({'ram':'RAM','storage':'объём памяти','sim':'тип SIM',
                              'connectivity':'Wi-Fi/Cellular','anc':'шумоподавление'}[k]
                             +' отсутствует в одном источнике')
-    # No radio warning for A17 or iPad; iPad connection is checked above.
-    if a['base']!='samsung galaxy a17' and 'ipad' not in a['base']:
+    # iPad connection is checked above.
+    if 'ipad' not in a['base']:
         if (a.get('radio') is None)!=(b.get('radio') is None):
             problems.append('4G/5G отсутствует в одном источнике')
     return problems
@@ -986,7 +983,7 @@ def make_report(stores,catalog,excluded,model_colors,confirmations=None):
                     if a.get('ram_inferred'): notes.append(f'RAM {a["ram"]}GB: одна конфигурация RAM для модели в каталоге')
                     if a.get('sim_inferred'): notes.append('SIM по правилу семейства iPhone')
                     if a.get('connectivity_inferred'): notes.append('Планшет без маркировки сети → Wi-Fi')
-                    if a['base']=='samsung galaxy a17':notes.append('4G/5G для A17 игнорируется')
+                    if a['base']=='samsung galaxy a17':notes.append('4G/5G для A17 различаются')
                 if any(x['attrs'].get('sim_inferred') for x in candidates):notes.append('SIM Onliner определена по правилу iPhone')
                 r.extend(['; '.join(notes), shop_item['attrs']['region'] if shop_item else '',
                           shop_item['attrs'].get('connectivity') or '' if shop_item else '',
@@ -1000,7 +997,7 @@ def make_report(stores,catalog,excluded,model_colors,confirmations=None):
                 ['iPhone 17e','Если SIM не указана в любой выгрузке — физическая SIM; eSIM/Dual eSIM отдельно'],
                 ['iPhone Air','SIM не указана → eSIM, поскольку семейство eSIM-only'],
                 ['Honor Magic8 Pro','Золотой рассвет = золотистый; небесная лазурь = голубой; чёрный бархат = чёрный'],
-                ['Samsung Galaxy A17','4G/5G не влияет на сопоставление данной модели'],
+                ['Samsung Galaxy A17','4G и 5G — разные модификации'],
                 ['Pixel 10 / S25 FE','Отсутствующая RAM заполняется только при единственном RAM в карточках Onliner той же модели'],
                 ['iPad / планшеты','Без обозначения Cellular/5G в каталоге = Wi-Fi; 5G модели магазина не равны Wi-Fi Onliner'],
                 ['Цвет не указан на Onliner','Игнорируется при сопоставлении, если модель и модификация совпадают'],
