@@ -56,3 +56,12 @@ class AvailabilityTests(unittest.TestCase):
         self.assertTrue(matches(target,variant('Xiaomi Redmi 17 4Gb 256Gb Black EU')))
         self.assertFalse(matches(target,variant('Xiaomi Redmi 17 6/256 Black EU')))
         self.assertFalse(matches(target,variant('Xiaomi Redmi 17 256GB Black EU')))
+
+
+    def test_discovery_keeps_redmi_when_ram_parser_is_incomplete(self):
+        target=variant('Xiaomi Redmi 17 4G 6/256GB Black')
+        rows=[dict(original_name='Xiaomi Redmi 17 256GB Black EU',
+                   supplier_id=1,price=220,currency='USD')]
+        self.assertEqual(collect_matches(rows,{_freeze(target)})[_freeze(target)],{1})
+        self.assertFalse(matches(target,variant(rows[0]['original_name'])))
+        self.assertTrue(matches(target,variant(rows[0]['original_name']),check_ram=False))

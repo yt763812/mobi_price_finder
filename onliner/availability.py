@@ -83,12 +83,12 @@ def old_iphone(key, today=None):
     year=years.get(int(m.group(1)))
     return year is not None and (today or date.today()).year-year>3
 
-def matches(candidate,offer):
+def matches(candidate,offer, *, check_ram=True):
     """Known specs must agree; unknown candidate SIM/network are wildcards."""
     for field in ('model','storage','color'):
         if candidate.get(field)!=offer.get(field):
             return False
-    if candidate.get('ram') is not None and candidate['ram']!=offer.get('ram'):
+    if check_ram and candidate.get('ram') is not None and candidate['ram']!=offer.get('ram'):
         return False
     if candidate.get('year') and offer.get('year') and candidate['year']!=offer['year']:
         return False
@@ -122,7 +122,10 @@ def collect_matches(rows, targets):
         offer=variant(row.get('original_name') or '')
         if offer is None: continue
         for target,frozen in index.get(offer['model'],()):
-            if matches(target,offer):
+            # This is only a discovery gate. The final pricing pass verifies
+            # RAM using normalized supplier names and the catalog variant.
+            # Never discard a possible candidate here due to parser RAM.
+            if matches(target,offer,check_ram=False):
                 found[frozen].add(row['supplier_id'])
     return found
 

@@ -255,7 +255,9 @@ def annotate(sheets):
                 p=purchase(offer,rate)
                 for i,target in index[key['model']]:
                     row=rows[i]
-                    if not av.matches(target,key):continue
+                    # Use broad discovery here too; offer_mismatch is the
+                    # authoritative RAM check and records its rejection reason.
+                    if not av.matches(target,key,check_ram=False):continue
                     d=diagnostics[i]
                     d['matched_rows']+=1
                     reason=offer_mismatch(offer,row[1],row[2],row[0],row[-2])
