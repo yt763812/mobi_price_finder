@@ -17,12 +17,14 @@ class UnifiedIdentityTests(unittest.TestCase):
         self.assertEqual(result['status'], 'not_found')
         self.assertIn('RAM', next(x for x in result['options'] if x['product_id']=='5348262')['reasons'])
 
-    def test_redmi_color_is_diagnostic_not_proof(self):
+    def test_redmi_confirmed_color_4g_only(self):
         result = resolve_products('Мобильные телефоны', 'Xiaomi Redmi 17 4G 6/128GB',
             'синий', 'Xiaomi', {'5334792':'Redmi 17 6GB/128GB международная версия (темно-синий)',
             '5382403':'Redmi 17 5G 6GB/128GB международная версия (синий)'})
-        self.assertEqual(result['status'], 'not_found')
-        self.assertTrue(any('возможный синоним' in r for x in result['options'] for r in x['reasons']))
+        self.assertEqual(result['status'], 'exact')
+        self.assertEqual(result['product_id'], '5334792')
+        self.assertFalse(identity.color_matches('xiaomi redmi 17','синий','темно-синий','5g','5g'))
+        self.assertFalse(identity.color_matches('xiaomi redmi note 17','синий','темно-синий','4g','4g'))
 
     def test_near_model_diagnostic_only(self):
         result = resolve_products('Мобильные телефоны', 'Honor X7e 6/256GB',
