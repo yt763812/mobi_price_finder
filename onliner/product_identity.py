@@ -6,8 +6,7 @@ The legacy comparison parser remains responsible for non-phone categories.
 import re
 from difflib import SequenceMatcher
 
-# Only previously agreed model-specific color synonyms. Redmi 17 blue/dark
-# blue is a review suggestion until the factory palette has been confirmed.
+# Owner-confirmed model-specific color synonyms. Redmi 17 is scoped to 4G.
 MODEL_COLORS = {
     'apple iphone duo': {'серебристый': 'звездный белый', 'темно синий': 'ночное небо'},
     'honor 600': {'белое золото': 'бежевый'},
@@ -38,14 +37,18 @@ def smartphone_fields(attrs):
         a['sim'] = None
     return a
 
-def color_key(base, color):
+def color_key(base, color, radio=None):
     from . import comparison as cmp
     key = cmp.color_key(color, cmp.get_aliases(None))
     key = cmp.COLOR_ALIAS.get(key, key)
+    if base == 'xiaomi redmi 17' and radio == '4g' and key in ('синий', 'темно синий', 'dark blue', 'navy blue'):
+        return 'синий'
     return MODEL_COLORS.get(base, {}).get(key, key)
 
-def color_matches(base, first, second):
-    a, b = color_key(base, first), color_key(base, second)
+def color_matches(base, first, second, first_radio=None, second_radio=None):
+    # The unlabelled directory title is the 4G convention, never a 5G match.
+    scope = '4g' if '4g' in (first_radio, second_radio) and '5g' not in (first_radio, second_radio) else None
+    a, b = color_key(base, first, scope), color_key(base, second, scope)
     return bool(a and b and a == b)
 
 def radio_matches(first, second, base):
