@@ -90,8 +90,8 @@ def supplier_attrs(name,model,color,kind):
     for _,aliases in COLORS:
         if cmp.nrm(color) in {cmp.nrm(x) for x in aliases}:
             candidates.update(cmp.nrm(x) for x in aliases)
-    for alias in set(cmp.COLOR_ALIAS) | set(identity.MODEL_COLORS.get(cat.attrs(model,kind)['base'],{})):
-        if (identity.color_matches(cat.attrs(model,kind)['base'],color,alias) if kind=='smartphone' else cat.exact_color(color,alias)): candidates.add(alias)
+    for alias in set(cmp.COLOR_ALIAS) | set(identity.MODEL_COLORS.get(cat.attrs(model,kind)['base'],{})) | {'темно синий','dark blue','navy blue','синий'}:
+        if (identity.color_matches(cat.attrs(model,kind)['base'],color,alias,cat.attrs(model,kind).get('radio'),cat.attrs(name,kind).get('radio')) if kind=='smartphone' else cat.exact_color(color,alias)): candidates.add(alias)
     removed=False
     for alias in sorted(candidates,key=len,reverse=True):
         if not alias: continue
