@@ -232,7 +232,7 @@ def verified_offer(row,model,color,category,lookup):
 
 def annotate(sheets):
     from .store import connect
-    from .learning import scope, supplier_color, substitute_color, load_rules
+    from .learning import scope, supplier_color, substitute_color, load_rules, obvious_conflict
     from price_history import get_bsb_usd_sale_rate
     rows=[]
     count_columns=[]
@@ -337,7 +337,7 @@ def annotate(sheets):
                             if p and reason in ('цвет','цвет не подтверждён','цвет или характеристики') and len(color_suggestions[i])<5:
                                 k=scope(lookup,row[0],row[1],row[2])
                                 alt=supplier_color(offer['original_name'])
-                                if k and alt and alt not in color_suggestions[i] and alt not in denied.get(k,()):
+                                if k and alt and not obvious_conflict(row[2],alt) and alt not in color_suggestions[i] and alt not in denied.get(k,()):
                                     changed=substitute_color(offer['original_name'],alt,row[2])
                                     if changed!=offer['original_name'] and offer_mismatch(dict(offer,original_name=changed),row[1],row[2],row[0],lookup) is None:
                                         color_suggestions[i][alt]={'color':alt,'name':offer['original_name'][:220],

@@ -36,5 +36,36 @@ def load_rules(rows):
     accepted,denied={},{}
     for r in rows:
         key=tuple(r[k] for k in ('product_id','category','model','shop_color'))
+        if obvious_conflict(r['shop_color'],r['supplier_color']):
+            denied.setdefault(key,set()).add(r['supplier_color'])
+            continue
         (accepted if r['accepted'] else denied).setdefault(key,set()).add(r['supplier_color'])
     return accepted,denied
+
+# Unambiguous everyday color terms only. Marketing shades are deliberately
+# not mapped to broad families here: they may represent different factory SKUs.
+BASIC_COLORS = {
+    'black': ('black','blk','черный','черная','черное','чорний'),
+    'white': ('white','белый','белая','белое','білий'),
+    'green': ('green','зеленый','зеленая','зеленое','зелений'),
+    'blue': ('blue','синий','синяя','синее','синій'),
+    'light_blue': ('light blue','sky blue','голубой','голубая'),
+    'red': ('red','красный','красная','червоний'),
+    'orange': ('orange','оранжевый','оранжевая'),
+    'yellow': ('yellow','желтый','желтая'),
+    'pink': ('pink','розовый','розовая'),
+    'purple': ('purple','фиолетовый','фиолетовая'),
+    'lilac': ('lilac','сиреневый','сиреневая'),
+    'gray': ('gray','grey','серый','серая','сірий'),
+    'silver': ('silver','серебристый','серебристая'),
+    'gold': ('gold','золотой','золотистый','золотая'),
+    'brown': ('brown','коричневый','коричневая'),
+    'beige': ('beige','бежевый','бежевая'),
+}
+_BASIC_LOOKUP = {cmp.nrm(alias):key for key,aliases in BASIC_COLORS.items() for alias in aliases}
+
+def obvious_conflict(first,second):
+    a,b=_BASIC_LOOKUP.get(cmp.nrm(first)),_BASIC_LOOKUP.get(cmp.nrm(second))
+    # Adjacent shades may be synonyms of one factory color; leave those for review.
+    neighboring=({'blue','light_blue'},{'purple','lilac'},{'gray','silver'},{'gold','beige'})
+    return bool(a and b and a!=b and {a,b} not in neighboring)

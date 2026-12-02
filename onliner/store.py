@@ -76,7 +76,7 @@ def learned_colors():
 
 def decide_color(candidate_id, index, actor_id, accepted):
     if actor_id not in approval_ids():return 'denied'
-    from .learning import scope
+    from .learning import scope, obvious_conflict
     with connect() as conn:
         row=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
         if not row or row['status'] not in ('pending','needs_review'):return 'missing'
@@ -86,6 +86,7 @@ def decide_color(candidate_id, index, actor_id, accepted):
         ex=options[index]
         key=scope(lookup,row['category'],row['model'],row['color'])
         if not key or not ex.get('color'):return 'missing'
+        if accepted and obvious_conflict(row['color'],ex['color']):return 'conflict'
         conn.execute("""INSERT INTO onliner_color_learning
             (product_id,category,model,shop_color,supplier_color,accepted,actor_id)
             VALUES (%s,%s,%s,%s,%s,%s,%s)
