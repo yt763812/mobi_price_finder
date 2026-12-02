@@ -105,3 +105,21 @@ class PricingTests(unittest.TestCase):
         self.assertTrue(check('Xiaomi Redmi Note 17 6GB/256GB Purple'))
         self.assertTrue(check('Xiaomi Redmi Note 17 4G 6GB/256GB Purple'))
         self.assertFalse(check('Xiaomi Redmi Note 17 5G 6GB/256GB Purple'))
+
+
+    def test_actual_redmi_supplier_memory_formats(self):
+        model='Xiaomi Redmi 17 4G 6/256GB'
+        lookup=dict(title='Redmi 17 6GB/256GB международная версия (черный)')
+        def check(name):
+            return verified_offer(dict(original_name=name),model,'черный','Мобильные телефоны',lookup)
+        for name in ('Xiaomi redmi 17 6+256G black EU with nfc 4G',
+                     'Xiaomi Redmi 17 6Gb 256Gb (Black) EU',
+                     'Xiaomi Redmi 17 6/256 Black EU',
+                     'Redmi 17 6/256 Black EU'):
+            with self.subTest(name=name):self.assertTrue(check(name))
+        for name in ('Xiaomi Redmi 17 4/256 Black EU',
+                     'Xiaomi Redmi 17 6/128 Black EU',
+                     'Xiaomi Redmi 17 256GB Black EU',
+                     'Xiaomi Redmi 17 6/256 Black EU 5G',
+                     'Xiaomi Redmi 17 6/256 Blue EU'):
+            with self.subTest(name=name):self.assertFalse(check(name))

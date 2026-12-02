@@ -108,6 +108,24 @@ def supplier_attrs(name,model,color,kind):
     s=' '.join(s.split())
     if cmp.nrm(model).startswith('apple ') and not s.startswith('apple '):
         s='apple '+s
+    # Android price lists use abbreviated RAM/storage pairs. Normalize only
+    # recognized capacities, not arbitrary numbers or model suffixes.
+    if kind=='smartphone' and 'iphone' not in cmp.nrm(model):
+        ram=r'(?:4|6|8|12|16|18|24|32|48|64|96)'
+        disk=r'(?:64|128|256|512|1024|2048)'
+        pair=r'(?<![\w.])('+ram+r')\s*(?:gb|гб|g)?\s*[/+]\s*('+disk+r')\s*(?:gb|гб|g)?(?!\w)'
+        # nrm removes the plus in 6+256G, leaving a space.
+        spaced=r'(?<![\w.])('+ram+r')\s*(?:gb|гб|g)?\s+('+disk+r')\s*(?:gb|гб|g)(?!\w)'
+        for pattern in (pair,spaced):
+            s=re.sub(pattern,lambda m:f'{m[1]}gb/{m[2]}gb',s)
+        # Explicit positive NFC is ordinary descriptive metadata, but never
+        # erase a negative NFC marker or a conflict with an explicit target.
+        if not re.search(r'\bnfc\b',cmp.nrm(model)):
+            s=re.sub(r'\b(?:with|с)\s+nfc\b',' ',s)
+        # The family prefix itself establishes Xiaomi on abbreviated offers.
+        if cmp.nrm(model).startswith('xiaomi ') and re.match(r'^(?:redmi|poco)\b',s):
+            s='xiaomi '+s
+        s=' '.join(s.split())
     a=cat.attrs(s,kind)
     if china: a['region']='china'
     return a
@@ -154,6 +172,14 @@ def verified_offer(row,model,color,category,lookup):
         return True
     a=supplier_attrs(name,model,color,kind)
     if a is None:return False
+    # Compare recognized physical RAM/storage against the official SKU as
+    # well as the shop name. Missing RAM cannot confirm an explicitly sized
+    # Android variant; do not borrow prices from 4/256 for 6/256.
+    if kind=='smartphone':
+        for field in ('ram','storage'):
+            required=target.get(field) if target.get(field) is not None else official.get(field)
+            if required is not None and a.get(field)!=required:
+                return False
     # Unknown required SIM, year, storage, chipset etc cannot confirm purchase.
     # Product identity must match. Optional attributes (especially SIM) are
     # discriminators only when the candidate/catalog actually specifies them.
