@@ -54,7 +54,14 @@ def enqueue(cid,actor):
         if not job or job['state']!='completed' or job['id']!=item['last_job_id']:
             raise ValueError('Нужна актуальная завершённая сверка.')
         row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload)
-            VALUES (%s,%s,%s,%s,%s) ON CONFLICT(product_id) DO NOTHING RETURNING id""",
+            VALUES (%s,%s,%s,%s,%s)
+            ON CONFLICT(product_id) DO UPDATE SET
+                candidate_id=EXCLUDED.candidate_id,job_id=EXCLUDED.job_id,
+                actor_id=EXCLUDED.actor_id,payload=EXCLUDED.payload,
+                state='queued',detail='Manual retry after pre-send block',updated_at=now()
+            WHERE onliner_publication_attempts.state='blocked'
+              AND onliner_publication_attempts.import_id IS NULL
+            RETURNING id""",
             (str(payload['productId']),cid,job['id'],actor,Jsonb(payload))).fetchone()
         if not row:raise ValueError('Для этого productId уже есть запись в журнале.')
         return row['id']
@@ -122,8 +129,10 @@ def process_one():
     if not row:return False
     rid=row['id']; payload=row['payload']; sending=False
     try:
-        if os.getenv('ONLINER_PUBLISH_ENABLED')!='1' or os.getenv('ONLINER_PUBLISH_TEST_PRODUCT_ID')!=row['product_id']:
-            raise ValueError('Тестовая отправка не разрешена переменными Worker для данного productId.')
+        if os.getenv('ONLINER_PUBLISH_ENABLED','').strip()!='1':
+            raise ValueError('ONLINER_PUBLISH_ENABLED должен быть 1 в Worker.')
+        if os.getenv('ONLINER_PUBLISH_TEST_PRODUCT_ID','').strip()!=row['product_id']:
+            raise ValueError('ONLINER_PUBLISH_TEST_PRODUCT_ID в Worker не совпадает с productId заявки.')
         item=store.get_candidate(row['candidate_id'])
         job=store.current_job()
         if not job or job['state']!='completed' or job['id']!=row['job_id'] or build_payload(item)!=payload:
