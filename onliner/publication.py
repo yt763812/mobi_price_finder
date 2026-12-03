@@ -1,11 +1,14 @@
 """Single-item, explicitly authorized iPhone PATCH pilot; no full-list replacement."""
 import os
+import logging
 import re
 from decimal import Decimal
 from uuid import UUID
 import requests
 from .publication_draft import final_price
 from . import exporter, catalog_lookup as cat, pricing
+
+log=logging.getLogger(__name__)
 
 PROFILE = {
     'currency':'BYN', 'warranty':12, 'deliveryTownTime':1,
@@ -119,6 +122,27 @@ def check_absent(items,payload):
     if any(str(x['productId'])==str(payload['productId']) or str(x.get('id'))==payload['id'] for x in items):
         raise ValueError('Товар или идентификатор предложения уже есть в прайсе. Замена запрещена.')
 
+def checked_json(session,method,url,**kwargs):
+    """Report only safe HTTP metadata, never OAuth credentials or response body."""
+    try:
+        response=session.request(method,url,timeout=(10,60),**kwargs)
+    except requests.RequestException as exc:
+        raise ValueError(f'{method}: ошибка сети ({type(exc).__name__})') from None
+    if not response.ok:
+        raise ValueError(f'{method}: HTTP {response.status_code}')
+    try:
+        return response.json()
+    except ValueError:
+        raise ValueError(f'{method}: API вернул не JSON') from None
+
+def read_positions(session):
+    result=checked_json(session,'GET',exporter.API_BASE+'/positions')
+    if isinstance(result,list):return result
+    if isinstance(result,dict):
+        for key in ('positions','items','data'):
+            if isinstance(result.get(key),list):return result[key]
+    raise ValueError('GET /positions: неизвестная структура ответа')
+
 def process_one():
     from . import store
     # Worker only; no network writes unless both independent settings allow the exact ID.
@@ -127,34 +151,42 @@ def process_one():
             WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING *""").fetchone()
     if not row:return False
-    rid=row['id']; payload=row['payload']; sending=False
+    rid=row['id']; payload=row['payload']; sending=False; stage='Настройки Worker'
     try:
         if os.getenv('ONLINER_PUBLISH_ENABLED','').strip()!='1':
             raise ValueError('ONLINER_PUBLISH_ENABLED должен быть 1 в Worker.')
         if os.getenv('ONLINER_PUBLISH_TEST_PRODUCT_ID','').strip()!=row['product_id']:
             raise ValueError('ONLINER_PUBLISH_TEST_PRODUCT_ID в Worker не совпадает с productId заявки.')
+        stage='Проверка согласованной позиции'
         item=store.get_candidate(row['candidate_id'])
         job=store.current_job()
         if not job or job['state']!='completed' or job['id']!=row['job_id'] or build_payload(item)!=payload:
             raise ValueError('Сверка или согласованные данные изменились.')
+        stage='Проверка закупки и курса БСБ'
         verify_purchase(item)
         with requests.Session() as session:
-            token=exporter.request_json(session,'POST',exporter.TOKEN_URL,
+            stage='OAuth Onlíner'
+            token=checked_json(session,'POST',exporter.TOKEN_URL,
                 auth=(os.environ['ONLINER_CLIENT_ID'],os.environ['ONLINER_CLIENT_SECRET']),
                 data={'grant_type':'client_credentials'})
             if not token.get('access_token'):raise ValueError('OAuth не вернул токен.')
             session.headers.update({'Authorization':'Bearer '+token['access_token'],'Accept':'application/json'})
             catalog=cat.Catalog(session)
             lookup=item['catalog_lookup']
+            stage='Справочник разделов Onlíner'
             section=catalog.get('/sections').get(str(lookup['section_id']))
+            stage='Справочник производителей Onlíner'
             manufacturers=catalog.get('/sections/'+str(lookup['section_id'])+'/manufacturers')
             mid=str(lookup['manufacturer_id'])
+            stage='Справочник карточек Onlíner'
             title=catalog.get('/sections/'+str(lookup['section_id'])+'/manufacturers/'+mid+'/products').get(row['product_id'])
             if not section or manufacturers.get(mid)!='Apple' or title!=payload['model']:
                 raise ValueError('Карточка официального каталога изменилась.')
             payload=dict(payload,category=section)
-            check_absent(exporter.get_all_positions(session),payload)
+            stage='GET /positions: проверка отсутствия товара'
+            check_absent(read_positions(session),payload)
             # Durable state before network call: no automatic retry after ambiguity.
+            stage='PATCH /pricelists'
             finish(rid,'sending','PATCH starting; no automatic retry')
             sending=True
             response=session.patch(exporter.API_BASE+'/pricelists',json=payload,timeout=(10,60))
@@ -166,5 +198,10 @@ def process_one():
             finish(rid,'accepted',str(result.get('status','STATUS_WAITING'))+'; HTTP 202 is not publication confirmation',import_id)
     except Exception as exc:
         # Never persist raw request headers, tokens or response bodies.
-        finish(rid,'uncertain' if sending else 'blocked',str(exc) if isinstance(exc,ValueError) and not sending else type(exc).__name__)
+        response=getattr(exc,'response',None)
+        http=f'; HTTP {response.status_code}' if response is not None else ''
+        detail=str(exc) if type(exc) is ValueError and not sending else type(exc).__name__
+        # RuntimeError may include raw responses or credentials, so omit its text.
+        log.warning('Publication %s failed: stage=%s type=%s%s',rid,stage,type(exc).__name__,http)
+        finish(rid,'uncertain' if sending else 'blocked',f'{stage}: {detail}{http}')
     return True
