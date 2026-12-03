@@ -1,5 +1,7 @@
 """Single-item, explicitly authorized iPhone PATCH pilot; no full-list replacement."""
 import os
+import hashlib
+import json
 import logging
 import re
 from decimal import Decimal
@@ -27,7 +29,7 @@ def is_iphone(item):
 
 def build_payload(item):
     if not item or item.get('status')!='approved' or not is_iphone(item):
-        raise ValueError('Тест доступен только для согласованного iPhone.')
+        raise ValueError('Публикация доступна только для согласованного iPhone.')
     lookup=item.get('catalog_lookup') or {}; p=item.get('pricing') or {}
     pid=str(lookup.get('product_id') or '')
     if lookup.get('status')!='exact' or p.get('status')!='ok' or not pid.isdigit() or int(pid)<=0 or not lookup.get('title'):
@@ -45,31 +47,76 @@ def init_publication(conn):
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS import_report JSONB')
 
+def publication_mode():
+    if os.getenv('ONLINER_PUBLISH_ENABLED','').strip()!='1':return 'off'
+    return 'iphone' if os.getenv('ONLINER_PUBLISH_MODE','').strip().lower()=='iphone' else 'pilot'
+
 def enqueue(cid,actor):
+    return enqueue_many([cid],actor)[0]
+
+def eligible_items():
+    from . import store
+    with store.connect() as conn:
+        return conn.execute("""SELECT c.* FROM onliner_candidates c
+            JOIN onliner_jobs j ON j.id=c.last_job_id
+            WHERE j.id=(SELECT max(id) FROM onliner_jobs) AND j.state='completed'
+            AND c.status='approved' AND c.catalog_lookup->>'status'='exact'
+            AND c.pricing->>'status'='ok' AND lower(c.catalog_lookup->>'manufacturer_name')='apple'
+            AND c.catalog_lookup->>'section_id'='181'
+            AND c.model ~* '(^|[[:space:]])iphone([[:space:]]|$)'
+            AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts a
+              WHERE a.product_id=c.catalog_lookup->>'product_id' AND (a.state<>'blocked' OR a.import_id IS NOT NULL))
+            ORDER BY c.id""").fetchall()
+
+def batch_digest(items):
+    data=[(str(x['id']),build_payload(x)) for x in sorted(items,key=lambda x:x['id'])]
+    return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
+
+def enqueue_many(cids,actor,expected_digest=None):
     from . import store
     from psycopg.types.json import Jsonb
     if actor not in store.approval_ids():raise ValueError('Нет доступа.')
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
-        if conn.execute("SELECT id FROM onliner_publication_attempts WHERE state NOT IN ('blocked') LIMIT 1").fetchone():
-            raise ValueError('Пилот ограничен одной попыткой; проверь журнал.')
-        item=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(cid,)).fetchone()
-        payload=build_payload(item)
+        # A stale preview cannot authorize different products or prices.
         job=conn.execute('SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
-        if not job or job['state']!='completed' or job['id']!=item['last_job_id']:
-            raise ValueError('Нужна актуальная завершённая сверка.')
-        row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload)
-            VALUES (%s,%s,%s,%s,%s)
-            ON CONFLICT(product_id) DO UPDATE SET
-                candidate_id=EXCLUDED.candidate_id,job_id=EXCLUDED.job_id,
-                actor_id=EXCLUDED.actor_id,payload=EXCLUDED.payload,
-                state='queued',detail='Manual retry after pre-send block',updated_at=now()
-            WHERE onliner_publication_attempts.state='blocked'
-              AND onliner_publication_attempts.import_id IS NULL
-            RETURNING id""",
-            (str(payload['productId']),cid,job['id'],actor,Jsonb(payload))).fetchone()
-        if not row:raise ValueError('Для этого productId уже есть запись в журнале.')
-        return row['id']
+        if not job or job['state']!='completed':raise ValueError('Нужна актуальная завершённая сверка.')
+        if not cids or len(cids)!=len(set(cids)):raise ValueError('Пустой список или повтор кандидата.')
+        items=conn.execute('SELECT * FROM onliner_candidates WHERE id=ANY(%s) ORDER BY id FOR UPDATE',(list(cids),)).fetchall()
+        if len(items)!=len(cids) or any(x['last_job_id']!=job['id'] for x in items):
+            raise ValueError('Очередь изменилась. Открой список заново.')
+        if expected_digest is not None and batch_digest(items)!=expected_digest:
+            raise ValueError('Состав или цены изменились. Подтверди заново.')
+        payloads=[build_payload(item) for item in items]
+        if len({p['productId'] for p in payloads})!=len(payloads):
+            raise ValueError('В списке повторяется productId. Разреши конфликт вручную.')
+        ids=[]
+        for item,payload in zip(items,payloads):
+            row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload)
+                VALUES (%s,%s,%s,%s,%s)
+                ON CONFLICT(product_id) DO UPDATE SET
+                    candidate_id=EXCLUDED.candidate_id,job_id=EXCLUDED.job_id,
+                    actor_id=EXCLUDED.actor_id,payload=EXCLUDED.payload,
+                    state='queued',detail='Manual retry after pre-send block',updated_at=now()
+                WHERE onliner_publication_attempts.state='blocked'
+                  AND onliner_publication_attempts.import_id IS NULL
+                RETURNING id""",
+                (str(payload['productId']),item['id'],job['id'],actor,Jsonb(payload))).fetchone()
+            if not row:raise ValueError('Для productId '+str(payload['productId'])+' уже есть активная или завершённая отправка.')
+            ids.append(row['id'])
+        return ids
+
+def cancel_queued(actor):
+    from . import store
+    if actor not in store.approval_ids():raise ValueError('Нет доступа.')
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        return conn.execute("UPDATE onliner_publication_attempts SET state='blocked',detail='Отменено администратором до отправки',updated_at=now() WHERE state='queued'").rowcount
+
+def state_counts():
+    from .store import connect
+    with connect() as conn:
+        return {r['state']:r['n'] for r in conn.execute('SELECT state,count(*) AS n FROM onliner_publication_attempts GROUP BY state').fetchall()}
 
 def recent():
     from .store import connect
@@ -216,18 +263,25 @@ def poll_one():
 
 def process_one():
     from . import store
-    # Worker only; no network writes unless both independent settings allow the exact ID.
+    # Serialize imports: never send a second PATCH while prior outcome is unresolved.
     with store.connect() as conn:
         row=conn.execute("""UPDATE onliner_publication_attempts SET state='checking',updated_at=now()
-            WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
+            WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued'
+                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain','import_error'))
+                ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING *""").fetchone()
     if not row:return False
     rid=row['id']; payload=row['payload']; sending=False; stage='Настройки Worker'
     try:
-        if os.getenv('ONLINER_PUBLISH_ENABLED','').strip()!='1':
+        mode=publication_mode()
+        if mode=='off':
             raise ValueError('ONLINER_PUBLISH_ENABLED должен быть 1 в Worker.')
-        if os.getenv('ONLINER_PUBLISH_TEST_PRODUCT_ID','').strip()!=row['product_id']:
-            raise ValueError('ONLINER_PUBLISH_TEST_PRODUCT_ID в Worker не совпадает с productId заявки.')
+        if mode=='pilot':
+            if os.getenv('ONLINER_PUBLISH_TEST_PRODUCT_ID','').strip()!=row['product_id']:
+                raise ValueError('Для всех iPhone нужен ONLINER_PUBLISH_MODE=iphone в Worker.')
+            with store.connect() as conn:
+                if conn.execute("SELECT id FROM onliner_publication_attempts WHERE id<>%s AND state IN ('verified','accepted','sending','uncertain','import_error') LIMIT 1",(rid,)).fetchone():
+                    raise ValueError('Пилот уже выполнен; включи режим iphone.')
         stage='Проверка согласованной позиции'
         item=store.get_candidate(row['candidate_id'])
         job=store.current_job()

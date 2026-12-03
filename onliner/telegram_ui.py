@@ -28,7 +28,7 @@ def panel_keyboard(counts=None):
          InlineKeyboardButton('📦 Все',callback_data='onl:list:0')],
         [InlineKeyboardButton(label('🍏 Apple — готовые предложения','ready'),callback_data='onl:list:0:ready')],
         [InlineKeyboardButton('📥 Скачать согласованный черновик Apple',callback_data='onl:export')],
-        [InlineKeyboardButton('🚀 Публикация iPhone — тест',callback_data='onl:publishlist')],
+        [InlineKeyboardButton('🚀 Публикация iPhone',callback_data='onl:publishlist')],
         [InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],
         [InlineKeyboardButton(label('📋 Все рассчитанные предложения','ready_all'),callback_data='onl:list:0:ready_all')],
         [InlineKeyboardButton(label('💰 Есть ID, нет цены','procurement'),callback_data='onl:list:0:procurement')],
@@ -146,7 +146,11 @@ async def callback(update,context):
         await query.answer('Некорректная команда')
         return
     if action[1]=='run':
-        job_id,created = await asyncio.to_thread(store.enqueue,update.effective_user.id)
+        try:
+            job_id,created = await asyncio.to_thread(store.enqueue,update.effective_user.id)
+        except ValueError as exc:
+            await query.answer(str(exc),show_alert=True)
+            return
         await query.answer('Задание создано' if created else 'Задание уже выполняется')
         await query.message.reply_text((f'🔄 Сверка #{job_id} поставлена в очередь. Бот продолжает работать.' if created else
                                         f'⏳ Сверка #{job_id} уже запущена или ожидает выполнения.'))
@@ -238,23 +242,63 @@ async def callback(update,context):
             try:await query.edit_message_reply_markup(reply_markup=None)
             except Exception:pass
             await query.message.reply_text('Решение сохранено в PostgreSQL. Будет учтено при следующей сверке. Публикации нет.')
-    elif action[1] in ('publishlist','publishlog','publishpreview','publishconfirm'):
+    elif action[1] in ('publishlist','publishlog','publishpreview','publishconfirm','publishbatch','publishbatchconfirm','publishcancel'):
         if not can_approve(update):
             await query.answer('Нет доступа',show_alert=True)
             return
         from . import publication as pub
         await query.answer()
         if action[1]=='publishlist':
-            items=await asyncio.to_thread(store.approved_apple)
-            items=[x for x in items if pub.is_iphone(x)]
+            items=await asyncio.to_thread(pub.eligible_items)
             if not items:
                 await query.message.reply_text('Нет согласованных iPhone текущей сверки.')
+            if items:
+                await query.message.reply_text(f'Готово к отправке: {len(items)} iPhone. Ниже первые 25; общий список доступен через пакетную проверку.',
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Проверить все согласованные iPhone',callback_data='onl:publishbatch')]]))
             for item in items[:25]:
                 await query.message.reply_text(f"{item['model']} ({item['color']})\nproductId: {item['catalog_lookup']['product_id']}\nЦена: {final_price(item)} BYN",
                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Проверить отправку',callback_data=f'onl:publishpreview:{item["id"]}')]]))
+        elif action[1]=='publishbatch':
+            items=await asyncio.to_thread(pub.eligible_items)
+            if not items:
+                await query.message.reply_text('Нет новых согласованных iPhone.')
+                return
+            try:
+                digest=pub.batch_digest(items)
+                if len({pub.build_payload(x)['productId'] for x in items})!=len(items):
+                    raise ValueError('Повтор productId; требуется ручная проверка.')
+            except ValueError as exc:
+                await query.message.reply_text(str(exc))
+                return
+            lines=[f"{x['catalog_lookup']['product_id']} · {x['catalog_lookup']['title']} · {final_price(x)} BYN" for x in items]
+            for i in range(0,len(lines),20):
+                await query.message.reply_text('\n'.join(lines[i:i+20]))
+            await query.message.reply_text(
+                f"Всего: {len(items)} iPhone. Отправка последовательно, только новые позиции.\n"
+                f"Изготовитель: {pub.PROFILE['producer']}\nИмпортёр: {pub.PROFILE['importer']}\n"
+                f"СЦ: {pub.PROFILE['serviceCenters']}\nГарантия 12 мес.; Минск 1 день, РБ 3 дня; Халва 3 мес.\n"
+                "Подтверди только если реквизиты и наличие верны для ВСЕХ перечисленных товаров.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f'Подтверждаю отправку {len(items)} iPhone',callback_data=f'onl:publishbatchconfirm:{digest}')]]))
+        elif action[1]=='publishbatchconfirm' and len(action)==3:
+            try:
+                items=await asyncio.to_thread(pub.eligible_items)
+                if not items or pub.batch_digest(items)!=action[2]:
+                    raise ValueError('Список изменился. Открой пакетную проверку снова.')
+                ids=await asyncio.to_thread(pub.enqueue_many,[x['id'] for x in items],update.effective_user.id,action[2])
+                await query.message.reply_text(f'В очередь записано {len(ids)} iPhone. Проверяй журнал. Отправка ещё не подтверждена.')
+            except ValueError as exc:
+                await query.message.reply_text(str(exc))
+        elif action[1]=='publishcancel':
+            n=await asyncio.to_thread(pub.cancel_queued,update.effective_user.id)
+            await query.message.reply_text(f'Отменено ожидающих отправок: {n}. Уже отправленные позиции не затронуты.')
         elif action[1]=='publishlog':
             rows=await asyncio.to_thread(pub.recent)
-            await query.message.reply_text('\n'.join(f"#{r['id']} productId {r['product_id']}: {r['state']}; {r.get('detail') or ''}; импорт {r.get('import_id') or '—'}" for r in rows)[:3900] or 'Отправок нет.')
+            totals=await asyncio.to_thread(pub.state_counts)
+            if totals.get('queued'):
+                await query.message.reply_text('Ожидающие заявки можно отменить до отправки.',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Отменить все ожидающие отправки',callback_data='onl:publishcancel')]]))
+            await query.message.reply_text('Журнал: '+', '.join(f'{k}: {v}' for k,v in totals.items()) if totals else 'Отправок нет.')
+            for i in range(0,len(rows),5):
+                await query.message.reply_text('\n'.join(f"#{r['id']} productId {r['product_id']}: {r['state']}; {r.get('detail') or ''}; импорт {r.get('import_id') or '—'}" for r in rows[i:i+5]))
         elif len(action)==3 and action[2].isdigit():
             cid=int(action[2])
             if action[1]=='publishpreview':
@@ -267,7 +311,7 @@ async def callback(update,context):
                 await query.message.reply_text(
                     f"Проверка одной новой позиции\n{payload['model']}\nproductId {payload['productId']}\nЦена {payload['price']} BYN\nГарантия 12 мес.; доставка Минск 1 день, РБ 3 дня; Халва 3 мес.\n"
                     f"Изготовитель: {payload['producer']}\nИмпортёр: {payload['importer']}\nСЦ: {payload['serviceCenters']}\n"
-                    "Подтверждай только если реквизиты относятся именно к этому устройству. После подтверждения Worker проверит закупку и отсутствие товара на Onlíner. При разрешённом тестовом режиме будет отправлен PATCH.",
+                    "Подтверждай только если реквизиты относятся именно к этому устройству. После подтверждения Worker проверит закупку и отсутствие товара на Onlíner. При разрешённом режиме публикации будет отправлен PATCH.",
                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Подтверждаю реквизиты и отправку',callback_data=f'onl:publishconfirm:{cid}')]]))
             else:
                 try:

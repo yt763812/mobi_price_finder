@@ -159,11 +159,11 @@ def main():
         raise RuntimeError('Set ONLINER_LAUNCH_ADMIN_IDS and ONLINER_APPROVAL_ADMIN_IDS')
     reap_stale_jobs()
     publication.recover_interrupted()
-    log.info('Onliner worker started. Publication only via explicit gated iPhone pilot.')
+    log.info('Onliner worker started. Publication only via explicit gated iPhone approval.')
     while True:
         job = store.claim()
         if not job:
-            if not publication.process_one() and not publication.poll_one():time.sleep(5)
+            if not publication.poll_one() and not publication.process_one():time.sleep(5)
             continue
         try:
             asyncio.run(process(job['id']))

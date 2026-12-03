@@ -29,3 +29,20 @@ class PublicationTests(unittest.TestCase):
         self.assertFalse(position_verified([item,item],p))
         self.assertEqual(status_code({'status_code':'STATUS_OK'}),'STATUS_OK')
         self.assertEqual(status_code({'status':'STATUS_PROCESS_ERROR'}),'STATUS_PROCESS_ERROR')
+
+    def test_batch_digest_changes_with_price(self):
+        from onliner.publication import batch_digest
+        x=self.item();x['id']=1
+        before=batch_digest([x])
+        x['manager_price_byn']='2001.00'
+        self.assertNotEqual(before,batch_digest([x]))
+
+    def test_mode(self):
+        from unittest.mock import patch
+        from onliner.publication import publication_mode
+        with patch.dict('os.environ',{'ONLINER_PUBLISH_ENABLED':'1','ONLINER_PUBLISH_MODE':'iphone'},clear=True):
+            self.assertEqual(publication_mode(),'iphone')
+        with patch.dict('os.environ',{'ONLINER_PUBLISH_ENABLED':'1'},clear=True):
+            self.assertEqual(publication_mode(),'pilot')
+        with patch.dict('os.environ',{},clear=True):
+            self.assertEqual(publication_mode(),'off')

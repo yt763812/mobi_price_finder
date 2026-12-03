@@ -104,6 +104,9 @@ def decide_color(candidate_id, index, actor_id, accepted):
 def enqueue(user_id):
     try:
         with connect() as conn:
+            conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+            if conn.execute("SELECT id FROM onliner_publication_attempts WHERE state IN ('queued','checking','sending','accepted') LIMIT 1").fetchone():
+                raise ValueError('Сначала завершите очередь публикации iPhone.')
             row = conn.execute('INSERT INTO onliner_jobs(started_by) VALUES (%s) RETURNING id', (user_id,)).fetchone()
             # Review items belong to one sync session only. A new session starts
             # with an empty queue; do not accumulate stale candidates across runs.
