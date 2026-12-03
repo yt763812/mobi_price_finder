@@ -28,6 +28,8 @@ def panel_keyboard(counts=None):
          InlineKeyboardButton('📦 Все',callback_data='onl:list:0')],
         [InlineKeyboardButton(label('🍏 Apple — готовые предложения','ready'),callback_data='onl:list:0:ready')],
         [InlineKeyboardButton('📥 Скачать согласованный черновик Apple',callback_data='onl:export')],
+        [InlineKeyboardButton('🚀 Публикация iPhone — тест',callback_data='onl:publishlist')],
+        [InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],
         [InlineKeyboardButton(label('📋 Все рассчитанные предложения','ready_all'),callback_data='onl:list:0:ready_all')],
         [InlineKeyboardButton(label('💰 Есть ID, нет цены','procurement'),callback_data='onl:list:0:procurement')],
         [InlineKeyboardButton(label('⚡ Быстрые поставщики — проверка','fast_review'),callback_data='onl:list:0:fast_review')],
@@ -236,6 +238,43 @@ async def callback(update,context):
             try:await query.edit_message_reply_markup(reply_markup=None)
             except Exception:pass
             await query.message.reply_text('Решение сохранено в PostgreSQL. Будет учтено при следующей сверке. Публикации нет.')
+    elif action[1] in ('publishlist','publishlog','publishpreview','publishconfirm'):
+        if not can_approve(update):
+            await query.answer('Нет доступа',show_alert=True)
+            return
+        from . import publication as pub
+        await query.answer()
+        if action[1]=='publishlist':
+            items=await asyncio.to_thread(store.approved_apple)
+            items=[x for x in items if pub.is_iphone(x)]
+            if not items:
+                await query.message.reply_text('Нет согласованных iPhone текущей сверки.')
+            for item in items[:25]:
+                await query.message.reply_text(f"{item['model']} ({item['color']})\nproductId: {item['catalog_lookup']['product_id']}\nЦена: {final_price(item)} BYN",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Проверить отправку',callback_data=f'onl:publishpreview:{item["id"]}')]]))
+        elif action[1]=='publishlog':
+            rows=await asyncio.to_thread(pub.recent)
+            await query.message.reply_text('\n'.join(f"#{r['id']} productId {r['product_id']}: {r['state']}; {r.get('detail') or ''}; импорт {r.get('import_id') or '—'}" for r in rows)[:3900] or 'Отправок нет.')
+        elif len(action)==3 and action[2].isdigit():
+            cid=int(action[2])
+            if action[1]=='publishpreview':
+                item=await asyncio.to_thread(store.get_candidate,cid)
+                try:
+                    payload=pub.build_payload(item)
+                except (ValueError,KeyError,TypeError) as exc:
+                    await query.message.reply_text(f'Отправка недоступна: {exc}')
+                    return
+                await query.message.reply_text(
+                    f"Проверка одной новой позиции\n{payload['model']}\nproductId {payload['productId']}\nЦена {payload['price']} BYN\nГарантия 12 мес.; доставка Минск 1 день, РБ 3 дня; Халва 3 мес.\n"
+                    f"Изготовитель: {payload['producer']}\nИмпортёр: {payload['importer']}\nСЦ: {payload['serviceCenters']}\n"
+                    "Подтверждай только если реквизиты относятся именно к этому устройству. После подтверждения Worker проверит закупку и отсутствие товара на Onlíner. При разрешённом тестовом режиме будет отправлен PATCH.",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Подтверждаю реквизиты и отправку',callback_data=f'onl:publishconfirm:{cid}')]]))
+            else:
+                try:
+                    request_id=await asyncio.to_thread(pub.enqueue,cid,update.effective_user.id)
+                    await query.message.reply_text(f'Заявка #{request_id} записана. Это ещё не публикация. Результат в журнале отправок.')
+                except ValueError as exc:
+                    await query.message.reply_text(str(exc))
     elif action[1]=='export':
         if not can_approve(update):
             await query.answer('Нет доступа',show_alert=True)

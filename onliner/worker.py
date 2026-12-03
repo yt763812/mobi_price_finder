@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import requests
 
 from . import comparison, mobistore_api, exporter, store, availability, catalog_lookup, pricing
-from . import review_pipeline
+from . import review_pipeline, publication
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
 log = logging.getLogger(__name__)
@@ -158,11 +158,12 @@ def main():
     if not store.launch_ids() or not store.approval_ids():
         raise RuntimeError('Set ONLINER_LAUNCH_ADMIN_IDS and ONLINER_APPROVAL_ADMIN_IDS')
     reap_stale_jobs()
-    log.info('Onliner worker started. Manual jobs only; publication disabled.')
+    publication.recover_interrupted()
+    log.info('Onliner worker started. Publication only via explicit gated iPhone pilot.')
     while True:
         job = store.claim()
         if not job:
-            time.sleep(5)
+            if not publication.process_one():time.sleep(5)
             continue
         try:
             asyncio.run(process(job['id']))
