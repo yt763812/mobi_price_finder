@@ -1,6 +1,8 @@
 """Restricted Telegram interface for manual sync and one-of-two review."""
 import asyncio
 import logging
+import io
+from .publication_draft import parse_price, final_price, draft_workbook
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
 from telegram.ext import CommandHandler,CallbackQueryHandler
 from . import store
@@ -24,7 +26,9 @@ def panel_keyboard(counts=None):
         [InlineKeyboardButton('🔄 Запустить сверку',callback_data='onl:run')],
         [InlineKeyboardButton('📊 Статус',callback_data='onl:status'),
          InlineKeyboardButton('📦 Все',callback_data='onl:list:0')],
-        [InlineKeyboardButton(label('✅ Готовые предложения','ready'),callback_data='onl:list:0:ready')],
+        [InlineKeyboardButton(label('🍏 Apple — готовые предложения','ready'),callback_data='onl:list:0:ready')],
+        [InlineKeyboardButton('📥 Скачать согласованный черновик Apple',callback_data='onl:export')],
+        [InlineKeyboardButton(label('📋 Все рассчитанные предложения','ready_all'),callback_data='onl:list:0:ready_all')],
         [InlineKeyboardButton(label('💰 Есть ID, нет цены','procurement'),callback_data='onl:list:0:procurement')],
         [InlineKeyboardButton(label('⚡ Быстрые поставщики — проверка','fast_review'),callback_data='onl:list:0:fast_review')],
         [InlineKeyboardButton(label('🧠 Обучение: цвета','learning'),callback_data='onl:list:0:learning')],
@@ -81,6 +85,9 @@ def pricing_label(item, detailed=False):
            f"💰 Закупка: {p['raw']} {p['currency']} ({tax})",
            f"Себестоимость с НДС: {p['cost_byn']} BYN",
            f"💵 Рекомендуемая цена: {p['recommended_byn']} BYN"]
+    if item.get('manager_price_byn') is not None:
+        lines.append(f"Цена менеджера: {item['manager_price_byn']} BYN")
+        if final_price(item)<parse_price(p['recommended_byn']):lines.append('⚠️ Ниже рекомендуемой цены')
     if detailed:
         lines.extend([f"Позиция поставщика: {p['original_name']}",
             f"Курс БСБ: {p['rate']} BYN/USD",
@@ -229,6 +236,33 @@ async def callback(update,context):
             try:await query.edit_message_reply_markup(reply_markup=None)
             except Exception:pass
             await query.message.reply_text('Решение сохранено в PostgreSQL. Будет учтено при следующей сверке. Публикации нет.')
+    elif action[1]=='export':
+        if not can_approve(update):
+            await query.answer('Нет доступа',show_alert=True)
+            return
+        await query.answer()
+        items=await asyncio.to_thread(store.approved_apple)
+        if not items:
+            await query.message.reply_text('Нет согласованных позиций Apple в завершённой сверке.')
+            return
+        try:
+            data=await asyncio.to_thread(draft_workbook,items)
+        except ValueError as exc:
+            await query.message.reply_text(str(exc))
+            return
+        await query.message.reply_document(document=io.BytesIO(data),filename=f"apple_review_{items[0]['last_job_id']}.xlsx",
+            caption='Согласованный черновик для проверки. Не шаблон импорта Onlíner. Ничего не опубликовано.')
+    elif action[1]=='price' and len(action)==4 and action[2].isdigit() and action[3] in ('edit','reset'):
+        if not can_approve(update):
+            await query.answer('Нет доступа',show_alert=True)
+            return
+        await query.answer()
+        cid=int(action[2])
+        if action[3]=='reset':
+            result=await asyncio.to_thread(store.set_manager_price,cid,update.effective_user.id,None)
+            await query.message.reply_text('Возвращена рекомендуемая цена.' if result=='ok' else 'Позиция недоступна.')
+        else:
+            await query.message.reply_text(f'Чтобы сохранить цену в BYN, отправь команду:\n/onlprice {cid} 2499.00\nПосле сохранения открой карточку заново и согласуй.')
     elif action[1]=='item' and len(action)>=3 and action[2].isdigit():
         item=await asyncio.to_thread(store.get_candidate,int(action[2]))
         await query.answer()
@@ -238,9 +272,11 @@ async def callback(update,context):
         decision_info=(f'Решение: {item["status"]}, администратор {item["decision_by"]}'
                        if item['decision_by'] else 'Решение ещё не принято.')
         keys=[]
-        if item['status'] in ('pending','needs_review') and can_approve(update) and (item.get('catalog_lookup') or {}).get('status')=='exact' and (item.get('pricing') or {}).get('status')=='ok':
+        if item['status'] in ('pending','needs_review') and can_approve(update) and (item.get('catalog_lookup') or {}).get('status')=='exact' and (item.get('pricing') or {}).get('status')=='ok' and str((item.get('catalog_lookup') or {}).get('manufacturer_name','')).lower()=='apple':
             keys=[[InlineKeyboardButton('✅ Одобрить',callback_data=f'onl:decide:{item["id"]}:approved'),
                    InlineKeyboardButton('❌ Отклонить',callback_data=f'onl:decide:{item["id"]}:rejected')]]
+            keys.insert(0,[InlineKeyboardButton('✏️ Своя цена',callback_data=f'onl:price:{item["id"]}:edit'),
+                           InlineKeyboardButton('↩️ Цена бота',callback_data=f'onl:price:{item["id"]}:reset')])
         await query.message.reply_text(
             f'#{item["id"]} {item["model"]} ({item["color"]})\n'
             f'Причина: {item["reason"]}\n{catalog_label(item)}\n{pricing_label(item,True)}\n{supplier_label(item)}\n{decision_info}\nПубликации не будет.',
@@ -262,6 +298,27 @@ async def callback(update,context):
             await query.message.reply_text(f'#{candidate_id}: {item["status"]}. Решение администратора {item["decision_by"]}. Никакой публикации не выполнялось.')
 
 
+async def price_command(update,context):
+    if not can_launch(update) or not can_approve(update):
+        await update.effective_message.reply_text('Нет доступа.')
+        return
+    if len(context.args)!=2 or not context.args[0].isdigit():
+        await update.effective_message.reply_text('Формат: /onlprice ID цена_в_BYN')
+        return
+    try:
+        price=parse_price(context.args[1])
+        result=await asyncio.to_thread(store.set_manager_price,int(context.args[0]),update.effective_user.id,price)
+    except ValueError as exc:
+        await update.effective_message.reply_text(str(exc))
+        return
+    if result=='ok':
+        await update.effective_message.reply_text(f'Цена менеджера сохранена: {price} BYN. Проверь карточку перед согласованием.',
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('🔎 Проверить карточку',callback_data=f'onl:item:{context.args[0]}')]]))
+    else:
+        await update.effective_message.reply_text('Позиция недоступна или не готова к согласованию Apple.')
+
+
 def register(app):
     app.add_handler(CommandHandler('onliner',command))
+    app.add_handler(CommandHandler('onlprice',price_command))
     app.add_handler(CallbackQueryHandler(callback,pattern=r'^onl:'))

@@ -58,6 +58,9 @@ def init():
           previous_status TEXT NOT NULL, new_status TEXT NOT NULL,
           changed_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
         init_learning(conn)
+        conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_byn NUMERIC(16,2)")
+        conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_by BIGINT")
+        conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_at TIMESTAMPTZ")
 
 
 def init_learning(conn):
@@ -182,11 +185,15 @@ def counts():
         return conn.execute("SELECT status,count(*) AS n FROM onliner_candidates GROUP BY status").fetchall()
 
 
+APPLE_READY = "catalog_lookup->>'status'='exact' AND pricing->>'status'='ok' AND lower(catalog_lookup->>'manufacturer_name')='apple'"
+IPHONE_FIRST = "CASE WHEN lower(catalog_lookup->>'manufacturer_name')='apple' AND (model ~* '(^|[[:space:]])iphone([[:space:]]|$)') THEN 0 WHEN lower(catalog_lookup->>'manufacturer_name')='apple' THEN 1 ELSE 2 END"
+
 QUEUE_FILTERS={
     'all': 'TRUE',
     'fast_review': "pricing->>'status'='no_offer' AND COALESCE((pricing->'supplier_counts'->>'fast_model')::int,0)>0 AND COALESCE((pricing->'supplier_counts'->>'fast')::int,0)=0",
     'learning': "pricing->>'status'='no_offer' AND jsonb_array_length(COALESCE(pricing->'color_suggestions','[]'::jsonb))>0",
-    'ready': "pricing->>'status'='ok'",
+    'ready': APPLE_READY,
+    'ready_all': "pricing->>'status'='ok'",
     'procurement': "catalog_lookup->>'status'='exact' AND COALESCE(pricing->>'status','')<>'ok'",
     'missing': "catalog_lookup->>'status'='not_found'",
     'ambiguous': "catalog_lookup->>'status'='ambiguous'",
@@ -199,7 +206,7 @@ def list_candidates(offset=0, limit=5, group='all'):
     with connect() as conn:
         return conn.execute("""SELECT * FROM onliner_candidates WHERE status IN ('pending','needs_review')
             AND ("""+clause+""")
-            ORDER BY CASE WHEN assortment_priority='old_review' THEN 2 WHEN status='pending' THEN 0 ELSE 1 END,supplier_count DESC,id LIMIT %s OFFSET %s""",(limit,offset)).fetchall()
+            ORDER BY """+IPHONE_FIRST+""", CASE WHEN assortment_priority='old_review' THEN 2 WHEN status='pending' THEN 0 ELSE 1 END,supplier_count DESC,id LIMIT %s OFFSET %s""",(limit,offset)).fetchall()
 
 def queue_counts():
     with connect() as conn:
@@ -213,14 +220,37 @@ def get_candidate(candidate_id):
         return conn.execute('SELECT * FROM onliner_candidates WHERE id=%s',(candidate_id,)).fetchone()
 
 
+def set_manager_price(candidate_id,actor_id,value):
+    from .publication_draft import parse_price
+    if actor_id not in approval_ids():return 'denied'
+    price=parse_price(value) if value is not None else None
+    with connect() as conn:
+        row=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
+        if not row or row['status'] not in ('pending','needs_review'):return 'missing'
+        lookup=row.get('catalog_lookup') or {}
+        p=row.get('pricing') or {}
+        if lookup.get('status')!='exact' or p.get('status')!='ok' or str(lookup.get('manufacturer_name','')).lower()!='apple':return 'unresolved'
+        conn.execute('UPDATE onliner_candidates SET manager_price_byn=%s,manager_price_by=%s,manager_price_at=now() WHERE id=%s',
+                     (price,actor_id,candidate_id))
+        return 'ok'
+
+
+def approved_apple():
+    with connect() as conn:
+        job=conn.execute('SELECT * FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
+        if not job or job['state']!='completed':return []
+        return conn.execute("SELECT * FROM onliner_candidates WHERE last_job_id=%s AND status='approved' AND ("+APPLE_READY+") ORDER BY "+IPHONE_FIRST+",id",(job['id'],)).fetchall()
+
+
 def decide(candidate_id, actor_id, new_status):
     if new_status not in ('approved','rejected'): raise ValueError('invalid decision')
+    if actor_id not in approval_ids():return 'denied'
     with connect() as conn:
         with conn.transaction():
             row = conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
             if not row: return 'missing'
             if row['status'] not in ('pending','needs_review'): return 'already'
-            if new_status=='approved' and ((row.get('catalog_lookup') or {}).get('status')!='exact' or (row.get('pricing') or {}).get('status')!='ok'): return 'unresolved'
+            if new_status=='approved' and ((row.get('catalog_lookup') or {}).get('status')!='exact' or (row.get('pricing') or {}).get('status')!='ok' or str((row.get('catalog_lookup') or {}).get('manufacturer_name','')).lower()!='apple'): return 'unresolved'
             conn.execute('''UPDATE onliner_candidates SET status=%s,decision_by=%s,decided_at=now() WHERE id=%s''',(new_status,actor_id,candidate_id))
             conn.execute('''INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
                 VALUES (%s,%s,%s,%s)''',(candidate_id,actor_id,row['status'],new_status))
