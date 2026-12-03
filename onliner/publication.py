@@ -168,7 +168,8 @@ def process_one():
             stage='OAuth Onlíner'
             token=checked_json(session,'POST',exporter.TOKEN_URL,
                 auth=(os.environ['ONLINER_CLIENT_ID'],os.environ['ONLINER_CLIENT_SECRET']),
-                data={'grant_type':'client_credentials'})
+                data={'grant_type':'client_credentials'},
+                headers={'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'})
             if not token.get('access_token'):raise ValueError('OAuth не вернул токен.')
             session.headers.update({'Authorization':'Bearer '+token['access_token'],'Accept':'application/json'})
             catalog=cat.Catalog(session)
