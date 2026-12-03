@@ -163,7 +163,7 @@ def main():
     while True:
         job = store.claim()
         if not job:
-            if not publication.process_one():time.sleep(5)
+            if not publication.process_one() and not publication.poll_one():time.sleep(5)
             continue
         try:
             asyncio.run(process(job['id']))

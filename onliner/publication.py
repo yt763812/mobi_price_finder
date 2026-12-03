@@ -14,6 +14,7 @@ PROFILE = {
     'currency':'BYN', 'warranty':12, 'deliveryTownTime':1,
     'deliveryCountryTime':3, 'isCashless':'да', 'termHalva':3,
     'hasOnlinerPrime':'нет',
+    'inStock':'да', 'pricePromo':'0.00',
     'producer':'Hong Fu Jin Precision Electronics и Building K06, Foxconn Technology Park, Comprehensive Bonded Area Airpot District, Zhengzhou City, Henan Province 4511262, Китай. Завод изготовителя: Building K06, Foxconn Technology Park, Comprehensive Bonded Area Airpot District, Zhengzhou City, Henan Province 4511262, Китай',
     'importer':'ООО «ЭффективСмарт» 220083, РБ, г. Минск, пр-т Дзержинского дом 78  офис 121',
     'serviceCenters':'Авторизованный сервисный центр Apple в Беларуси: ООО «Максолюшнс» 220004, г. Минск, ул. Немига 12А Галерея «Элатио» пом 10. оф. 7 т.+375 17 200 86 25, +375 29 603 35 23, cafeconnect.by СЦ «Сервис Точка Бай», г. Минск, ул. П. Бровки 17-101 +375 17 2840203',
@@ -31,7 +32,7 @@ def build_payload(item):
     pid=str(lookup.get('product_id') or '')
     if lookup.get('status')!='exact' or p.get('status')!='ok' or not pid.isdigit() or int(pid)<=0 or not lookup.get('title'):
         raise ValueError('Нет точного productId или закупки.')
-    return dict(PROFILE,id='msapple'+pid,productId=int(pid),category='Мобильные телефоны',
+    return dict(PROFILE,id=pid,productId=int(pid),category='Мобильные телефоны',
                 vendor='Apple',model=lookup['title'],article='',price=str(final_price(item)))
 
 def init_publication(conn):
@@ -42,6 +43,7 @@ def init_publication(conn):
         payload JSONB NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
         detail TEXT, import_id TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+    conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS import_report JSONB')
 
 def enqueue(cid,actor):
     from . import store
@@ -135,13 +137,82 @@ def checked_json(session,method,url,**kwargs):
     except ValueError:
         raise ValueError(f'{method}: API вернул не JSON') from None
 
-def read_positions(session):
-    result=checked_json(session,'GET',exporter.API_BASE+'/positions')
+def read_positions(session,section=None):
+    path='/positions' if section is None else f'/sections/{int(section)}/positions'
+    result=checked_json(session,'GET',exporter.API_BASE+path)
     if isinstance(result,list):return result
     if isinstance(result,dict):
         for key in ('positions','items','data'):
             if isinstance(result.get(key),list):return result[key]
     raise ValueError('GET /positions: неизвестная структура ответа')
+
+def authorize(session):
+    # Same form-encoded OAuth request as the proven standalone script.
+    token=checked_json(session,'POST',exporter.TOKEN_URL,
+        auth=(os.environ['ONLINER_CLIENT_ID'].strip(),os.environ['ONLINER_CLIENT_SECRET'].strip()),
+        data={'grant_type':'client_credentials'},
+        headers={'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'})
+    if not isinstance(token,dict) or not isinstance(token.get('access_token'),str) or not token['access_token']:
+        raise ValueError('OAuth не вернул токен.')
+    session.headers.update({'Authorization':'Bearer '+token['access_token'],'Accept':'application/json'})
+
+def status_code(result):
+    if not isinstance(result,dict):return 'UNKNOWN'
+    return str(result.get('status_code') or result.get('status') or 'UNKNOWN').upper()
+
+def position_verified(items,payload):
+    matches=[p for p in items if isinstance(p,dict) and str(p.get('productId'))==str(payload['productId'])]
+    if len(matches)!=1:return False
+    p=matches[0]
+    try:
+        return (str(p.get('id'))==payload['id'] and
+                Decimal(str(p.get('price')))==Decimal(payload['price']) and
+                p.get('currency')=='BYN' and str(p.get('inStock','')).lower()=='да')
+    except (ValueError,TypeError,ArithmeticError):
+        return False
+
+def poll_one():
+    """Read-only follow-up for accepted imports; no retry of PATCH."""
+    from .store import connect
+    from psycopg.types.json import Jsonb
+    with connect() as conn:
+        row=conn.execute("""UPDATE onliner_publication_attempts SET updated_at=now()
+            WHERE id=(SELECT id FROM onliner_publication_attempts
+                WHERE state='accepted' AND import_id IS NOT NULL
+                  AND updated_at < now()-interval '30 seconds'
+                ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1)
+            RETURNING *""").fetchone()
+    if not row:return False
+    rid=row['id']; iid=row['import_id']
+    try:
+        with requests.Session() as session:
+            authorize(session)
+            base=exporter.API_BASE+'/pricelists/'+str(UUID(iid))
+            status=checked_json(session,'GET',base+'/status')
+            code=status_code(status)
+            if code in ('STATUS_WAITING','STATUS_PROCESSING'):
+                finish(rid,'accepted',code,iid)
+                return True
+            if code not in ('STATUS_OK','STATUS_PROCESS_ERROR','STATUS_ERROR','STATUS_FAILED'):
+                finish(rid,'accepted','Неизвестный статус импорта; проверка продолжится',iid)
+                return True
+            # Keep full report in PostgreSQL for inspection, not in application logs.
+            report=checked_json(session,'GET',base+'/report')
+            with connect() as conn:
+                conn.execute('UPDATE onliner_publication_attempts SET import_report=%s WHERE id=%s',(Jsonb(report),rid))
+            if code!='STATUS_OK':
+                finish(rid,'import_error',code+'; отчёт сохранён; повтор запрещён',iid)
+                return True
+            items=read_positions(session,181)
+            if position_verified(items,row['payload']):
+                finish(rid,'verified','STATUS_OK; предложение, цена и наличие подтверждены в API',iid)
+            else:
+                finish(rid,'accepted','STATUS_OK; позиция ещё не подтверждена в API',iid)
+    except Exception as exc:
+        # Keep import UUID and accepted state; only retry read-only checks.
+        detail=str(exc) if type(exc) is ValueError else type(exc).__name__
+        finish(rid,'accepted','Проверка импорта: '+detail,iid)
+    return True
 
 def process_one():
     from . import store
@@ -166,12 +237,7 @@ def process_one():
         verify_purchase(item)
         with requests.Session() as session:
             stage='OAuth Onlíner'
-            token=checked_json(session,'POST',exporter.TOKEN_URL,
-                auth=(os.environ['ONLINER_CLIENT_ID'],os.environ['ONLINER_CLIENT_SECRET']),
-                data={'grant_type':'client_credentials'},
-                headers={'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'})
-            if not token.get('access_token'):raise ValueError('OAuth не вернул токен.')
-            session.headers.update({'Authorization':'Bearer '+token['access_token'],'Accept':'application/json'})
+            authorize(session)
             catalog=cat.Catalog(session)
             lookup=item['catalog_lookup']
             stage='Справочник разделов Onlíner'
@@ -186,17 +252,20 @@ def process_one():
             payload=dict(payload,category=section)
             stage='GET /positions: проверка отсутствия товара'
             check_absent(read_positions(session),payload)
+            stage='GET /sections/181/positions: повторная проверка'
+            check_absent(read_positions(session,181),payload)
             # Durable state before network call: no automatic retry after ambiguity.
             stage='PATCH /pricelists'
             finish(rid,'sending','PATCH starting; no automatic retry')
             sending=True
-            response=session.patch(exporter.API_BASE+'/pricelists',json=payload,timeout=(10,60))
+            response=session.patch(exporter.API_BASE+'/pricelists',json=[payload],headers={'Content-Type':'application/json'},timeout=(10,60))
             if response.status_code!=202:
                 finish(rid,'uncertain',f'PATCH HTTP {response.status_code}; verify manually before any retry')
                 return True
             result=response.json()
-            import_id=str(UUID(str(result['id'])))
-            finish(rid,'accepted',str(result.get('status','STATUS_WAITING'))+'; HTTP 202 is not publication confirmation',import_id)
+            raw_id=next((result[k] for k in ('id','uuid','pricelistId','priceListId','taskId') if isinstance(result,dict) and isinstance(result.get(k),str)),None) if isinstance(result,dict) else result
+            import_id=str(UUID(str(raw_id)))
+            finish(rid,'accepted',status_code(result)+'; HTTP 202 is not publication confirmation',import_id)
     except Exception as exc:
         # Never persist raw request headers, tokens or response bodies.
         response=getattr(exc,'response',None)

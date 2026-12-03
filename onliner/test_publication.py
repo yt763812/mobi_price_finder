@@ -1,5 +1,5 @@
 import unittest
-from onliner.publication import build_payload, check_absent
+from onliner.publication import build_payload, check_absent, position_verified, status_code
 
 class PublicationTests(unittest.TestCase):
     def item(self):
@@ -18,3 +18,14 @@ class PublicationTests(unittest.TestCase):
     def test_not_approved(self):
         x=self.item();x['status']='pending'
         with self.assertRaises(ValueError):build_payload(x)
+
+    def test_import_confirmation(self):
+        p=build_payload(self.item())
+        self.assertEqual(p['id'],'123')
+        self.assertEqual(p['inStock'],'да')
+        item={'productId':123,'id':'123','price':'1999.00','currency':'BYN','inStock':'да'}
+        self.assertTrue(position_verified([item],p))
+        self.assertFalse(position_verified([dict(item,price='2000.00')],p))
+        self.assertFalse(position_verified([item,item],p))
+        self.assertEqual(status_code({'status_code':'STATUS_OK'}),'STATUS_OK')
+        self.assertEqual(status_code({'status':'STATUS_PROCESS_ERROR'}),'STATUS_PROCESS_ERROR')
