@@ -2,7 +2,8 @@
 import logging
 import os
 import re
-from collections import Counter
+import time
+from collections import Counter, defaultdict
 import requests
 from . import comparison as cmp
 from .sim_types import split_sim
@@ -79,20 +80,30 @@ def radio_compatible(a,b,kind,iphone=False,connectivity=None):
     return (kind=='smartphone' and not iphone) or (kind=='tablet' and connectivity=='cellular')
 
 
-def resolve_products(category,model,color,brand,products):
+class DirectoryIndex:
+    """Parse each directory title once per sync and index exact model bases."""
+    def __init__(self,kind,brand,products,check_deadline=lambda: None):
+        self.by_base=defaultdict(list)
+        self.by_numbers=defaultdict(list)
+        for i,(pid,title) in enumerate(products.items()):
+            if i%100==0:check_deadline()
+            name,col=catalog_name(brand,title)
+            b=attrs(name,kind,source='catalog')
+            entry=(pid,title,col,b)
+            self.by_base[b['base']].append(entry)
+            if kind=='smartphone':
+                self.by_numbers[tuple(re.findall(r'\d+',b['base']))].append(entry)
+
+def resolve_products(category,model,color,brand,products,*,index=None,check_deadline=lambda: None):
     kind=cmp.category({'cat':category})
     a=attrs(strip_color(model,color),kind)
     matches=[]
     rejected=[]
     radio_matches=[]
     nearby=[]
-    for pid,title in products.items():
-        name,col=catalog_name(brand,title)
-        b=attrs(name,kind,source='catalog')
-        if a['base']!=b['base']:
-            if kind=='smartphone' and identity.near_model(a['base'],b['base']):
-                nearby.append({'product_id':str(pid),'title':title,'reasons':['модель: '+a['base']+' != '+b['base']]})
-            continue
+    if index is None:index=DirectoryIndex(kind,brand,products,check_deadline)
+    for i,(pid,title,col,b) in enumerate(index.by_base.get(a['base'],())):
+        if i%100==0:check_deadline()
         reasons=[]
         if identity.conflicting_codes(model,title):reasons.append('заводской код')
         color_ok=identity.color_matches(a['base'],color,col,a.get('radio'),b.get('radio')) if kind=='smartphone' else exact_color(color,col)
@@ -130,19 +141,33 @@ def resolve_products(category,model,color,brand,products):
         return dict(status='exact',product_id=pid,title=title)
     if not matches:
         rejected.sort(key=lambda x:(x[0],x[1]))
+        if kind=='smartphone' and len(rejected)<20:
+            for i,(pid,title,col,b) in enumerate(index.by_numbers.get(tuple(re.findall(r'\d+',a['base'])),())):
+                if i%100==0:check_deadline()
+                if a['base']!=b['base'] and identity.near_model(a['base'],b['base']):
+                    nearby.append({'product_id':str(pid),'title':title,'reasons':['модель: '+a['base']+' != '+b['base']]})
+                    if len(nearby)>=20-len(rejected):break
         return dict(status='not_found',match_count=0,options=[{'product_id':pid,'title':title,'reasons':reasons} for _,pid,title,reasons in rejected[:20]] + nearby[:max(0,20-len(rejected))])
     return dict(status='ambiguous',match_count=len(matches),options=[{'product_id':pid,'title':title} for pid,title in matches[:30]])
 
 class Catalog:
-    def __init__(self,session):
+    def __init__(self,session,deadline=None):
         self.session=session
+        self.deadline=deadline
         self.cache={}
         self.index={}
+    def check_deadline(self):
+        if self.deadline is not None and time.monotonic()>=self.deadline:
+            raise TimeoutError('Onliner directory lookup exceeded time budget')
     def get(self,path):
+        self.check_deadline()
         if path not in self.cache:
+            log.info('Onliner directory request: %s',path)
             resp=self.session.get(BASE+path,timeout=(5,25))
             resp.raise_for_status()
             self.cache[path]=id_map(resp.json())
+            log.info('Onliner directory received: %s entries=%s',path,len(self.cache[path]))
+            self.check_deadline()
         return self.cache[path]
     def resolve(self,category,model,color):
         kind=cmp.category({'cat':category})
@@ -167,12 +192,16 @@ class Catalog:
             return dict(status='brand_unknown')
         mid,brand=brands[0]
         products=self.get(f'/sections/{sid}/manufacturers/{mid}/products')
-        result=resolve_products(category,model,color,brand,products)
+        key=(sid,mid,kind)
+        if key not in self.index:
+            log.info('Indexing Onliner directory: section=%s manufacturer=%s entries=%s',sid,mid,len(products))
+            self.index[key]=DirectoryIndex(kind,brand,products,self.check_deadline)
+        result=resolve_products(category,model,color,brand,products,index=self.index[key],check_deadline=self.check_deadline)
         result.update(section_id=sid,manufacturer_id=mid,manufacturer_name=brand,
                       directory_count=len(products),normalized_model=attrs(strip_color(model,color),kind)['base'])
         return result
 
-def annotate(sheets, include_existing=False):
+def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600):
     """Reuse each directory once per job; never publish or promote ambiguity."""
     rows=[]
     for title,lines in sheets:
@@ -184,6 +213,8 @@ def annotate(sheets, include_existing=False):
     counts=Counter()
     if not rows:
         return {}
+    deadline=time.monotonic()+max_seconds
+    log.info('Onliner productId lookup started: rows=%s',len(rows))
     try:
         with requests.Session() as session:
             response=session.post(BASE+'/oauth/token',auth=(os.environ['ONLINER_CLIENT_ID'],os.environ['ONLINER_CLIENT_SECRET']),
@@ -193,11 +224,19 @@ def annotate(sheets, include_existing=False):
             if not isinstance(token,str) or not token:
                 raise ValueError('No OAuth token')
             session.headers.update({'Authorization':'Bearer '+token,'Accept':'application/json'})
-            catalog=Catalog(session)
-            for row in rows:
+            catalog=Catalog(session,deadline)
+            for i,row in enumerate(rows):
+                catalog.check_deadline()
+                if i%25==0:
+                    if progress:progress(i,len(rows))
+                    log.info('Onliner productId lookup: %s/%s',i,len(rows))
                 result=catalog.resolve(str(row[0]),str(row[1]),str(row[2]))
                 row[-1]=result
                 counts[result['status']]+=1
+            if progress:progress(len(rows),len(rows))
+    except TimeoutError:
+        # Do not publish a partial review queue after a time-budget failure.
+        raise
     except Exception as exc:
         # Never log bearer token, credentials or response body.
         log.warning('Catalog lookup stopped: %s',type(exc).__name__)

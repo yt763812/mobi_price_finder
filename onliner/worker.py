@@ -88,7 +88,9 @@ async def process(job_id):
     sheets,stats,_ = comparison.make_report(shops,positions,excluded,{}, {})
     stats['onliner_positions_total'] = len(online)
     store.stage(job_id,'lookup_product_ids')
-    stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True)
+    def lookup_progress(done,total):
+        store.stage(job_id,f'lookup_product_ids {done}/{total}')
+    stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True, progress=lookup_progress)
     stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')})
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     store.stage(job_id,'check_supplier_availability')
