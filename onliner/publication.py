@@ -247,6 +247,17 @@ def position_differences(items,payload):
 def position_verified(items,payload):
     return not position_differences(items,payload)
 
+def verify_export(session,payload):
+    # Section export may omit a recently imported offer. Check the full
+    # export too, but never treat absence or conflicting values as success.
+    section=read_positions(session,181)
+    differences=position_differences(section,payload)
+    if not differences:return []
+    whole=read_positions(session)
+    other=position_differences(whole,payload)
+    if not other:return []
+    return ['раздел: '+ '; '.join(differences),'весь прайс: '+ '; '.join(other)]
+
 def poll_one():
     """Read-only follow-up for accepted imports; no retry of PATCH."""
     from .store import connect
@@ -267,10 +278,10 @@ def poll_one():
             status=checked_json(session,'GET',base+'/status')
             code=status_code(status)
             if code in ('STATUS_WAITING','STATUS_PROCESSING'):
-                finish(rid,'accepted',code,iid)
+                finish(rid,row['state'],code,iid)
                 return True
             if code not in ('STATUS_OK','STATUS_PROCESS_ERROR','STATUS_ERROR','STATUS_FAILED'):
-                finish(rid,'accepted','Неизвестный статус импорта; проверка продолжится',iid)
+                finish(rid,row['state'],'Неизвестный статус импорта; проверка продолжится',iid)
                 return True
             # Keep full report in PostgreSQL for inspection, not in application logs.
             report=checked_json(session,'GET',base+'/report')
@@ -279,8 +290,7 @@ def poll_one():
             if code!='STATUS_OK':
                 finish(rid,'import_error',code+'; отчёт сохранён; повтор запрещён',iid)
                 return True
-            items=read_positions(session,181)
-            differences=position_differences(items,row['payload'])
+            differences=verify_export(session,row['payload'])
             if not differences:
                 finish(rid,'verified','STATUS_OK; предложение, цена и наличие подтверждены в API',iid)
             else:
@@ -295,11 +305,13 @@ def poll_one():
 
 def process_one():
     from . import store
-    # Serialize imports: never send a second PATCH while prior outcome is unresolved.
+    # Serialize active imports. review_required means the import reached STATUS_OK;
+    # its unique product ID remains reserved, but unrelated new IDs may proceed.
     with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
         row=conn.execute("""UPDATE onliner_publication_attempts SET state='checking',updated_at=now()
             WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued'
-                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','review_required','uncertain','import_error'))
+                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain','import_error'))
                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING *""").fetchone()
     if not row:return False
@@ -312,7 +324,7 @@ def process_one():
             if os.getenv('ONLINER_PUBLISH_TEST_PRODUCT_ID','').strip()!=row['product_id']:
                 raise ValueError('Для всех iPhone нужен ONLINER_PUBLISH_MODE=iphone в Worker.')
             with store.connect() as conn:
-                if conn.execute("SELECT id FROM onliner_publication_attempts WHERE id<>%s AND state IN ('verified','accepted','sending','uncertain','import_error') LIMIT 1",(rid,)).fetchone():
+                if conn.execute("SELECT id FROM onliner_publication_attempts WHERE id<>%s AND state IN ('verified','accepted','sending','review_required','uncertain','import_error') LIMIT 1",(rid,)).fetchone():
                     raise ValueError('Пилот уже выполнен; включи режим iphone.')
         stage='Проверка согласованной позиции'
         item=store.get_candidate(row['candidate_id'])

@@ -54,3 +54,14 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(position_differences([row],p),[])
         self.assertIn('наличие не подтверждено',position_differences([dict(row,inStock=False)],p))
         self.assertIn('id предложения отличается',position_differences([dict(row,id='other')],p))
+
+    def test_verify_export_fallback(self):
+        from unittest.mock import patch
+        from onliner.publication import verify_export
+        p=build_payload(self.item())
+        row={'productId':123,'id':'123','price':'1999.00','currency':'BYN','inStock':'да'}
+        with patch('onliner.publication.read_positions',side_effect=[[],[row]]) as read:
+            self.assertEqual(verify_export(None,p),[])
+            self.assertEqual(read.call_count,2)
+        with patch('onliner.publication.read_positions',side_effect=[[],[]]):
+            self.assertTrue(verify_export(None,p))
