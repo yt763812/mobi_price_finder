@@ -58,6 +58,8 @@ def init():
           previous_status TEXT NOT NULL, new_status TEXT NOT NULL,
           changed_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
         init_learning(conn)
+        from .promo import init_settings
+        init_settings(conn)
         from .publication import init_publication
         init_publication(conn)
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_byn NUMERIC(16,2)")

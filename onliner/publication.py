@@ -27,15 +27,28 @@ def is_iphone(item):
     lookup=item.get('catalog_lookup') or {}
     return str(lookup.get('manufacturer_name','')).lower()=='apple' and str(lookup.get('section_id'))=='181' and bool(re.search(r'\biphone\b',str(item.get('model','')),re.I))
 
-def build_payload(item):
+def build_payload(item, discounts=None):
     if not item or item.get('status')!='approved' or not is_iphone(item):
         raise ValueError('Публикация доступна только для согласованного iPhone.')
     lookup=item.get('catalog_lookup') or {}; p=item.get('pricing') or {}
     pid=str(lookup.get('product_id') or '')
     if lookup.get('status')!='exact' or p.get('status')!='ok' or not pid.isdigit() or int(pid)<=0 or not lookup.get('title'):
         raise ValueError('Нет точного productId или закупки.')
-    return dict(PROFILE,id=pid,productId=int(pid),category='Мобильные телефоны',
+    from .promo import promo_quote
+    promo=promo_quote(item,discounts)
+    if promo['blocked']:raise ValueError('Промоцена убыточна или не рассчитана: '+str(pid))
+    return dict(PROFILE,pricePromo=promo['price'],id=pid,productId=int(pid),category='Мобильные телефоны',
                 vendor='Apple',model=lookup['title'],article='',price=str(final_price(item)))
+
+def payload_matches(item,payload):
+    # The explicitly confirmed promo price is frozen in the queue, not
+    # recalculated from settings changed after confirmation.
+    try:
+        base=build_payload(item)
+        promo=Decimal(str(payload.get('pricePromo','0.00')))
+        if not promo.is_finite() or promo<0 or (promo>0 and promo>=final_price(item)):return False
+        return dict(base,pricePromo=str(payload.get('pricePromo','0.00')))==payload
+    except (ValueError,TypeError,ArithmeticError,KeyError):return False
 
 def init_publication(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_attempts (
@@ -51,8 +64,8 @@ def publication_mode():
     if os.getenv('ONLINER_PUBLISH_ENABLED','').strip()!='1':return 'off'
     return 'iphone' if os.getenv('ONLINER_PUBLISH_MODE','').strip().lower()=='iphone' else 'pilot'
 
-def enqueue(cid,actor):
-    return enqueue_many([cid],actor)[0]
+def enqueue(cid,actor,expected_digest):
+    return enqueue_many([cid],actor,expected_digest)[0]
 
 def eligible_items():
     from . import store
@@ -68,8 +81,8 @@ def eligible_items():
               WHERE a.product_id=c.catalog_lookup->>'product_id' AND (a.state<>'blocked' OR a.import_id IS NOT NULL))
             ORDER BY c.id""").fetchall()
 
-def batch_digest(items):
-    data=[(str(x['id']),build_payload(x)) for x in sorted(items,key=lambda x:x['id'])]
+def batch_digest(items, discounts=None):
+    data=[(str(x['id']),build_payload(x,discounts)) for x in sorted(items,key=lambda x:x['id'])]
     return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
 
 def enqueue_many(cids,actor,expected_digest=None):
@@ -85,9 +98,11 @@ def enqueue_many(cids,actor,expected_digest=None):
         items=conn.execute('SELECT * FROM onliner_candidates WHERE id=ANY(%s) ORDER BY id FOR UPDATE',(list(cids),)).fetchall()
         if len(items)!=len(cids) or any(x['last_job_id']!=job['id'] for x in items):
             raise ValueError('Очередь изменилась. Открой список заново.')
-        if expected_digest is not None and batch_digest(items)!=expected_digest:
+        from .promo import get_settings
+        discounts=get_settings(conn)
+        if expected_digest is None or batch_digest(items,discounts)!=expected_digest:
             raise ValueError('Состав или цены изменились. Подтверди заново.')
-        payloads=[build_payload(item) for item in items]
+        payloads=[build_payload(item,discounts) for item in items]
         if len({p['productId'] for p in payloads})!=len(payloads):
             raise ValueError('В списке повторяется productId. Разреши конфликт вручную.')
         ids=[]
@@ -137,7 +152,7 @@ def recover_interrupted():
             detail='Worker restarted during attempt; verify manually, no retry',updated_at=now()
             WHERE state='sending'""")
 
-def verify_purchase(item):
+def verify_purchase(item, payload=None):
     from .store import connect
     from .learning import load_rules
     from .store import learned_colors
@@ -161,6 +176,8 @@ def verify_purchase(item):
             if q and q['cost_byn']==p['cost_byn'] and q['recommended_byn']==p['recommended_byn']:
                 # No loss at the approved price after the modeled commissions.
                 price=final_price(item)
+                promo=Decimal(str((payload or {}).get('pricePromo','0.00')))
+                if promo>0:price=min(price,promo)
                 if price*(Decimal('1')-Decimal(q['commission_percent'])/100-Decimal('.04'))>=Decimal(q['cost_byn']):
                     return
     raise ValueError('Закупка изменилась, устарела или итоговая цена ниже себестоимости с комиссиями. Нужна новая сверка.')
@@ -218,6 +235,10 @@ def position_differences(items,payload):
             differences.append('цена отличается')
     except (ValueError,TypeError,ArithmeticError):differences.append('цена отсутствует или некорректна')
     if str(p.get('currency') or '').strip().upper()!='BYN':differences.append('валюта не подтверждена')
+    if Decimal(str(payload.get('pricePromo','0.00')))>0:
+        try:
+            if Decimal(str(p.get('pricePromo')).replace(',','.'))!=Decimal(payload['pricePromo']):differences.append('промоцена отличается')
+        except (ValueError,TypeError,ArithmeticError):differences.append('промоцена не подтверждена')
     stock=p.get('inStock')
     if stock is not True and str(stock).strip().lower() not in ('да','true','1'):
         differences.append('наличие не подтверждено')
@@ -296,10 +317,10 @@ def process_one():
         stage='Проверка согласованной позиции'
         item=store.get_candidate(row['candidate_id'])
         job=store.current_job()
-        if not job or job['state']!='completed' or job['id']!=row['job_id'] or build_payload(item)!=payload:
+        if not job or job['state']!='completed' or job['id']!=row['job_id'] or not payload_matches(item,payload):
             raise ValueError('Сверка или согласованные данные изменились.')
         stage='Проверка закупки и курса БСБ'
-        verify_purchase(item)
+        verify_purchase(item,payload)
         with requests.Session() as session:
             stage='OAuth Onlíner'
             authorize(session)
