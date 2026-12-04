@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import io
+from functools import wraps
 from .publication_draft import parse_price, final_price, draft_workbook
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
 from telegram.ext import CommandHandler,CallbackQueryHandler
@@ -42,11 +43,37 @@ def panel_keyboard(counts=None):
     ])
 
 
+async def show_panel(message):
+    # Navigation remains available even if live queue counters cannot be read.
+    try:
+        counts=await asyncio.to_thread(store.queue_counts)
+    except Exception:
+        log.exception('Could not read Onliner menu counters')
+        counts=None
+    await message.reply_text('🛍 Onlíner — управление ассортиментом',reply_markup=panel_keyboard(counts))
+
+
+def return_to_panel(handler):
+    """Append exactly one fresh main menu after each authorized Onliner action."""
+    @wraps(handler)
+    async def wrapped(update,context):
+        try:
+            return await handler(update,context)
+        finally:
+            if can_launch(update) and update.effective_message:
+                try:
+                    await show_panel(update.effective_message)
+                except Exception:
+                    # Navigation failure must not mask the original action result.
+                    log.exception('Could not return to Onliner menu')
+    return wrapped
+
+
 async def command(update,context):
     if not can_launch(update):
         await update.effective_message.reply_text('🔒 Раздел доступен только администраторам Onlíner.')
         return
-    await update.effective_message.reply_text('🛍 Onlíner — управление ассортиментом\nПубликация через API отключена.',reply_markup=panel_keyboard(await asyncio.to_thread(store.queue_counts)))
+    await show_panel(update.effective_message)
 
 
 def catalog_label(item):
@@ -139,6 +166,7 @@ async def show_candidates(message,offset=0,group='all'):
             [InlineKeyboardButton('➡️ Далее',callback_data=f'onl:list:{offset+5}:{group}')]]))
 
 
+@return_to_panel
 async def callback(update,context):
     query = update.callback_query
     if not can_launch(update):
@@ -403,6 +431,7 @@ async def callback(update,context):
             await query.message.reply_text(f'#{candidate_id}: {item["status"]}. Решение администратора {item["decision_by"]}. Никакой публикации не выполнялось.')
 
 
+@return_to_panel
 async def price_command(update,context):
     if not can_launch(update) or not can_approve(update):
         await update.effective_message.reply_text('Нет доступа.')
@@ -423,6 +452,7 @@ async def price_command(update,context):
         await update.effective_message.reply_text('Позиция недоступна или не готова к согласованию Apple.')
 
 
+@return_to_panel
 async def promo_command(update,context):
     if not can_launch(update) or not can_approve(update):
         await update.effective_message.reply_text('Нет доступа.')
