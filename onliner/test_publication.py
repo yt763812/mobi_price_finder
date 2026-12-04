@@ -46,3 +46,11 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(publication_mode(),'pilot')
         with patch.dict('os.environ',{},clear=True):
             self.assertEqual(publication_mode(),'off')
+
+    def test_position_diagnostics(self):
+        from onliner.publication import position_differences
+        p=build_payload(self.item())
+        row={'productId':123,'id':123,'price':'1999,00','currency':'byn','inStock':True}
+        self.assertEqual(position_differences([row],p),[])
+        self.assertIn('наличие не подтверждено',position_differences([dict(row,inStock=False)],p))
+        self.assertIn('id предложения отличается',position_differences([dict(row,id='other')],p))

@@ -207,16 +207,24 @@ def status_code(result):
     if not isinstance(result,dict):return 'UNKNOWN'
     return str(result.get('status_code') or result.get('status') or 'UNKNOWN').upper()
 
-def position_verified(items,payload):
+def position_differences(items,payload):
     matches=[p for p in items if isinstance(p,dict) and str(p.get('productId'))==str(payload['productId'])]
-    if len(matches)!=1:return False
+    if len(matches)!=1:return [f'productId: найдено строк {len(matches)}, ожидалась одна']
     p=matches[0]
+    differences=[]
+    if str(p.get('id'))!=str(payload['id']):differences.append('id предложения отличается')
     try:
-        return (str(p.get('id'))==payload['id'] and
-                Decimal(str(p.get('price')))==Decimal(payload['price']) and
-                p.get('currency')=='BYN' and str(p.get('inStock','')).lower()=='да')
-    except (ValueError,TypeError,ArithmeticError):
-        return False
+        if Decimal(str(p.get('price')).replace(' ','').replace(',','.'))!=Decimal(payload['price']):
+            differences.append('цена отличается')
+    except (ValueError,TypeError,ArithmeticError):differences.append('цена отсутствует или некорректна')
+    if str(p.get('currency') or '').strip().upper()!='BYN':differences.append('валюта не подтверждена')
+    stock=p.get('inStock')
+    if stock is not True and str(stock).strip().lower() not in ('да','true','1'):
+        differences.append('наличие не подтверждено')
+    return differences
+
+def position_verified(items,payload):
+    return not position_differences(items,payload)
 
 def poll_one():
     """Read-only follow-up for accepted imports; no retry of PATCH."""
@@ -225,8 +233,8 @@ def poll_one():
     with connect() as conn:
         row=conn.execute("""UPDATE onliner_publication_attempts SET updated_at=now()
             WHERE id=(SELECT id FROM onliner_publication_attempts
-                WHERE state='accepted' AND import_id IS NOT NULL
-                  AND updated_at < now()-interval '30 seconds'
+                WHERE state IN ('accepted','review_required') AND import_id IS NOT NULL
+                  AND updated_at < now()-CASE WHEN state='review_required' THEN interval '10 minutes' ELSE interval '30 seconds' END
                 ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING *""").fetchone()
     if not row:return False
@@ -251,14 +259,17 @@ def poll_one():
                 finish(rid,'import_error',code+'; отчёт сохранён; повтор запрещён',iid)
                 return True
             items=read_positions(session,181)
-            if position_verified(items,row['payload']):
+            differences=position_differences(items,row['payload'])
+            if not differences:
                 finish(rid,'verified','STATUS_OK; предложение, цена и наличие подтверждены в API',iid)
             else:
-                finish(rid,'accepted','STATUS_OK; позиция ещё не подтверждена в API',iid)
+                # Import is terminal, but the offer is not independently verified.
+                # Never resend this product automatically. Permit a fresh sync.
+                finish(rid,'review_required','STATUS_OK; '+ '; '.join(differences),iid)
     except Exception as exc:
         # Keep import UUID and accepted state; only retry read-only checks.
         detail=str(exc) if type(exc) is ValueError else type(exc).__name__
-        finish(rid,'accepted','Проверка импорта: '+detail,iid)
+        finish(rid,row['state'],'Проверка импорта: '+detail,iid)
     return True
 
 def process_one():
@@ -267,7 +278,7 @@ def process_one():
     with store.connect() as conn:
         row=conn.execute("""UPDATE onliner_publication_attempts SET state='checking',updated_at=now()
             WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued'
-                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain','import_error'))
+                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','review_required','uncertain','import_error'))
                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING *""").fetchone()
     if not row:return False
