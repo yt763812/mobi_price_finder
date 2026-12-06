@@ -224,6 +224,18 @@ def queue_counts():
         return dict(row)
 
 
+def procurement_export():
+    """Snapshot all unpriced exact-ID candidates of the latest completed job."""
+    with connect() as conn:
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        job=conn.execute('SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
+        if not job or job['state']!='completed':
+            raise ValueError('Для выгрузки нужна завершённая сверка.')
+        rows=conn.execute("""SELECT * FROM onliner_candidates WHERE last_job_id=%s AND ("""+QUEUE_FILTERS['procurement']+""")
+            ORDER BY """+IPHONE_FIRST+""",category,model,color,id""",(job['id'],)).fetchall()
+        return job['id'],rows
+
+
 def get_candidate(candidate_id):
     with connect() as conn:
         return conn.execute('SELECT * FROM onliner_candidates WHERE id=%s',(candidate_id,)).fetchone()

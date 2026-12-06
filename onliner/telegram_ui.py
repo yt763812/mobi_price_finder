@@ -34,6 +34,7 @@ def panel_keyboard(counts=None):
         [InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],
         [InlineKeyboardButton(label('📋 Все рассчитанные предложения','ready_all'),callback_data='onl:list:0:ready_all')],
         [InlineKeyboardButton(label('💰 Есть ID, нет цены','procurement'),callback_data='onl:list:0:procurement')],
+        [InlineKeyboardButton('📥 Скачать отчёт: ID есть, цены нет (Excel)',callback_data='onl:procexport')],
         [InlineKeyboardButton(label('⚡ Быстрые поставщики — проверка','fast_review'),callback_data='onl:list:0:fast_review')],
         [InlineKeyboardButton(label('🧠 Обучение: цвета','learning'),callback_data='onl:list:0:learning')],
         [InlineKeyboardButton(label('🔍 Нет точной карточки','missing'),callback_data='onl:list:0:missing')],
@@ -406,6 +407,20 @@ async def callback(update,context):
                     await query.message.reply_text(f'Заявка #{request_id} записана. Это ещё не публикация. Результат в журнале отправок.')
                 except ValueError as exc:
                     await query.message.reply_text(str(exc))
+    elif action[1]=='procexport':
+        await query.answer()
+        from .procurement_report import workbook
+        try:
+            job_id,items=await asyncio.to_thread(store.procurement_export)
+            if not items:
+                await query.message.reply_text('В текущей сверке нет товаров с подтверждённым ID без цены.')
+                return
+            data=await asyncio.to_thread(workbook,job_id,items)
+        except ValueError as exc:
+            await query.message.reply_text(str(exc))
+            return
+        await query.message.reply_document(document=io.BytesIO(data),filename=f"onliner_no_price_{job_id}.xlsx",
+            caption=f'Сверка #{job_id}: {len(items)} товаров без цены. Диагностика, не прайс для публикации. Примеры поставщиков ограничены сохранёнными данными.')
     elif action[1]=='export':
         if not can_approve(update):
             await query.answer('Нет доступа',show_alert=True)

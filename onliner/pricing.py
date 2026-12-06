@@ -345,9 +345,9 @@ def annotate(sheets):
                                             'days':days,'price':str(offer['price']),'currency':str(offer['currency'])}
                             fast_rejections[i][reason]+=1
                             if len(fast_examples[i])<3:
-                                fast_examples[i].append({'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason})
+                                fast_examples[i].append({'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
                         if len(rejection_examples[i])<5:
-                            rejection_examples[i].append({'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason})
+                            rejection_examples[i].append({'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
                         continue
                     confirmed[i].add(offer['supplier_id'])
                     days=offer.get('delivery_workdays')
