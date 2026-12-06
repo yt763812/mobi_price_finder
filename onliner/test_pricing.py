@@ -187,3 +187,13 @@ class PricingTests(unittest.TestCase):
         for suffix in (' CN',' Китайская версия',' 🇨🇳'):
             with self.subTest(suffix=suffix):
                 self.assertFalse(check('Xiaomi Redmi 17 4/256 Black'+suffix))
+
+    def test_scoped_iphone_shades_and_legacy_policy(self):
+        from onliner.product_identity import iphone_shade,excluded_iphone,normalize_name
+        self.assertTrue(iphone_shade('Apple iPhone 16 Plus 128GB','бирюзовый','iPhone 16 Plus 128 Teal SIM+eSIM'))
+        self.assertFalse(iphone_shade('Apple iPhone 16 Pro 128GB','пустынный титан','iPhone 16 Pro 128 Natural Titanium'))
+        self.assertTrue(excluded_iphone('Apple iPhone 14 Pro Max 128GB'))
+        self.assertTrue(excluded_iphone('iPhone SE 2022'))
+        self.assertFalse(excluded_iphone('Apple iPhone 15 128GB'))
+        self.assertFalse(excluded_iphone('Apple iPhone Air'))
+        self.assertEqual(normalize_name('Samsung Galaxy Tab S11 Ultra 16/1TB Silver'),'Samsung Galaxy Tab S11 Ultra 16GB/1TB Silver')

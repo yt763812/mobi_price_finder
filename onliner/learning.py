@@ -61,6 +61,17 @@ BASIC_COLORS = {
     'gold': ('gold','золотой','золотистый','золотая'),
     'brown': ('brown','коричневый','коричневая'),
     'beige': ('beige','бежевый','бежевая'),
+    'teal': ('teal','бирюзовый','бирюзовая'),
+    'ultramarine': ('ultramarine','ультрамарин'),
+    'natural_titanium': ('natural titanium','природный титан'),
+    'desert_titanium': ('desert titanium','пустынный титан'),
+    'black_titanium': ('black titanium','черный титан'),
+    'white_titanium': ('white titanium','белый титан'),
+    'blue_titanium': ('blue titanium','синий титан'),
+    'burgundy': ('burgundy','бордовый','бордовая'),
+    'obsidian': ('obsidian','обсидиан'),
+    'moonstone': ('moonstone','лунный камень'),
+    'graphite': ('graphite','графитовый','графитовый серый','графит'),
 }
 _BASIC_LOOKUP = {cmp.nrm(alias):key for key,aliases in BASIC_COLORS.items() for alias in aliases}
 
@@ -68,4 +79,5 @@ def obvious_conflict(first,second):
     a,b=_BASIC_LOOKUP.get(cmp.nrm(first)),_BASIC_LOOKUP.get(cmp.nrm(second))
     # Adjacent shades may be synonyms of one factory color; leave those for review.
     neighboring=({'blue','light_blue'},{'purple','lilac'},{'gray','silver'},{'gold','beige'})
+    neighboring.update(({'teal','green'},{'teal','blue'},{'teal','light_blue'},{'ultramarine','blue'},{'ultramarine','purple'},{'black_titanium','black'},{'white_titanium','white'},{'blue_titanium','blue'},{'natural_titanium','gray'},{'natural_titanium','silver'},{'desert_titanium','gold'},{'desert_titanium','beige'},{'burgundy','red'},{'obsidian','black'},{'moonstone','gray'},{'moonstone','blue'},{'graphite','gray'},{'graphite','black'}))
     return bool(a and b and a!=b and {a,b} not in neighboring)

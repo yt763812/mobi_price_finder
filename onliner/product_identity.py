@@ -24,7 +24,9 @@ def normalize_name(name):
     s = re.sub(r'(?i)\b(?:4g\s*/\s*lte|lte)\b', '4G', s)
     # Restrict bare capacity pairs to familiar RAM and storage values.
     pair = r'(?<![\w.])(4|6|8|12|16|18|24|32|48|64|96)(?:\s*(?:gb|гб|g)?\s*[/+]\s*|\s*(?:gb|гб|g)\s+)\s*(64|128|256|512|1024|2048)\s*(?:gb|гб|g)?(?![\w.])'
-    return re.sub(pair, lambda m: f'{m[1]}GB/{m[2]}GB', s, flags=re.I)
+    s=re.sub(pair, lambda m: f'{m[1]}GB/{m[2]}GB', s, flags=re.I)
+    tb=r'(?<![\w.])(4|6|8|12|16|18|24|32|48|64|96)\s*(?:gb|гб|g)?\s*[/+]\s*(1|2|4)\s*(?:tb|тб)(?!\w)'
+    return re.sub(tb,lambda m:f'{m[1]}GB/{m[2]}TB',s,flags=re.I)
 
 def smartphone_fields(attrs):
     """Canonical identity; Android SIM is descriptive, not a SKU discriminator."""
@@ -119,3 +121,35 @@ def discovery_conflict(base,name):
     if a and b:
         return a.group().removeprefix('xiaomi ')!=b.group().removeprefix('xiaomi ')
     return False
+
+
+def excluded_iphone(name):
+    """Assortment policy: only iPhone 15 and later (plus unnumbered Air)."""
+    s=str(name or '').strip()
+    m=re.match(r'(?i)^(?:apple\s+)?iphone\s+(\d+)(?!\d)',s)
+    if m:return int(m.group(1))<15
+    return bool(re.match(r'(?i)^(?:apple\s+)?iphone\s+(?:se|x[rs]?|[2345][cs]?)(?:\b|$)',s))
+
+# Literal bilingual names, scoped to a specific iPhone family. No broad
+# equivalence between factory colors (e.g. natural and desert titanium).
+IPHONE_SHADE_GROUPS={
+    'iphone 16': (('teal','бирюзовый'),('ultramarine','ультрамарин')),
+    'iphone 16 plus': (('teal','бирюзовый'),('ultramarine','ультрамарин')),
+    'iphone 15 pro': (('natural titanium','природный титан'),('black titanium','черный титан'),('white titanium','белый титан'),('blue titanium','синий титан')),
+    'iphone 15 pro max': (('natural titanium','природный титан'),('black titanium','черный титан'),('white titanium','белый титан'),('blue titanium','синий титан')),
+    'iphone 16 pro': (('natural titanium','природный титан'),('desert titanium','пустынный титан'),('black titanium','черный титан'),('white titanium','белый титан')),
+    'iphone 16 pro max': (('natural titanium','природный титан'),('desert titanium','пустынный титан'),('black titanium','черный титан'),('white titanium','белый титан')),
+}
+def iphone_shade(model,color,name):
+    from . import comparison as cmp
+    family=re.match(r'iphone \d+(?: pro max| pro| plus)?\b',cmp.nrm(model).removeprefix('apple '))
+    if not family:return None
+    groups=IPHONE_SHADE_GROUPS.get(family.group(),())
+    normalized=cmp.nrm(color)
+    target=next((group for group in groups if normalized in group),None)
+    if not target:return None
+    s=cmp.nrm(name)
+    hits=[group for group in groups if any(re.search(r'(?<!\w)'+re.escape(alias)+r'(?!\w)',s) for alias in group)]
+    if hits:return hits==[target]
+    # Explicit basic color may not stand in for a distinct named finish.
+    return None

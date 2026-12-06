@@ -87,6 +87,15 @@ async def process(job_id):
     shops, positions, excluded = comparison.build(shop_table(valid_rows),onliner_table(online),aliases)
     sheets,stats,_ = comparison.make_report(shops,positions,excluded,{}, {})
     stats['onliner_positions_total'] = len(online)
+    from .product_identity import excluded_iphone
+    skipped=0
+    for title,rows in sheets:
+        if title in ('Можно добавить','Проверить') and rows:
+            kept=[row for row in rows[1:] if not excluded_iphone(row[1])]
+            skipped+=len(rows)-1-len(kept)
+            rows[1:]=kept
+            stats[title]=len(kept)
+    stats['excluded_legacy_iphone']=skipped
     store.stage(job_id,'lookup_product_ids')
     def lookup_progress(done,total):
         store.stage(job_id,f'lookup_product_ids {done}/{total}')

@@ -166,10 +166,6 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             return 'модель'
         if not expected.get('storage_gb') or expected['storage_gb']!=actual.get('storage_gb'):
             return 'накопитель'
-        if expected.get('color') and actual.get('color'):
-            if expected['color']!=actual['color']:return 'цвет'
-        elif supplier_attrs(name,model,color,kind) is None:
-            return 'цвет или характеристики'
         sim,_=split_sim(name)
         wanted=target.get('sim')
         if wanted=='physical':
@@ -182,12 +178,37 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             return 'регион'
         if expected.get('ram_gb')!=actual.get('ram_gb'):
             return 'RAM'
+        shade=identity.iphone_shade(model,color,name)
+        if shade is False:return 'цвет'
+        if shade is not True:
+            from .learning import supplier_color, obvious_conflict
+            detected=supplier_color(name)
+            if detected and obvious_conflict(color,detected):return 'цвет'
+            if expected.get('color') and actual.get('color'):
+                if expected['color']!=actual['color']:return 'цвет'
+            elif supplier_attrs(name,model,color,kind) is None:
+                return 'цвет или характеристики'
         return None
     parsed=parse_product(identity.normalize_device_name(name,kind))
     if parsed.get('warnings'):return 'неоднозначные характеристики'
     if parsed.get('is_accessory') or parsed.get('product_role') in ('accessory','component') or set(parsed.get('condition') or ()) & {'used','refurbished','activated'}:return 'состояние или тип товара'
     a=supplier_attrs(name,model,color,kind)
-    if a is None:return 'цвет не подтверждён'
+    if a is None:
+        # Diagnostic only: a different explicitly identified color must not
+        # hide a RAM/storage/model/network mismatch. Never approve here.
+        from .learning import supplier_color
+        detected=supplier_color(name)
+        probe=supplier_attrs(name,model,detected,kind) if detected else None
+        if probe:
+            if probe.get('base')!=target.get('base'):
+                return 'модель/дополнительные обозначения'
+            for field,label in (('ram','RAM'),('storage','накопитель'),('connectivity','подключение'),('anc','шумоподавление')):
+                required=target.get(field) if target.get(field) is not None else official.get(field)
+                if required is not None and probe.get(field)!=required:return label
+            wanted=target.get('radio') or official.get('radio')
+            if kind=='smartphone' and not identity.radio_matches(wanted,probe.get('radio'),target['base']):
+                return '4G/5G'
+        return 'цвет не подтверждён'
     # Compare recognized physical RAM/storage against the official SKU as
     # well as the shop name. Missing RAM cannot confirm an explicitly sized
     # Android variant; do not borrow prices from 4/256 for 6/256.

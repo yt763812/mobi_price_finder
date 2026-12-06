@@ -31,3 +31,9 @@ class LearningTests(unittest.TestCase):
         accepted,denied=load_rules([row])
         self.assertNotIn(key,accepted)
         self.assertIn('green',denied[key])
+
+    def test_named_color_conflicts(self):
+        from onliner.learning import obvious_conflict
+        for first,second in [('бирюзовый','Black'),('ультрамарин','Pink'),('пустынный титан','природный титан'),('лунный камень','Obsidian'),('голубой','Burgundy')]:
+            self.assertTrue(obvious_conflict(first,second))
+        self.assertFalse(obvious_conflict('бирюзовый','Teal'))
