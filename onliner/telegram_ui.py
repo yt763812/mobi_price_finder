@@ -293,10 +293,17 @@ async def callback(update,context):
         from . import publication as pub
         await query.answer()
         if action[1]=='publishlist':
-            items=await asyncio.to_thread(pub.eligible_items)
+            snapshot=await asyncio.to_thread(pub.publication_snapshot)
+            items=snapshot['eligible']
             discounts=await asyncio.to_thread(promo.get_settings)
+            await query.message.reply_text(pub.snapshot_text(snapshot))
+            if snapshot['excluded']:
+                lines=[f"#{x['id']} · {x['model']} ({x['color']}) · productId {(x.get('catalog_lookup') or {}).get('product_id','—')}: {reason}" for x,reason in snapshot['excluded']]
+                for i in range(0,len(lines),10):
+                    await query.message.reply_text('\n'.join(lines[i:i+10])[:3900])
             if not items:
-                await query.message.reply_text('Нет согласованных iPhone текущей сверки.')
+                await query.message.reply_text('Нет новых iPhone, доступных для отправки. Проверь счётчики выше и журнал отправок.',
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],[InlineKeyboardButton('🍏 Готовые предложения',callback_data='onl:list:0:ready')]]))
             if items:
                 await query.message.reply_text(f'Готово к отправке: {len(items)} iPhone. Ниже первые 25; общий список доступен через пакетную проверку.',
                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Проверить все согласованные iPhone',callback_data='onl:publishbatch')]]))

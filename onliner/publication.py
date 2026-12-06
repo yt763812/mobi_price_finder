@@ -67,19 +67,51 @@ def publication_mode():
 def enqueue(cid,actor,expected_digest):
     return enqueue_many([cid],actor,expected_digest)[0]
 
-def eligible_items():
+def publication_snapshot():
     from . import store
     with store.connect() as conn:
-        return conn.execute("""SELECT c.* FROM onliner_candidates c
-            JOIN onliner_jobs j ON j.id=c.last_job_id
-            WHERE j.id=(SELECT max(id) FROM onliner_jobs) AND j.state='completed'
-            AND c.status='approved' AND c.catalog_lookup->>'status'='exact'
-            AND c.pricing->>'status'='ok' AND lower(c.catalog_lookup->>'manufacturer_name')='apple'
-            AND c.catalog_lookup->>'section_id'='181'
-            AND c.model ~* '(^|[[:space:]])iphone([[:space:]]|$)'
-            AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts a
-              WHERE a.product_id=c.catalog_lookup->>'product_id' AND (a.state<>'blocked' OR a.import_id IS NOT NULL))
-            ORDER BY c.id""").fetchall()
+        job=conn.execute('SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
+        result={'job':job,'eligible':[],'excluded':[],'pending':0,'approved':0,'other_approved':0}
+        if not job or job['state']!='completed':return result
+        rows=conn.execute("""SELECT c.*, a.state AS publication_state,
+            a.import_id AS publication_import_id, a.detail AS publication_detail
+            FROM onliner_candidates c
+            LEFT JOIN onliner_publication_attempts a ON a.product_id=c.catalog_lookup->>'product_id'
+            WHERE c.last_job_id=%s ORDER BY c.id""",(job['id'],)).fetchall()
+        for item in rows:
+            if not is_iphone(item):
+                if item['status']=='approved':result['other_approved']+=1
+                continue
+            if item['status'] in ('pending','needs_review'):
+                result['pending']+=1
+                continue
+            if item['status']!='approved':continue
+            result['approved']+=1
+            state=item['publication_state']
+            if state is not None and (state!='blocked' or item['publication_import_id'] is not None):
+                result['excluded'].append((item,'Журнал: '+state))
+                continue
+            try:
+                build_payload(item)
+            except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
+                result['excluded'].append((item,'Не готов к отправке: '+str(exc)))
+                continue
+            result['eligible'].append(item)
+        return result
+
+def eligible_items():
+    return publication_snapshot()['eligible']
+
+def snapshot_text(snapshot):
+    job=snapshot['job']
+    if not job:return 'Сверок пока не было.'
+    if job['state']!='completed':return f"Сверка #{job['id']}: {job['state']}. Для публикации нужна завершённая сверка."
+    return (f"Сверка #{job['id']}\n"
+            f"Согласовано iPhone: {snapshot['approved']}\n"
+            f"Ожидают согласования: {snapshot['pending']}\n"
+            f"Доступно для отправки: {len(snapshot['eligible'])}\n"
+            f"Исключено из отправки: {len(snapshot['excluded'])}\n"
+            f"Согласовано других позиций (не iPhone или не подтверждён раздел 181): {snapshot['other_approved']}")
 
 def batch_digest(items, discounts=None):
     data=[(str(x['id']),build_payload(x,discounts)) for x in sorted(items,key=lambda x:x['id'])]
