@@ -57,3 +57,23 @@ class CompetitorTests(unittest.TestCase):
             self.assertEqual(lookup.call_count,2)
         self.assertIn('83.68 BYN',labels({'pricing':rows[0][0],'catalog_lookup':rows[0][1]})[1])
         self.assertNotIn('competitor',rows[2][0])
+
+    def test_transient_failures_do_not_stop_remaining_products(self):
+        from unittest.mock import patch
+        import requests
+        from onliner.competitor import annotate
+        header=['Рекомендация цены','Результат поиска в каталоге']
+        rows=[[{'status':'ok'},{'status':'exact','product_id':str(i),'title':'Device '+str(i)}] for i in range(1,5)]
+        found={'shop_id':'19936','status':'found','price':'1000'}
+        with patch('onliner.competitor.lookup',side_effect=[requests.ConnectTimeout(),requests.ConnectTimeout(),requests.ConnectTimeout(),found,found,found,found]) as lookup, patch('onliner.competitor.time.sleep'):
+            self.assertEqual(annotate([('Можно добавить',[header]+rows)]),{'found':4})
+            self.assertEqual(lookup.call_count,7)
+
+    def test_rate_limit_stops_without_retry(self):
+        from unittest.mock import patch
+        from onliner.competitor import annotate
+        header=['Рекомендация цены','Результат поиска в каталоге']
+        rows=[[{'status':'ok'},{'status':'exact','product_id':str(i),'title':'Device '+str(i)}] for i in range(1,3)]
+        with patch('onliner.competitor.lookup',side_effect=PermissionError('HTTP 429')) as lookup, patch('onliner.competitor.time.sleep'):
+            self.assertEqual(annotate([('Можно добавить',[header]+rows)]),{'api_error':1,'not_checked':1})
+            self.assertEqual(lookup.call_count,1)

@@ -167,34 +167,61 @@ def annotate(sheets,*,progress=None,max_seconds=900):
             if p.get('status')=='ok' and l.get('status')=='exact':
                 pid=str(l.get('product_id') or '')
                 if pid.isdigit() and l.get('title'):targets.setdefault(pid,[]).append((p,l))
-    counts=Counter()
     deadline=time.monotonic()+max_seconds
     stopped=None
     consecutive_errors=0
+    network_errors=0
+    results={}
+    deferred=[]
     with requests.Session() as session:
         session.headers.update({'Accept':'application/json','User-Agent':'MobiStore-PriceFinder/1.0'})
+        def attempt(pid,entries,retry=False):
+            nonlocal stopped,consecutive_errors,network_errors
+            if stopped or time.monotonic()>=deadline:
+                return stamp('not_checked',reason=stopped or 'истёк лимит времени')
+            try:
+                result=lookup(session,entries[0][1],deadline)
+                consecutive_errors=network_errors=0
+                return result
+            except (PermissionError,TimeoutError) as exc:
+                stopped=str(exc)
+                log.warning('Competitor API stopped: %s',stopped)
+                return stamp('api_error',reason=stopped)
+            except (requests.Timeout,requests.ConnectionError) as exc:
+                reason=type(exc).__name__
+                consecutive_errors=0
+                network_errors+=1
+                if not retry:deferred.append(pid)
+                # Repeated outages get a bounded cooldown, not a permanent
+                # stop after three individual connection timeouts.
+                delay=min(2**min(network_errors,5),30)
+                log.warning('Competitor product %s: %s; cooldown %ss',pid,reason,delay)
+                time.sleep(min(delay,max(0,deadline-time.monotonic())))
+                return stamp('api_error',reason=reason)
+            except (requests.RequestException,ValueError,TypeError,KeyError) as exc:
+                reason=str(exc) if isinstance(exc,PublicAPIError) else type(exc).__name__
+                consecutive_errors+=1
+                network_errors=0
+                if consecutive_errors>=3:stopped='три ошибки формата/HTTP подряд: '+reason
+                log.warning('Competitor product %s: %s',pid,reason)
+                return stamp('api_error',reason=reason)
+            finally:
+                time.sleep(.15)
+        # Prioritize the first pass; a single retry per transient failure
+        # runs only while the same global time budget permits.
         for i,(pid,entries) in enumerate(targets.items()):
             if progress and i%10==0:progress(i,len(targets))
-            if stopped or time.monotonic()>=deadline:
-                result=stamp('not_checked',reason=stopped or 'истёк лимит времени')
-            else:
-                try:
-                    result=lookup(session,entries[0][1],deadline)
-                    consecutive_errors=0
-                except (PermissionError,TimeoutError) as exc:
-                    stopped=str(exc)
-                    result=stamp('api_error',reason=stopped)
-                    log.warning('Competitor API stopped: %s',stopped)
-                except (requests.RequestException,ValueError,TypeError,KeyError) as exc:
-                    reason=str(exc) if isinstance(exc,PublicAPIError) else type(exc).__name__
-                    result=stamp('api_error',reason=reason)
-                    consecutive_errors+=1
-                    if consecutive_errors>=3:stopped='три ошибки подряд: '+reason
-                    log.warning('Competitor product %s: %s',pid,reason)
-                time.sleep(.15)
-            for p,l in entries:p['competitor']=result
-            counts[result['status']]+=1
-    if progress:progress(len(targets),len(targets))
+            results[pid]=attempt(pid,entries)
+        for i,pid in enumerate(deferred):
+            if stopped or time.monotonic()>=deadline:break
+            if progress:progress(len(targets)+i,len(targets)+len(deferred))
+            results[pid]=attempt(pid,targets[pid],retry=True)
+    counts=Counter()
+    for pid,entries in targets.items():
+        result=results[pid]
+        for p,l in entries:p['competitor']=result
+        counts[result['status']]+=1
+    if progress:progress(len(targets)+len(deferred),len(targets)+len(deferred))
     return dict(counts)
 
 def labels(item):
