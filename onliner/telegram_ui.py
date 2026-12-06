@@ -6,7 +6,7 @@ from functools import wraps
 from .publication_draft import parse_price, final_price, draft_workbook
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
 from telegram.ext import CommandHandler,CallbackQueryHandler
-from . import store, promo
+from . import store, promo, competitor
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +115,7 @@ def pricing_label(item, detailed=False):
            f"💰 Закупка: {p['raw']} {p['currency']} ({tax})",
            f"Себестоимость с НДС: {p['cost_byn']} BYN",
            f"💵 Рекомендуемая цена: {p['recommended_byn']} BYN"]
+    lines.extend(competitor.labels(item))
     if item.get('manager_price_byn') is not None:
         lines.append(f"Цена менеджера: {item['manager_price_byn']} BYN")
         if final_price(item)<parse_price(p['recommended_byn']):lines.append('⚠️ Ниже рекомендуемой цены')

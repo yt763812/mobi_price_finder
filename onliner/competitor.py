@@ -1,0 +1,162 @@
+"""Read-only public Onliner price comparison; never uses merchant credentials."""
+import logging
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from decimal import Decimal
+import re
+import requests
+
+SHOP_ID='19936'
+SHOP_NAME='НВ ТЕХНО'
+CATALOG='https://catalog.api.onliner.by'
+SHOP='https://shop.api.onliner.by'
+log=logging.getLogger(__name__)
+
+def stamp(status,**kwargs):
+    return dict(status=status,shop_id=SHOP_ID,checked_at=datetime.now(timezone.utc).isoformat(),**kwargs)
+
+def money(value):
+    # Public price objects use amount/currency. Never assume a scalar is BYN.
+    if not isinstance(value,dict) or str(value.get('currency','')).upper()!='BYN':return None
+    try:
+        n=Decimal(str(value['amount']))
+        if n.is_finite() and n>0:return n
+    except (ValueError,TypeError,ArithmeticError,KeyError):pass
+    return None
+
+def exact_key(data,pid):
+    if not isinstance(data,dict) or not isinstance(data.get('products'),list):
+        raise ValueError('catalog response shape')
+    keys={p.get('key') for p in data['products'] if isinstance(p,dict) and str(p.get('id'))==str(pid) and isinstance(p.get('key'),str)}
+    if len(keys)==1:
+        key=keys.pop()
+        if re.fullmatch(r'[A-Za-z0-9_-]+',key):return key
+    return None
+
+def shop_id(row):
+    shop=row.get('shop')
+    nested=shop.get('id') if isinstance(shop,dict) else None
+    flat=row.get('shop_id')
+    if nested is not None and flat is not None and str(nested)!=str(flat):raise ValueError('shop identity conflict')
+    return str(nested if nested is not None else flat) if nested is not None or flat is not None else None
+
+def parse_positions(data,pid):
+    if not isinstance(data,dict) or not isinstance(data.get('positions'),list):
+        raise ValueError('positions response shape')
+    rows=data['positions']
+    page=data.get('page')
+    complete=False
+    if isinstance(page,dict):
+        try:complete=int(page['current'])==int(page['last'])==1
+        except (ValueError,TypeError,KeyError):pass
+    if isinstance(data.get('total'),int) and data['total']==len(rows):complete=True
+    prices=[]
+    for row in rows:
+        if not isinstance(row,dict):raise ValueError('position shape')
+        sid=shop_id(row)
+        if sid is None:raise ValueError('shop ID missing')
+        if sid!=SHOP_ID:continue
+        product=row.get('product')
+        if isinstance(product,dict) and product.get('id') is not None and str(product['id'])!=str(pid):
+            raise ValueError('product ID mismatch')
+        if row.get('productId') is not None and str(row['productId'])!=str(pid):
+            raise ValueError('product ID mismatch')
+        ordinary=money(row.get('price')) or money(row.get('position_price'))
+        if ordinary is None:raise ValueError('shop price not verified')
+        promo=money(row.get('price_promo')) or money(row.get('pricePromo')) or money(row.get('promo_price'))
+        if promo is not None and promo>=ordinary:promo=None
+        prices.append((ordinary,promo))
+    if prices:
+        # Keep promo and normal price from the same offer. For multiple
+        # offers on incomplete export do not claim the minimum is exhaustive.
+        ordinary,promo=min(prices,key=lambda p:p[0])
+        return stamp('found',price=str(ordinary),promo=str(promo) if promo is not None else None,complete=complete)
+    return stamp('not_found' if complete else 'unverified')
+
+def fetch(session,url,deadline,**kwargs):
+    if time.monotonic()>=deadline:raise TimeoutError('competitor budget')
+    response=session.get(url,timeout=(4,8),**kwargs)
+    if response.status_code in (403,429):raise PermissionError('public API unavailable or rate limited')
+    response.raise_for_status()
+    return response.json()
+
+def lookup(session,lookup,deadline):
+    pid=str(lookup['product_id'])
+    title=lookup['title']
+    # Search by title only to discover the key; exact numerical ID is mandatory.
+    data=fetch(session,CATALOG+'/search/products',deadline,params={'query':title})
+    key=exact_key(data,pid)
+    if key is None:return stamp('key_unverified')
+    data=fetch(session,SHOP+'/products/'+key+'/positions',deadline)
+    return parse_positions(data,pid)
+
+def annotate(sheets,*,progress=None,max_seconds=180):
+    targets={}
+    for title,lines in sheets:
+        if title not in ('Можно добавить','Проверить') or not lines:continue
+        header=lines[0]
+        if 'Рекомендация цены' not in header or 'Результат поиска в каталоге' not in header:continue
+        pcol=header.index('Рекомендация цены')
+        lcol=header.index('Результат поиска в каталоге')
+        for row in lines[1:]:
+            p,l=row[pcol],row[lcol]
+            if not isinstance(p,dict) or not isinstance(l,dict):continue
+            if p.get('status')=='ok' and l.get('status')=='exact' and str(l.get('manufacturer_name','')).lower()=='apple':
+                pid=str(l.get('product_id') or '')
+                if pid.isdigit() and l.get('title'):targets.setdefault(pid,[]).append((p,l))
+    counts=Counter()
+    deadline=time.monotonic()+max_seconds
+    stopped=False
+    consecutive_errors=0
+    with requests.Session() as session:
+        session.headers.update({'Accept':'application/json','User-Agent':'MobiStore-PriceFinder/1.0'})
+        for i,(pid,entries) in enumerate(targets.items()):
+            if progress and i%10==0:progress(i,len(targets))
+            if stopped or time.monotonic()>=deadline:
+                result=stamp('not_checked')
+            else:
+                try:
+                    result=lookup(session,entries[0][1],deadline)
+                    consecutive_errors=0
+                except (PermissionError,TimeoutError) as exc:
+                    stopped=True
+                    result=stamp('api_error')
+                    log.warning('Competitor API stopped: %s',type(exc).__name__)
+                except (requests.RequestException,ValueError,TypeError,KeyError) as exc:
+                    result=stamp('api_error')
+                    consecutive_errors+=1
+                    if consecutive_errors>=3:stopped=True
+                    log.warning('Competitor product %s: %s',pid,type(exc).__name__)
+                time.sleep(.15)
+            for p,l in entries:p['competitor']=result
+            counts[result['status']]+=1
+    if progress:progress(len(targets),len(targets))
+    return dict(counts)
+
+def labels(item):
+    l=item.get('catalog_lookup') or {}
+    if str(l.get('manufacturer_name','')).lower()!='apple' or l.get('status')!='exact':return []
+    p=item.get('pricing') or {}
+    c=p.get('competitor') or {}
+    if c.get('shop_id')!=SHOP_ID:return [f'🏪 {SHOP_NAME}: цена ещё не проверена']
+    status=c.get('status')
+    when=str(c.get('checked_at',''))[:10]
+    suffix=f' (сверка {when})' if when else ''
+    if status!='found':
+        msg={'not_found':'предложение не найдено в полном ответе API','key_unverified':'ключ карточки не подтверждён','not_checked':'не проверено (лимит сверки)','api_error':'API недоступен или формат неизвестен','unverified':'предложение не подтверждено'}.get(status,'цена не проверена')
+        return [f'🏪 {SHOP_NAME}: {msg}{suffix}']
+    try:
+        price=Decimal(c['price'])
+        recommended=Decimal(str(p['recommended_byn']))
+        if not price.is_finite() or price<=0:return [f'🏪 {SHOP_NAME}: цена не подтверждена']
+        diff=recommended-price
+        percent=diff/price*100
+        scope='' if c.get('complete') else ' (найденное предложение)'
+        lines=[f'🏪 {SHOP_NAME}: {price:.2f} BYN{scope}{suffix}']
+        if diff>0:lines.append(f'🔺 Рекомендуемая выше на {diff:.2f} BYN ({percent:.2f}%)')
+        elif diff<0:lines.append(f'🔻 Рекомендуемая ниже на {-diff:.2f} BYN ({-percent:.2f}%)')
+        else:lines.append('➖ Рекомендуемая цена совпадает')
+        if c.get('promo') is not None:lines.append(f"🎟 {SHOP_NAME} по промокоду: {Decimal(c['promo']):.2f} BYN")
+        return lines
+    except (ValueError,TypeError,ArithmeticError,KeyError):return [f'🏪 {SHOP_NAME}: цена не подтверждена']
