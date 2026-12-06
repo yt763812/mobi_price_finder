@@ -151,7 +151,7 @@ def apply_filter(sheets, found, today=None, retain_missing=False):
                 counts['no_supplier']+=1
                 if not retain_missing:
                     continue
-            old=old_iphone(key,today)
+            old=old_iphone(key,today) or old_iphone({'model':re.sub(r'^apple\s+','',comparison.nrm(row[1]))},today)
             priority='old_review' if old else 'high' if n>=2 else 'normal'
             row.extend([n,priority])
             counts[priority]+=1

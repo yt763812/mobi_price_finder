@@ -36,7 +36,9 @@ def panel_keyboard(counts=None):
         [InlineKeyboardButton(label('💰 Есть ID, нет цены','procurement'),callback_data='onl:list:0:procurement')],
         [InlineKeyboardButton(label('⚡ Быстрые поставщики — проверка','fast_review'),callback_data='onl:list:0:fast_review')],
         [InlineKeyboardButton(label('🧠 Обучение: цвета','learning'),callback_data='onl:list:0:learning')],
-        [InlineKeyboardButton(label('🔍 Нет карточки','missing'),callback_data='onl:list:0:missing')],
+        [InlineKeyboardButton(label('🔍 Нет точной карточки','missing'),callback_data='onl:list:0:missing')],
+        [InlineKeyboardButton(label('🌐 Найдено в публичном каталоге','public_found'),callback_data='onl:list:0:public_found')],
+        [InlineKeyboardButton(label('📱 Устаревшие без карточки','old_devices'),callback_data='onl:list:0:old_devices')],
         [InlineKeyboardButton(label('⚠️ Неоднозначные','ambiguous'),callback_data='onl:list:0:ambiguous')],
         [InlineKeyboardButton(label('🗂 Прочие ошибки ID','other'),callback_data='onl:list:0:other')],
         [InlineKeyboardButton('📈 Причины отказа закупки',callback_data='onl:procstats')]
@@ -80,7 +82,16 @@ def catalog_label(item):
     result=item.get('catalog_lookup') or {}
     if result.get('status')=='exact':
         return f"productId: {result['product_id']}\nКарточка Onlíner: {result['title']}"
-    return 'productId: '+{'ambiguous':'неоднозначное совпадение','not_found':'точная карточка не найдена','api_error':'ошибка справочного API','section_unknown':'раздел не определён','brand_unknown':'производитель не определён'}.get(result.get('status'),'поиск ещё не выполнен')
+    text='productId: '+{'ambiguous':'неоднозначное совпадение','not_found':'точная карточка не найдена в B2B','api_error':'ошибка справочного API','section_unknown':'раздел не определён','brand_unknown':'производитель не определён'}.get(result.get('status'),'поиск ещё не выполнен')
+    public=result.get('public_lookup') or {}
+    status=public.get('status')
+    if status=='public_exact':
+        text+=f"\n🌐 Публичный каталог: productId {public['product_id']} — {public['title']}\n⚠️ Размещение по B2B не подтверждено."
+    elif status:
+        text+='\n🌐 Публичный каталог: '+{'public_ambiguous':'несколько совпадений','public_no_exact':'точное совпадение не найдено','api_error':'ошибка API','not_checked':'не проверено (лимит или остановка запросов)','brand_unverified':'бренд не подтверждён'}.get(status,status)
+        for option in public.get('options',[])[:2]:
+            text+=f"\n• {option['product_id']}: {option['title']}"+(' — '+', '.join(option.get('reasons',[])) if option.get('reasons') else '')
+    return text
 
 
 def pricing_label(item, detailed=False):

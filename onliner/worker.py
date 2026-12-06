@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import requests
 
 from . import comparison, mobistore_api, exporter, store, availability, catalog_lookup, pricing
-from . import review_pipeline, publication, competitor
+from . import review_pipeline, publication, competitor, public_catalog
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
 log = logging.getLogger(__name__)
@@ -91,6 +91,14 @@ async def process(job_id):
     def lookup_progress(done,total):
         store.stage(job_id,f'lookup_product_ids {done}/{total}')
     stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True, progress=lookup_progress)
+    store.stage(job_id,'public_catalog_lookup')
+    def public_progress(done,total):
+        store.stage(job_id,f'public_catalog_lookup {done}/{total}')
+    try:
+        stats['public_catalog']=await asyncio.to_thread(public_catalog.annotate,sheets,progress=public_progress)
+    except Exception as exc:
+        log.warning('Public catalog fallback failed: %s',type(exc).__name__)
+        stats['public_catalog']={'error':type(exc).__name__}
     stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')})
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     store.stage(job_id,'check_supplier_availability')

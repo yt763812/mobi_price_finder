@@ -202,7 +202,9 @@ QUEUE_FILTERS={
     'ready': APPLE_READY,
     'ready_all': "pricing->>'status'='ok'",
     'procurement': "catalog_lookup->>'status'='exact' AND COALESCE(pricing->>'status','')<>'ok'",
-    'missing': "catalog_lookup->>'status'='not_found'",
+    'missing': "catalog_lookup->>'status'='not_found' AND COALESCE(catalog_lookup->'public_lookup'->>'status','')<>'public_exact' AND COALESCE(assortment_priority,'')<>'old_review'",
+    'public_found': "catalog_lookup->>'status'='not_found' AND catalog_lookup->'public_lookup'->>'status'='public_exact'",
+    'old_devices': "catalog_lookup->>'status'='not_found' AND assortment_priority='old_review' AND COALESCE(catalog_lookup->'public_lookup'->>'status','')<>'public_exact'",
     'ambiguous': "catalog_lookup->>'status'='ambiguous'",
     'other': "COALESCE(catalog_lookup->>'status','') NOT IN ('exact','not_found','ambiguous')",
 }
