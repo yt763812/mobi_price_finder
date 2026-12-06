@@ -79,5 +79,5 @@ def obvious_conflict(first,second):
     a,b=_BASIC_LOOKUP.get(cmp.nrm(first)),_BASIC_LOOKUP.get(cmp.nrm(second))
     # Adjacent shades may be synonyms of one factory color; leave those for review.
     neighboring=({'blue','light_blue'},{'purple','lilac'},{'gray','silver'},{'gold','beige'})
-    neighboring.update(({'teal','green'},{'teal','blue'},{'teal','light_blue'},{'ultramarine','blue'},{'ultramarine','purple'},{'black_titanium','black'},{'white_titanium','white'},{'blue_titanium','blue'},{'natural_titanium','gray'},{'natural_titanium','silver'},{'desert_titanium','gold'},{'desert_titanium','beige'},{'burgundy','red'},{'obsidian','black'},{'moonstone','gray'},{'moonstone','blue'},{'graphite','gray'},{'graphite','black'}))
+    neighboring += ({'teal','green'},{'teal','blue'},{'teal','light_blue'},{'ultramarine','blue'},{'ultramarine','purple'},{'black_titanium','black'},{'white_titanium','white'},{'blue_titanium','blue'},{'natural_titanium','gray'},{'natural_titanium','silver'},{'desert_titanium','gold'},{'desert_titanium','beige'},{'burgundy','red'},{'obsidian','black'},{'moonstone','gray'},{'moonstone','blue'},{'graphite','gray'},{'graphite','black'})
     return bool(a and b and a!=b and {a,b} not in neighboring)
