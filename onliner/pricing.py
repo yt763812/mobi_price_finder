@@ -286,8 +286,12 @@ def annotate(sheets):
             base=cat.attrs(cat.strip_color(row[1],row[2]),kind)['base']
             # Exact model prefix is a discovery fallback, never approval evidence.
             prefixes={base}
-            if base.startswith(('apple iphone ','xiaomi redmi ','apple ipad ','apple airpods ','samsung galaxy ')):
+            if base.startswith(('apple iphone ','xiaomi redmi ','apple ipad ','apple airpods ','samsung galaxy ','tecno pova ')):
                 prefixes.add(base.split(' ',1)[1])
+            if base.startswith('samsung galaxy '):
+                prefixes.add('samsung '+base.removeprefix('samsung galaxy '))
+            if base.startswith('tecno pova '):
+                prefixes.add(base.removeprefix('tecno '))
             for prefix in prefixes:
                 if prefix and ' ' in prefix:
                     model_prefixes[prefix.split()[0]][prefix].add(i)

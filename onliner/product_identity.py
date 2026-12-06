@@ -22,6 +22,15 @@ def normalize_name(name):
     s = re.sub(r'(?i)^\s*xiaomi\s+(?=poco\b)', '', s)
     s = re.sub(r'(?i)^\s*(?=redmi\b)', 'Xiaomi ', s)
     s = re.sub(r'(?i)\b(?:4g\s*/\s*lte|lte)\b', '4G', s)
+    # Normalize explicit brand + unambiguous phone family, not arbitrary SKU codes.
+    s=re.sub(r'(?i)^samsung\s+(?=(?:[asmf]\d{2}(?:e|s)?\b|z\s+(?:flip|fold)\b))','Samsung Galaxy ',s)
+    s=re.sub(r'(?i)^(?=pova\s+\d+\b)','Tecno ',s)
+    # POVA 6 and POVA 6 Neo retain distinct names; never strip Neo or 5G.
+    s=re.sub(r'(?i)^tecno\s+pova\s*(?=\d)','Tecno Pova ',s)
+    # Samsung short factory code is recognized only inside a Samsung title,
+    # and only in parentheses or as an explicitly labelled SM code.
+    if re.match(r'(?i)^samsung\b',s):
+        s=re.sub(r'(?i)\(\s*([asmf]\d{3}[a-z][a-z0-9]*)\s*\)',r'(SM-\1)',s)
     # Restrict bare capacity pairs to familiar RAM and storage values.
     pair = r'(?<![\w.])(4|6|8|12|16|18|24|32|48|64|96)(?:\s*(?:gb|гб|g)?\s*[/+]\s*|\s*(?:gb|гб|g)\s+)\s*(64|128|256|512|1024|2048)\s*(?:gb|гб|g)?(?![\w.])'
     s=re.sub(pair, lambda m: f'{m[1]}GB/{m[2]}GB', s, flags=re.I)
@@ -104,8 +113,9 @@ def normalize_device_name(name,kind=None):
 
 def factory_codes(name):
     """Recognize Samsung device codes, not arbitrary supplier SKU strings."""
+    s=normalize_name(name)
     return frozenset('sm'+m.lower() for m in re.findall(
-        r'(?i)(?<!\w)sm[\s-]?([a-z]\d{3,5}[a-z0-9]*)(?!\w)',str(name or '')))
+        r'(?i)(?<!\w)sm[\s-]?([a-z]\d{3,5}[a-z0-9]*)(?!\w)',s))
 
 def conflicting_codes(first,second):
     a,b=factory_codes(first),factory_codes(second)
