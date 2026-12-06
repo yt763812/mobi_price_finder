@@ -77,3 +77,16 @@ class CompetitorTests(unittest.TestCase):
         with patch('onliner.competitor.lookup',side_effect=PermissionError('HTTP 429')) as lookup, patch('onliner.competitor.time.sleep'):
             self.assertEqual(annotate([('Можно добавить',[header]+rows)]),{'api_error':1,'not_checked':1})
             self.assertEqual(lookup.call_count,1)
+
+    def test_on_demand_cache(self):
+        from datetime import datetime,timezone,timedelta
+        from onliner.competitor import cached
+        now=datetime.now(timezone.utc)
+        item={'pricing':{'competitor':{'shop_id':'19936','status':'found'}}}
+        self.assertTrue(cached(item,now))
+        item['pricing']['competitor'].update(status='api_error',checked_at=(now-timedelta(seconds=30)).isoformat())
+        self.assertTrue(cached(item,now))
+        item['pricing']['competitor']['checked_at']=(now-timedelta(minutes=3)).isoformat()
+        self.assertFalse(cached(item,now))
+        item['pricing']['competitor']['status']='not_checked'
+        self.assertFalse(cached(item,now))

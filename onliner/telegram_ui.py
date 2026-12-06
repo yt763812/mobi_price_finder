@@ -154,6 +154,11 @@ async def show_candidates(message,offset=0,group='all'):
     if not rows:
         await message.reply_text('Нет кандидатов, ожидающих решения.')
         return
+    if group in ('ready','ready_all'):
+        try:
+            await asyncio.to_thread(competitor.page_prices,rows)
+        except Exception:
+            log.exception('On-demand competitor lookup failed')
     discounts=await asyncio.to_thread(promo.get_settings)
     for item in rows:
         price = f'{item["price_byn"]} BYN' if item['price_byn'] is not None else 'не указана'

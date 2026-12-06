@@ -1,6 +1,7 @@
 """Read-only public Onliner price comparison; never uses merchant credentials."""
 import logging
 import time
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -132,7 +133,8 @@ class PublicAPIError(ValueError):
 
 def fetch(session,url,deadline,**kwargs):
     if time.monotonic()>=deadline:raise TimeoutError('competitor budget')
-    response=session.get(url,timeout=(4,8),**kwargs)
+    remaining=deadline-time.monotonic()
+    response=session.get(url,timeout=(min(4,max(.1,remaining/2)),min(8,max(.1,remaining/2))),**kwargs)
     endpoint='поиск карточки' if '/search/' in url else 'предложения магазинов'
     if response.status_code in (403,429):raise PermissionError(f'{endpoint}: HTTP {response.status_code}')
     if not response.ok:raise PublicAPIError(f'{endpoint}: HTTP {response.status_code}')
@@ -223,6 +225,72 @@ def annotate(sheets,*,progress=None,max_seconds=900):
         counts[result['status']]+=1
     if progress:progress(len(targets)+len(deferred),len(targets)+len(deferred))
     return dict(counts)
+
+# Shared by both managers in the bot process. Do not send concurrent
+# batches or immediately retry a public API rate limit.
+_page_lock=threading.Lock()
+_pause_until=0.0
+
+def cached(item,now=None):
+    value=(item.get('pricing') or {}).get('competitor') or {}
+    if value.get('shop_id')!=SHOP_ID:return False
+    if value.get('status') in ('found','not_found'):return True
+    if value.get('status')=='not_checked':return False
+    try:
+        age=((now or datetime.now(timezone.utc))-datetime.fromisoformat(value['checked_at'])).total_seconds()
+        return 0<=age<120
+    except (ValueError,TypeError,KeyError):return False
+
+def page_prices(items,max_seconds=20):
+    """Fetch only the displayed page. Persist results for this sync, not future jobs."""
+    from . import store
+    from psycopg.types.json import Jsonb
+    global _pause_until
+    targets={}
+    for item in items:
+        p=item.get('pricing') or {}
+        l=item.get('catalog_lookup') or {}
+        pid=str(l.get('product_id') or '')
+        if p.get('status')=='ok' and l.get('status')=='exact' and pid.isdigit() and l.get('title') and not cached(item):
+            targets.setdefault((item['last_job_id'],pid),[]).append(item)
+    if not targets:return
+    if not _page_lock.acquire(blocking=False):return
+    try:
+        deadline=time.monotonic()+max_seconds
+        with requests.Session() as session:
+            session.headers.update({'Accept':'application/json','User-Agent':'MobiStore-PriceFinder/1.0'})
+            for (job_id,pid),entries in targets.items():
+                if time.monotonic()>=deadline or time.monotonic()<_pause_until:break
+                # Check the job and cached result again after obtaining the lock.
+                with store.connect() as conn:
+                    row=conn.execute("""SELECT c.pricing FROM onliner_candidates c
+                        JOIN onliner_jobs j ON j.id=c.last_job_id
+                        WHERE c.last_job_id=%s AND c.catalog_lookup->>'product_id'=%s
+                        AND j.state='completed' AND j.id=(SELECT max(id) FROM onliner_jobs)
+                        AND c.pricing ? 'competitor' ORDER BY c.id LIMIT 1""",(job_id,pid)).fetchone()
+                if row and cached(row):
+                    result=row['pricing']['competitor']
+                else:
+                    try:
+                        result=lookup(session,entries[0]['catalog_lookup'],deadline)
+                    except PermissionError as exc:
+                        _pause_until=time.monotonic()+300
+                        result=stamp('api_error',reason=str(exc))
+                    except (requests.RequestException,ValueError,TypeError,KeyError,TimeoutError) as exc:
+                        reason=str(exc) if isinstance(exc,PublicAPIError) else type(exc).__name__
+                        result=stamp('api_error',reason=reason)
+                    time.sleep(.15)
+                with store.connect() as conn:
+                    updated=conn.execute("""UPDATE onliner_candidates c SET pricing=jsonb_set(c.pricing,'{competitor}',%s,true)
+                        WHERE c.last_job_id=%s AND c.catalog_lookup->>'product_id'=%s
+                        AND c.pricing->>'status'='ok' AND c.catalog_lookup->>'status'='exact'
+                        AND EXISTS (SELECT 1 FROM onliner_jobs j WHERE j.id=c.last_job_id
+                            AND j.state='completed' AND j.id=(SELECT max(id) FROM onliner_jobs))""",
+                        (Jsonb(result),job_id,pid)).rowcount
+                if updated:
+                    for item in entries:item['pricing']['competitor']=result
+    finally:
+        _page_lock.release()
 
 def labels(item):
     l=item.get('catalog_lookup') or {}

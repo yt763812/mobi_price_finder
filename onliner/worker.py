@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import requests
 
 from . import comparison, mobistore_api, exporter, store, availability, catalog_lookup, pricing
-from . import review_pipeline, publication, competitor, public_catalog
+from . import review_pipeline, publication, public_catalog
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
 log = logging.getLogger(__name__)
@@ -133,14 +133,7 @@ async def process(job_id):
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить'):
             stats[title] = len(rows)-1
-    store.stage(job_id,'competitor_prices')
-    def competitor_progress(done,total):
-        store.stage(job_id,f'competitor_prices {done}/{total}')
-    try:
-        stats['competitor']=await asyncio.to_thread(competitor.annotate,sheets,progress=competitor_progress)
-    except Exception as exc:
-        log.warning('Competitor comparison failed: %s',type(exc).__name__)
-        stats['competitor']={'error':type(exc).__name__}
+    stats['competitor']={'mode':'on_demand'}
     store.stage(job_id,'save_results')
     summary = store.complete(job_id,sheets,stats,{
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
