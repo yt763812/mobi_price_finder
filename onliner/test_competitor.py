@@ -24,3 +24,21 @@ class CompetitorTests(unittest.TestCase):
         self.assertEqual(parse_positions({'shops':[{'id':19936,'positions':[{'price':row['price']}]}]},2)['price'],'123')
         self.assertEqual(parse_positions({'data':{'offers':[row]}},2)['price'],'123')
         with self.assertRaises(ValueError):parse_positions({'shops':[{'id':19936,'positions':[{'shop_id':2,'price':row['price']}]}]},2)
+
+    def test_primary_extra_positions(self):
+        def row(i,s,p):
+            return {'id':i,'shop':{'id':s},'price':{'currency':'BYN','amount':p}}
+        other=row(1,2,'100')
+        target=row(2,19936,'150')
+        data={'positions':{'primary':[other],'extra':[target],'original_positions_count':2,
+                           'preview_limit':1,'min_price':{'currency':'BYN','amount':'100'}}}
+        result=parse_positions(data,2)
+        self.assertEqual(result['price'],'150')
+        self.assertTrue(result['complete'])
+        data['positions']['extra']=[]
+        self.assertEqual(parse_positions(data,2)['status'],'unverified')
+        data['positions']['original_positions_count']=1
+        self.assertEqual(parse_positions(data,2)['status'],'not_found')
+        data['positions']['primary']=[other,other]
+        data['positions']['original_positions_count']=2
+        self.assertEqual(parse_positions(data,2)['status'],'unverified')

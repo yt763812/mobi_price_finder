@@ -53,7 +53,15 @@ def extract_positions(data):
     if isinstance(data,list):
         rows=data
     elif isinstance(data,dict):
-        rows=next((data[k] for k in ('positions','offers','shops','items','data') if isinstance(data.get(k),list)),None)
+        grouped=data.get('positions')
+        if isinstance(grouped,dict):
+            primary=grouped.get('primary')
+            extra=grouped.get('extra')
+            if not isinstance(primary,list) or not isinstance(extra,list):
+                raise ValueError('positions.primary/extra: '+schema(grouped))
+            rows=primary+extra
+        else:
+            rows=next((data[k] for k in ('positions','offers','shops','items','data') if isinstance(data.get(k),list)),None)
         if rows is None and isinstance(data.get('data'),dict):
             return extract_positions(data['data'])
         if rows is None:raise ValueError('структура JSON: '+schema(data)[:450])
@@ -86,6 +94,16 @@ def parse_positions(data,pid):
         try:complete=int(page['current'])==int(page['last'])==1
         except (ValueError,TypeError,KeyError):pass
     if isinstance(meta.get('total'),int) and meta['total']==len(rows) and isinstance(meta.get('positions'),list):complete=True
+    grouped=meta.get('positions')
+    if isinstance(grouped,dict):
+        # The public endpoint may return a preview, not the full shop list.
+        # Count alone cannot prove coverage when duplicate rows are present.
+        total=grouped.get('original_positions_count')
+        ids=[r.get('id') for r in rows]
+        complete=(type(total) is int and total==len(rows) and
+                  (not rows or (all(isinstance(i,(str,int)) and not isinstance(i,bool) for i in ids)
+                   and len(set(map(str,ids)))==len(rows))))
+
     prices=[]
     for row in rows:
         if not isinstance(row,dict):raise ValueError('position shape')
