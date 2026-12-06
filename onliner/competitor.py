@@ -41,21 +41,56 @@ def shop_id(row):
     if nested is not None and flat is not None and str(nested)!=str(flat):raise ValueError('shop identity conflict')
     return str(nested if nested is not None else flat) if nested is not None or flat is not None else None
 
+def schema(value,depth=0):
+    # Log field names and types only; never raw response values.
+    if depth>=3:return type(value).__name__
+    if isinstance(value,dict):
+        return '{'+','.join(str(k)[:40]+':'+schema(v,depth+1) for k,v in list(value.items())[:18])+'}'
+    if isinstance(value,list):return '['+(schema(value[0],depth+1) if value else 'empty')+']'
+    return type(value).__name__
+
+def extract_positions(data):
+    if isinstance(data,list):
+        rows=data
+    elif isinstance(data,dict):
+        rows=next((data[k] for k in ('positions','offers','shops','items','data') if isinstance(data.get(k),list)),None)
+        if rows is None and isinstance(data.get('data'),dict):
+            return extract_positions(data['data'])
+        if rows is None:raise ValueError('структура JSON: '+schema(data)[:450])
+    else:raise ValueError('структура JSON: '+schema(data)[:450])
+    result=[]
+    for row in rows:
+        if not isinstance(row,dict):raise ValueError('строка: '+schema(row))
+        children=row.get('positions',row.get('offers'))
+        if isinstance(children,list):
+            sid=shop_id(row)
+            # For a shop-group object, its own ID refers to the shop only
+            # when the response explicitly identifies it as such.
+            if sid is None and isinstance(data,dict) and data.get('shops') is rows:
+                sid=row.get('id')
+            if sid is None:raise ValueError('группа без shop ID: '+schema(row)[:350])
+            for child in children:
+                if not isinstance(child,dict):raise ValueError('position shape')
+                child_sid=shop_id(child)
+                if child_sid is not None and child_sid!=str(sid):raise ValueError('shop identity conflict')
+                result.append(dict(child,shop_id=str(sid)))
+        else:result.append(row)
+    return result
+
 def parse_positions(data,pid):
-    if not isinstance(data,dict) or not isinstance(data.get('positions'),list):
-        raise ValueError('positions response shape')
-    rows=data['positions']
-    page=data.get('page')
+    rows=extract_positions(data)
+    meta=data if isinstance(data,dict) else {}
+    page=meta.get('page')
     complete=False
     if isinstance(page,dict):
         try:complete=int(page['current'])==int(page['last'])==1
         except (ValueError,TypeError,KeyError):pass
-    if isinstance(data.get('total'),int) and data['total']==len(rows):complete=True
+    if isinstance(meta.get('total'),int) and meta['total']==len(rows) and isinstance(meta.get('positions'),list):complete=True
     prices=[]
     for row in rows:
         if not isinstance(row,dict):raise ValueError('position shape')
         sid=shop_id(row)
-        if sid is None:raise ValueError('shop ID missing')
+        if sid is None:raise ValueError('shop ID missing: '+schema(row)[:350])
         if sid!=SHOP_ID:continue
         product=row.get('product')
         if isinstance(product,dict) and product.get('id') is not None and str(product['id'])!=str(pid):
@@ -63,7 +98,7 @@ def parse_positions(data,pid):
         if row.get('productId') is not None and str(row['productId'])!=str(pid):
             raise ValueError('product ID mismatch')
         ordinary=money(row.get('price')) or money(row.get('position_price'))
-        if ordinary is None:raise ValueError('shop price not verified')
+        if ordinary is None:raise ValueError('shop price not verified: '+schema(row)[:350])
         promo=money(row.get('price_promo')) or money(row.get('pricePromo')) or money(row.get('promo_price'))
         if promo is not None and promo>=ordinary:promo=None
         prices.append((ordinary,promo))
@@ -96,7 +131,9 @@ def lookup(session,lookup,deadline):
     if key is None:return stamp('key_unverified')
     data=fetch(session,SHOP+'/products/'+key+'/positions',deadline)
     try:return parse_positions(data,pid)
-    except ValueError as exc:raise PublicAPIError('предложения магазинов: '+str(exc)) from None
+    except ValueError as exc:
+        log.warning('Competitor response schema product=%s: %s',pid,schema(data)[:1800])
+        raise PublicAPIError('предложения магазинов: '+str(exc)) from None
 
 def annotate(sheets,*,progress=None,max_seconds=180):
     targets={}

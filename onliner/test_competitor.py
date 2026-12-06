@@ -17,3 +17,10 @@ class CompetitorTests(unittest.TestCase):
     def test_label(self):
         item={'catalog_lookup':{'status':'exact','manufacturer_name':'Apple'},'pricing':{'recommended_byn':'200','competitor':{'shop_id':'19936','status':'found','price':'150'}}}
         self.assertIn('50.00 BYN',labels(item)[1])
+
+    def test_list_and_shop_groups(self):
+        row={'shop':{'id':19936},'price':{'currency':'BYN','amount':'123'}}
+        self.assertEqual(parse_positions([row],2)['price'],'123')
+        self.assertEqual(parse_positions({'shops':[{'id':19936,'positions':[{'price':row['price']}]}]},2)['price'],'123')
+        self.assertEqual(parse_positions({'data':{'offers':[row]}},2)['price'],'123')
+        with self.assertRaises(ValueError):parse_positions({'shops':[{'id':19936,'positions':[{'shop_id':2,'price':row['price']}]}]},2)
