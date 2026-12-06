@@ -53,19 +53,26 @@ def payload_matches(item,payload):
 def init_publication(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_attempts (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        product_id TEXT NOT NULL UNIQUE, candidate_id BIGINT NOT NULL,
+        product_id TEXT NOT NULL, candidate_id BIGINT NOT NULL,
         job_id BIGINT NOT NULL, actor_id BIGINT NOT NULL,
         payload JSONB NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
         detail TEXT, import_id TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS import_report JSONB')
+    conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS previous_offer JSONB')
+    conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS sent_payload JSONB')
+    conn.execute('ALTER TABLE onliner_publication_attempts DROP CONSTRAINT IF EXISTS onliner_publication_attempts_product_id_key')
+    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS onliner_publication_active_product
+        ON onliner_publication_attempts(product_id) WHERE state IN ('queued','checking','sending','accepted','uncertain')""")
+    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS onliner_publication_job_product
+        ON onliner_publication_attempts(job_id,product_id) WHERE state NOT IN ('blocked')""")
 
 def publication_mode():
     if os.getenv('ONLINER_PUBLISH_ENABLED','').strip()!='1':return 'off'
     return 'iphone' if os.getenv('ONLINER_PUBLISH_MODE','').strip().lower()=='iphone' else 'pilot'
 
-def enqueue(cid,actor,expected_digest):
-    return enqueue_many([cid],actor,expected_digest)[0]
+def enqueue(cid,actor,expected_digest,plans=None):
+    return enqueue_many([cid],actor,expected_digest,plans)[0]
 
 def publication_snapshot():
     from . import store
@@ -76,7 +83,13 @@ def publication_snapshot():
         rows=conn.execute("""SELECT c.*, a.state AS publication_state,
             a.import_id AS publication_import_id, a.detail AS publication_detail
             FROM onliner_candidates c
-            LEFT JOIN onliner_publication_attempts a ON a.product_id=c.catalog_lookup->>'product_id'
+            LEFT JOIN LATERAL (
+                SELECT * FROM onliner_publication_attempts a
+                WHERE a.product_id=c.catalog_lookup->>'product_id'
+                AND (a.state IN ('queued','checking','sending','accepted','uncertain')
+                     OR (a.job_id=c.last_job_id AND a.state<>'blocked'))
+                ORDER BY a.id DESC LIMIT 1
+            ) a ON TRUE
             WHERE c.last_job_id=%s ORDER BY c.id""",(job['id'],)).fetchall()
         for item in rows:
             if not is_iphone(item):
@@ -113,11 +126,11 @@ def snapshot_text(snapshot):
             f"Исключено из отправки: {len(snapshot['excluded'])}\n"
             f"Согласовано других позиций (не iPhone или не подтверждён раздел 181): {snapshot['other_approved']}")
 
-def batch_digest(items, discounts=None):
-    data=[(str(x['id']),build_payload(x,discounts)) for x in sorted(items,key=lambda x:x['id'])]
+def batch_digest(items, discounts=None, plans=None):
+    data=[(str(x['id']),build_payload(x,discounts),None if plans is None else plans[str(x['id'])]) for x in sorted(items,key=lambda x:x['id'])]
     return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
 
-def enqueue_many(cids,actor,expected_digest=None):
+def enqueue_many(cids,actor,expected_digest=None,plans=None):
     from . import store
     from psycopg.types.json import Jsonb
     if actor not in store.approval_ids():raise ValueError('Нет доступа.')
@@ -132,24 +145,23 @@ def enqueue_many(cids,actor,expected_digest=None):
             raise ValueError('Очередь изменилась. Открой список заново.')
         from .promo import get_settings
         discounts=get_settings(conn)
-        if expected_digest is None or batch_digest(items,discounts)!=expected_digest:
+        if plans is None or expected_digest is None or batch_digest(items,discounts,plans)!=expected_digest:
             raise ValueError('Состав или цены изменились. Подтверди заново.')
         payloads=[build_payload(item,discounts) for item in items]
         if len({p['productId'] for p in payloads})!=len(payloads):
             raise ValueError('В списке повторяется productId. Разреши конфликт вручную.')
         ids=[]
         for item,payload in zip(items,payloads):
-            row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload)
-                VALUES (%s,%s,%s,%s,%s)
-                ON CONFLICT(product_id) DO UPDATE SET
-                    candidate_id=EXCLUDED.candidate_id,job_id=EXCLUDED.job_id,
-                    actor_id=EXCLUDED.actor_id,payload=EXCLUDED.payload,
-                    state='queued',detail='Manual retry after pre-send block',updated_at=now()
-                WHERE onliner_publication_attempts.state='blocked'
-                  AND onliner_publication_attempts.import_id IS NULL
-                RETURNING id""",
-                (str(payload['productId']),item['id'],job['id'],actor,Jsonb(payload))).fetchone()
-            if not row:raise ValueError('Для productId '+str(payload['productId'])+' уже есть активная или завершённая отправка.')
+            plan=plans[str(item['id'])]
+            if plan['mode'] not in ('new','update'):raise ValueError('Позиция не требует отправки.')
+            pid=str(payload['productId'])
+            if conn.execute("""SELECT id FROM onliner_publication_attempts WHERE product_id=%s
+                AND (state IN ('queued','checking','sending','accepted','uncertain')
+                OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job['id'])).fetchone():
+                raise ValueError('Для productId '+pid+' уже есть активная отправка или публикация этой сверки.')
+            row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,previous_offer,detail)
+                VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (pid,item['id'],job['id'],actor,Jsonb(payload),Jsonb(plan['old']),plan['mode'])).fetchone()
             ids.append(row['id'])
         return ids
 
@@ -252,6 +264,57 @@ def authorize(session):
         raise ValueError('OAuth не вернул токен.')
     session.headers.update({'Authorization':'Bearer '+token['access_token'],'Accept':'application/json'})
 
+# Only documented writable position fields may be replayed. Unknown fields
+# are deliberately rejected rather than silently dropping shop settings.
+WRITABLE=set(PROFILE)|{'productId','id','category','vendor','model','article','price',
+    'increasedMinipayInstallment','maxMinipayInstallment','creditForNationalGoods',
+    'shopInstallmentTerms','courierDeliveryPrices'}
+REQUIRED=set(PROFILE)-{'pricePromo'} | {'productId','id','category','vendor','model','article','price'}
+
+def offer_plan(whole,section,payload):
+    pid=str(payload['productId'])
+    for rows in (whole,section):
+        if not rows or not all(isinstance(x,dict) and str(x.get('productId') or '').isdigit() for x in rows):
+            raise ValueError('Неполный или неизвестный формат действующего прайса.')
+    a=[x for x in whole if str(x['productId'])==pid]
+    b=[x for x in section if str(x['productId'])==pid]
+    if a!=b:raise ValueError('Весь прайс и раздел расходятся по productId '+pid)
+    if len(a)>1:raise ValueError('Несколько предложений одного productId; ручное обновление в кабинете.')
+    if not a:
+        if any(str(x.get('id'))==payload['id'] for x in whole+section):
+            raise ValueError('ID предложения уже используется другим товаром.')
+        return {'mode':'new','old':None}
+    old=a[0]
+    if not REQUIRED.issubset(old) or set(old)-WRITABLE:
+        raise ValueError('Экспорт не содержит полный набор полей для безопасного обновления.')
+    if not str(old.get('id') or '') or str(old.get('currency')).upper()!='BYN':
+        raise ValueError('Не подтверждены ID предложения или валюта.')
+    if any(str(x.get('id'))==str(old['id']) and str(x['productId'])!=pid for x in whole+section):
+        raise ValueError('ID предложения используется другим товаром.')
+    try:
+        regular=Decimal(str(old['price']))
+        promo=Decimal(str(old.get('pricePromo') or '0'))
+        if not regular.is_finite() or not promo.is_finite() or regular<=0 or promo<0:raise ValueError()
+    except (ValueError,TypeError,ArithmeticError):raise ValueError('Не удалось прочитать действующие цены.')
+    if promo>0 and Decimal(payload['pricePromo'])==0:
+        raise ValueError('Отключение действующей промоцены через API пока не подтверждено.')
+    mode='same' if regular==Decimal(payload['price']) and promo==Decimal(payload['pricePromo']) else 'update'
+    return {'mode':mode,'old':old}
+
+def preview_plans(items,discounts):
+    # Read-only. One pair of exports for the complete batch.
+    with requests.Session() as session:
+        authorize(session)
+        whole=read_positions(session)
+        section=read_positions(session,181)
+        return {str(x['id']):offer_plan(whole,section,build_payload(x,discounts)) for x in items}
+
+def plan_line(payload,plan):
+    old=plan['old']
+    if old is None:return f"🆕 Добавить: {payload['price']} BYN; промо {payload['pricePromo']}"
+    tag='➖ Без изменений' if plan['mode']=='same' else '🔄 Заменить цены'
+    return f"{tag}: {old['price']} → {payload['price']} BYN; промо {old.get('pricePromo') or '0.00'} → {payload['pricePromo']}"
+
 def status_code(result):
     if not isinstance(result,dict):return 'UNKNOWN'
     return str(result.get('status_code') or result.get('status') or 'UNKNOWN').upper()
@@ -298,6 +361,7 @@ def poll_one():
         row=conn.execute("""UPDATE onliner_publication_attempts SET updated_at=now()
             WHERE id=(SELECT id FROM onliner_publication_attempts
                 WHERE state IN ('accepted','review_required') AND import_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts newer WHERE newer.product_id=onliner_publication_attempts.product_id AND newer.id>onliner_publication_attempts.id AND newer.state NOT IN ('blocked'))
                   AND updated_at < now()-CASE WHEN state='review_required' THEN interval '10 minutes' ELSE interval '30 seconds' END
                 ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING *""").fetchone()
@@ -322,7 +386,7 @@ def poll_one():
             if code!='STATUS_OK':
                 finish(rid,'import_error',code+'; отчёт сохранён; повтор запрещён',iid)
                 return True
-            differences=verify_export(session,row['payload'])
+            differences=verify_export(session,row['sent_payload'] or row['payload'])
             if not differences:
                 finish(rid,'verified','STATUS_OK; предложение, цена и наличие подтверждены в API',iid)
             else:
@@ -343,7 +407,7 @@ def process_one():
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
         row=conn.execute("""UPDATE onliner_publication_attempts SET state='checking',updated_at=now()
             WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued'
-                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain','import_error'))
+                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain'))
                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING *""").fetchone()
     if not row:return False
@@ -380,10 +444,19 @@ def process_one():
             if not section or manufacturers.get(mid)!='Apple' or title!=payload['model']:
                 raise ValueError('Карточка официального каталога изменилась.')
             payload=dict(payload,category=section)
-            stage='GET /positions: проверка отсутствия товара'
-            check_absent(read_positions(session),payload)
-            stage='GET /sections/181/positions: повторная проверка'
-            check_absent(read_positions(session,181),payload)
+            stage='Повторная проверка действующего прайса'
+            plan=offer_plan(read_positions(session),read_positions(session,181),payload)
+            if plan['old']!=row['previous_offer']:
+                raise ValueError('Действующее предложение изменилось после подтверждения. Проверь заново.')
+            if plan['mode']=='same':
+                finish(rid,'verified','Цены уже совпадают; PATCH не требуется')
+                return True
+            if plan['mode']=='update':
+                # Preserve all existing writable fields, including the shop ID.
+                payload=dict(plan['old'],price=payload['price'],pricePromo=payload['pricePromo'])
+            with store.connect() as conn:
+                from psycopg.types.json import Jsonb
+                conn.execute('UPDATE onliner_publication_attempts SET sent_payload=%s WHERE id=%s',(Jsonb(payload),rid))
             # Durable state before network call: no automatic retry after ambiguity.
             stage='PATCH /pricelists'
             finish(rid,'sending','PATCH starting; no automatic retry')

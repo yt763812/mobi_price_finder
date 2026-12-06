@@ -302,7 +302,7 @@ async def callback(update,context):
                 for i in range(0,len(lines),10):
                     await query.message.reply_text('\n'.join(lines[i:i+10])[:3900])
             if not items:
-                await query.message.reply_text('Нет новых iPhone, доступных для отправки. Проверь счётчики выше и журнал отправок.',
+                await query.message.reply_text('Нет iPhone, доступных для отправки. Проверь счётчики выше и журнал отправок.',
                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],[InlineKeyboardButton('🍏 Готовые предложения',callback_data='onl:list:0:ready')]]))
             if items:
                 await query.message.reply_text(f'Готово к отправке: {len(items)} iPhone. Ниже первые 25; общий список доступен через пакетную проверку.',
@@ -314,33 +314,39 @@ async def callback(update,context):
             items=await asyncio.to_thread(pub.eligible_items)
             discounts=await asyncio.to_thread(promo.get_settings)
             if not items:
-                await query.message.reply_text('Нет новых согласованных iPhone.')
+                await query.message.reply_text('Нет согласованных iPhone для отправки.')
                 return
             try:
-                digest=pub.batch_digest(items,discounts)
+                plans=await asyncio.to_thread(pub.preview_plans,items,discounts)
+                lines=[f"{x['catalog_lookup']['product_id']} · {x['catalog_lookup']['title']}\n{pub.plan_line(pub.build_payload(x,discounts),plans[str(x['id'])])}" for x in items]
+                items=[x for x in items if plans[str(x['id'])]['mode']!='same']
+                digest=pub.batch_digest(items,discounts,plans)
                 if len({pub.build_payload(x,discounts)['productId'] for x in items})!=len(items):
                     raise ValueError('Повтор productId; требуется ручная проверка.')
-            except ValueError as exc:
+            except (ValueError,KeyError,TypeError) as exc:
                 await query.message.reply_text(str(exc))
                 return
-            lines=[f"{x['catalog_lookup']['product_id']} · {x['catalog_lookup']['title']} · {final_price(x)} BYN · промо {pub.build_payload(x,discounts)['pricePromo']} BYN" for x in items]
-            for i in range(0,len(lines),20):
-                await query.message.reply_text('\n'.join(lines[i:i+20]))
+            for i in range(0,len(lines),10):
+                await query.message.reply_text('\n'.join(lines[i:i+10]))
+            if not items:
+                await query.message.reply_text('Все действующие цены совпадают. Отправка не нужна.')
+                return
             await query.message.reply_text(
-                f"Всего: {len(items)} iPhone. Отправка последовательно, только новые позиции.\n"
-                f"Изготовитель: {pub.PROFILE['producer']}\nИмпортёр: {pub.PROFILE['importer']}\n"
-                f"СЦ: {pub.PROFILE['serviceCenters']}\nГарантия 12 мес.; Минск 1 день, РБ 3 дня; Халва 3 мес.\n"
-                "Подтверди только если реквизиты и наличие верны для ВСЕХ перечисленных товаров.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f'Подтверждаю отправку {len(items)} iPhone',callback_data=f'onl:publishbatchconfirm:{digest}')]]))
+                f"Всего к отправке: {len(items)}. Подтверди добавление новых и замену показанных действующих цен.\n"
+                f"Для новых: изготовитель {pub.PROFILE['producer']}\nИмпортёр {pub.PROFILE['importer']}\nСЦ {pub.PROFILE['serviceCenters']}\n"
+                "Гарантия 12 мес.; Минск 1 день, РБ 3 дня; Халва 3 мес. Для существующих остальные поля сохраняются.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Подтверждаю добавление и замену цен',callback_data=f'onl:publishbatchconfirm:{digest}')]]))
         elif action[1]=='publishbatchconfirm' and len(action)==3:
             try:
                 items=await asyncio.to_thread(pub.eligible_items)
                 discounts=await asyncio.to_thread(promo.get_settings)
-                if not items or pub.batch_digest(items,discounts)!=action[2]:
-                    raise ValueError('Список изменился. Открой пакетную проверку снова.')
-                ids=await asyncio.to_thread(pub.enqueue_many,[x['id'] for x in items],update.effective_user.id,action[2])
-                await query.message.reply_text(f'В очередь записано {len(ids)} iPhone. Проверяй журнал. Отправка ещё не подтверждена.')
-            except ValueError as exc:
+                plans=await asyncio.to_thread(pub.preview_plans,items,discounts)
+                items=[x for x in items if plans[str(x['id'])]['mode']!='same']
+                if not items or pub.batch_digest(items,discounts,plans)!=action[2]:
+                    raise ValueError('Список или действующие цены изменились. Открой проверку снова.')
+                ids=await asyncio.to_thread(pub.enqueue_many,[x['id'] for x in items],update.effective_user.id,action[2],plans)
+                await query.message.reply_text(f'В очередь записано {len(ids)} iPhone. Результат в журнале.')
+            except (ValueError,KeyError,TypeError) as exc:
                 await query.message.reply_text(str(exc))
         elif action[1]=='publishcancel':
             n=await asyncio.to_thread(pub.cancel_queued,update.effective_user.id)
@@ -352,7 +358,7 @@ async def callback(update,context):
                 await query.message.reply_text('Ожидающие заявки можно отменить до отправки.',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Отменить все ожидающие отправки',callback_data='onl:publishcancel')]]))
             await query.message.reply_text('Журнал: '+', '.join(f'{k}: {v}' for k,v in totals.items()) if totals else 'Отправок нет.')
             for i in range(0,len(rows),5):
-                await query.message.reply_text('\n'.join(f"#{r['id']} productId {r['product_id']}: {r['state']}; {r.get('detail') or ''}; импорт {r.get('import_id') or '—'}" for r in rows[i:i+5]))
+                await query.message.reply_text('\n'.join(f"#{r['id']} · {r['created_at'].strftime('%d.%m %H:%M')} · сверка {r['job_id']} · productId {r['product_id']}: {r['state']}; {r.get('detail') or ''}; импорт {r.get('import_id') or '—'}" for r in rows[i:i+5]))
         elif len(action) in (3,4) and action[2].isdigit():
             cid=int(action[2])
             if action[1]=='publishpreview' and len(action)==3:
@@ -360,18 +366,26 @@ async def callback(update,context):
                 try:
                     discounts=await asyncio.to_thread(promo.get_settings)
                     payload=pub.build_payload(item,discounts)
-                    digest=pub.batch_digest([item],discounts)
+                    plans=await asyncio.to_thread(pub.preview_plans,[item],discounts)
+                    plan=plans[str(item['id'])]
+                    digest=pub.batch_digest([item],discounts,plans)
+                    if plan['mode']=='same':
+                        await query.message.reply_text('Товар уже есть, цены совпадают. Обновление не требуется.')
+                        return
                 except (ValueError,KeyError,TypeError) as exc:
                     await query.message.reply_text(f'Отправка недоступна: {exc}')
                     return
                 await query.message.reply_text(
-                    f"Проверка одной новой позиции\n{payload['model']}\nproductId {payload['productId']}\nЦена {payload['price']} BYN\nЦена по промокоду: {payload['pricePromo']} BYN (0 = без скидки)\nГарантия 12 мес.; доставка Минск 1 день, РБ 3 дня; Халва 3 мес.\n"
+                    f"Проверка предложения\n{pub.plan_line(payload,plan)}\n{payload['model']}\nproductId {payload['productId']}\nЦена {payload['price']} BYN\nЦена по промокоду: {payload['pricePromo']} BYN (0 = без скидки)\nГарантия 12 мес.; доставка Минск 1 день, РБ 3 дня; Халва 3 мес.\n"
                     f"Изготовитель: {payload['producer']}\nИмпортёр: {payload['importer']}\nСЦ: {payload['serviceCenters']}\n"
-                    "Подтверждай только если реквизиты относятся именно к этому устройству. После подтверждения Worker проверит закупку и отсутствие товара на Onlíner. При разрешённом режиме публикации будет отправлен PATCH.",
-                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Подтверждаю реквизиты и отправку',callback_data=f'onl:publishconfirm:{cid}:{digest}')]]))
+                    "Для нового товара подтверди реквизиты. Для существующего изменяются только цены. Worker повторно проверит закупку и состояние прайса перед PATCH.",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Обновить цену и промоцену' if plan['mode']=='update' else 'Подтверждаю добавление',callback_data=f'onl:publishconfirm:{cid}:{digest}')]]))
             elif action[1]=='publishconfirm' and len(action)==4:
                 try:
-                    request_id=await asyncio.to_thread(pub.enqueue,cid,update.effective_user.id,action[3])
+                    item=await asyncio.to_thread(store.get_candidate,cid)
+                    discounts=await asyncio.to_thread(promo.get_settings)
+                    plans=await asyncio.to_thread(pub.preview_plans,[item],discounts)
+                    request_id=await asyncio.to_thread(pub.enqueue,cid,update.effective_user.id,action[3],plans)
                     await query.message.reply_text(f'Заявка #{request_id} записана. Это ещё не публикация. Результат в журнале отправок.')
                 except ValueError as exc:
                     await query.message.reply_text(str(exc))

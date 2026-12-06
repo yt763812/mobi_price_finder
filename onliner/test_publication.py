@@ -65,3 +65,15 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(read.call_count,2)
         with patch('onliner.publication.read_positions',side_effect=[[],[]]):
             self.assertTrue(verify_export(None,p))
+
+    def test_offer_plan(self):
+        from onliner.publication import offer_plan
+        p=build_payload(self.item())
+        other={'productId':456,'id':'456'}
+        self.assertEqual(offer_plan([other],[other],p)['mode'],'new')
+        old=dict(p,price='2100.00')
+        self.assertEqual(offer_plan([old],[old],p)['mode'],'update')
+        self.assertEqual(offer_plan([p],[p],p)['mode'],'same')
+        with self.assertRaises(ValueError):offer_plan([old],[other],p)
+        with self.assertRaises(ValueError):offer_plan([old,old],[old,old],p)
+        with self.assertRaises(ValueError):offer_plan([dict(old,unknown='x')],[dict(old,unknown='x')],p)
