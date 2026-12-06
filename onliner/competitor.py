@@ -153,7 +153,7 @@ def lookup(session,lookup,deadline):
         log.warning('Competitor response schema product=%s: %s',pid,schema(data)[:1800])
         raise PublicAPIError('предложения магазинов: '+str(exc)) from None
 
-def annotate(sheets,*,progress=None,max_seconds=180):
+def annotate(sheets,*,progress=None,max_seconds=900):
     targets={}
     for title,lines in sheets:
         if title not in ('Можно добавить','Проверить') or not lines:continue
@@ -164,7 +164,7 @@ def annotate(sheets,*,progress=None,max_seconds=180):
         for row in lines[1:]:
             p,l=row[pcol],row[lcol]
             if not isinstance(p,dict) or not isinstance(l,dict):continue
-            if p.get('status')=='ok' and l.get('status')=='exact' and str(l.get('manufacturer_name','')).lower()=='apple':
+            if p.get('status')=='ok' and l.get('status')=='exact':
                 pid=str(l.get('product_id') or '')
                 if pid.isdigit() and l.get('title'):targets.setdefault(pid,[]).append((p,l))
     counts=Counter()
@@ -199,7 +199,7 @@ def annotate(sheets,*,progress=None,max_seconds=180):
 
 def labels(item):
     l=item.get('catalog_lookup') or {}
-    if str(l.get('manufacturer_name','')).lower()!='apple' or l.get('status')!='exact':return []
+    if l.get('status')!='exact':return []
     p=item.get('pricing') or {}
     c=p.get('competitor') or {}
     if c.get('shop_id')!=SHOP_ID:return [f'🏪 {SHOP_NAME}: цена ещё не проверена']

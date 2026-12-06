@@ -42,3 +42,18 @@ class CompetitorTests(unittest.TestCase):
         data['positions']['primary']=[other,other]
         data['positions']['original_positions_count']=2
         self.assertEqual(parse_positions(data,2)['status'],'unverified')
+
+    def test_all_brands(self):
+        from unittest.mock import patch
+        from onliner.competitor import annotate
+        header=['Рекомендация цены','Результат поиска в каталоге']
+        rows=[[{'status':'ok','recommended_byn':'1083.68'},
+               {'status':'exact','manufacturer_name':'Xiaomi','product_id':'5339750','title':'Redmi Note 17 6GB/256GB'}],
+              [{'status':'ok','recommended_byn':'200'},
+               {'status':'exact','manufacturer_name':'Apple','product_id':'123','title':'iPhone'}],
+              [{'status':'ok'},{'status':'not_found','manufacturer_name':'Samsung'}]]
+        with patch('onliner.competitor.lookup',return_value={'shop_id':'19936','status':'found','price':'1000'}) as lookup, patch('onliner.competitor.time.sleep'):
+            self.assertEqual(annotate([('Можно добавить',[header]+rows)]),{'found':2})
+            self.assertEqual(lookup.call_count,2)
+        self.assertIn('83.68 BYN',labels({'pricing':rows[0][0],'catalog_lookup':rows[0][1]})[1])
+        self.assertNotIn('competitor',rows[2][0])
