@@ -74,22 +74,29 @@ def parse_positions(data,pid):
         return stamp('found',price=str(ordinary),promo=str(promo) if promo is not None else None,complete=complete)
     return stamp('not_found' if complete else 'unverified')
 
+class PublicAPIError(ValueError):
+    pass
+
 def fetch(session,url,deadline,**kwargs):
     if time.monotonic()>=deadline:raise TimeoutError('competitor budget')
     response=session.get(url,timeout=(4,8),**kwargs)
-    if response.status_code in (403,429):raise PermissionError('public API unavailable or rate limited')
-    response.raise_for_status()
-    return response.json()
+    endpoint='поиск карточки' if '/search/' in url else 'предложения магазинов'
+    if response.status_code in (403,429):raise PermissionError(f'{endpoint}: HTTP {response.status_code}')
+    if not response.ok:raise PublicAPIError(f'{endpoint}: HTTP {response.status_code}')
+    try:return response.json()
+    except ValueError:raise PublicAPIError(f'{endpoint}: ответ не JSON') from None
 
 def lookup(session,lookup,deadline):
     pid=str(lookup['product_id'])
     title=lookup['title']
     # Search by title only to discover the key; exact numerical ID is mandatory.
     data=fetch(session,CATALOG+'/search/products',deadline,params={'query':title})
-    key=exact_key(data,pid)
+    try:key=exact_key(data,pid)
+    except ValueError:raise PublicAPIError('поиск карточки: неизвестная структура JSON') from None
     if key is None:return stamp('key_unverified')
     data=fetch(session,SHOP+'/products/'+key+'/positions',deadline)
-    return parse_positions(data,pid)
+    try:return parse_positions(data,pid)
+    except ValueError as exc:raise PublicAPIError('предложения магазинов: '+str(exc)) from None
 
 def annotate(sheets,*,progress=None,max_seconds=180):
     targets={}
@@ -107,27 +114,28 @@ def annotate(sheets,*,progress=None,max_seconds=180):
                 if pid.isdigit() and l.get('title'):targets.setdefault(pid,[]).append((p,l))
     counts=Counter()
     deadline=time.monotonic()+max_seconds
-    stopped=False
+    stopped=None
     consecutive_errors=0
     with requests.Session() as session:
         session.headers.update({'Accept':'application/json','User-Agent':'MobiStore-PriceFinder/1.0'})
         for i,(pid,entries) in enumerate(targets.items()):
             if progress and i%10==0:progress(i,len(targets))
             if stopped or time.monotonic()>=deadline:
-                result=stamp('not_checked')
+                result=stamp('not_checked',reason=stopped or 'истёк лимит времени')
             else:
                 try:
                     result=lookup(session,entries[0][1],deadline)
                     consecutive_errors=0
                 except (PermissionError,TimeoutError) as exc:
-                    stopped=True
-                    result=stamp('api_error')
-                    log.warning('Competitor API stopped: %s',type(exc).__name__)
+                    stopped=str(exc)
+                    result=stamp('api_error',reason=stopped)
+                    log.warning('Competitor API stopped: %s',stopped)
                 except (requests.RequestException,ValueError,TypeError,KeyError) as exc:
-                    result=stamp('api_error')
+                    reason=str(exc) if isinstance(exc,PublicAPIError) else type(exc).__name__
+                    result=stamp('api_error',reason=reason)
                     consecutive_errors+=1
-                    if consecutive_errors>=3:stopped=True
-                    log.warning('Competitor product %s: %s',pid,type(exc).__name__)
+                    if consecutive_errors>=3:stopped='три ошибки подряд: '+reason
+                    log.warning('Competitor product %s: %s',pid,reason)
                 time.sleep(.15)
             for p,l in entries:p['competitor']=result
             counts[result['status']]+=1
@@ -144,7 +152,9 @@ def labels(item):
     when=str(c.get('checked_at',''))[:10]
     suffix=f' (сверка {when})' if when else ''
     if status!='found':
-        msg={'not_found':'предложение не найдено в полном ответе API','key_unverified':'ключ карточки не подтверждён','not_checked':'не проверено (лимит сверки)','api_error':'API недоступен или формат неизвестен','unverified':'предложение не подтверждено'}.get(status,'цена не проверена')
+        msg={'not_found':'предложение не найдено в полном ответе API','key_unverified':'ключ карточки не подтверждён','not_checked':'не проверено','api_error':'API недоступен или формат неизвестен','unverified':'предложение не подтверждено'}.get(status,'цена не проверена')
+        reason=c.get('reason')
+        if reason:msg+=' — '+str(reason)[:180]
         return [f'🏪 {SHOP_NAME}: {msg}{suffix}']
     try:
         price=Decimal(c['price'])
