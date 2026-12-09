@@ -34,6 +34,7 @@ from price_history_webapp import register_search, start_server
 from price_anomaly import mark_search
 from price_history import (product_identity, ensure_history_baseline, fetch_price_history,
                            render_price_history_chart, history_summary)
+from csv_telegram import configure_bot_api, start_csv_import
 from excel_importer import (inspect_xlsx, extract_xlsx, MAX_FILE_BYTES,
                             sheet_columns, inspect_mapping, sheet_fingerprint)
 
@@ -1475,6 +1476,10 @@ async def handle_excel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if supplier['currency'] not in ('USD', 'BYN', 'RUB', 'EUR'):
         await message.reply_text('Сначала укажи валюту в /settings.')
         return
+    doc = message.document
+    if doc and (doc.file_name or '').lower().endswith('.csv'):
+        await start_csv_import(update, context, supplier)
+        return
     album_id = message.media_group_id
     key = f'{message.chat_id}:{album_id}' if album_id else None
     draft = context.user_data.get('excel_album')
@@ -2336,7 +2341,8 @@ def main():
     except Exception:
         logger.exception('Mini App startup failed; PNG fallback remains available')
     logger.info('PostgreSQL: подключение успешно, таблицы готовы')
-    app = ApplicationBuilder().token(token).post_init(combined_post_init).build()
+    builder = configure_bot_api(ApplicationBuilder().token(token).post_init(combined_post_init))
+    app = builder.build()
     app.add_handler(TypeHandler(Update, track_chat_activity), group=-1)
     for command, handler in [('start', start), ('myid', myid), ('suppliers', suppliers),
                              ('addsupplier', addsupplier), ('settings', settings), ('prices', prices),

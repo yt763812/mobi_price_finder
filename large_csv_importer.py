@@ -12,21 +12,20 @@ MAX_CSV_BYTES = int(os.getenv('MAX_CSV_BYTES', str(1024 * 1024 * 1024)))
 
 
 def _rows(path):
-    # utf-8-sig handles BOM; cp1251 is common in Belarusian supplier exports.
-    for encoding in ('utf-8-sig', 'cp1251'):
-        try:
-            with open(path, 'r', encoding=encoding, newline='') as f:
-                sample = f.read(65536)
-                f.seek(0)
-                reader = csv.DictReader(f, delimiter=';', quotechar='"')
-                if not reader.fieldnames or not REQUIRED.issubset(set(reader.fieldnames)):
-                    raise ValueError('CSV должен содержать колонки «Модель» и «Розничная цена».')
-                yield from reader
-            return
-        except UnicodeDecodeError:
-            if encoding == 'cp1251':
-                raise
-
+    # Detect encoding before yielding rows: fallback after a late decoding error
+    # would replay rows already sent to COPY and inflate the import counts.
+    encoding = 'utf-8-sig'
+    try:
+        with open(path, 'r', encoding=encoding, newline='') as f:
+            while f.read(1024 * 1024):
+                pass
+    except UnicodeDecodeError:
+        encoding = 'cp1251'
+    with open(path, 'r', encoding=encoding, newline='') as f:
+        reader = csv.DictReader(f, delimiter=';', quotechar='"')
+        if not reader.fieldnames or not REQUIRED.issubset(set(reader.fieldnames)):
+            raise ValueError('CSV должен содержать колонки «Модель» и «Розничная цена».')
+        yield from reader
 
 def import_large_csv(path, supplier_id, expected_tax_status=None):
     """COPY staged offers then atomically replace the chosen supplier's snapshot.
