@@ -53,7 +53,10 @@ def notify(message):
                               json={'chat_id':telegram_id,'text':message},timeout=15)
             r.raise_for_status()
         except requests.RequestException as exc:
-            log.warning('Notification to admin %s failed: %s', telegram_id, str(exc)[:180])
+            # Requests exceptions can embed the full Telegram URL (bot token).
+            status = exc.response.status_code if exc.response is not None else None
+            log.warning('Notification to admin %s failed: %s HTTP status=%s',
+                        telegram_id, type(exc).__name__, status)
 
 
 async def process(job_id):
@@ -85,7 +88,10 @@ async def process(job_id):
     store.stage(job_id,'compare')
     aliases = comparison.get_aliases(None)
     shops, positions, excluded = comparison.build(shop_table(valid_rows),onliner_table(online),aliases)
-    sheets,stats,_ = comparison.make_report(shops,positions,excluded,{}, {})
+    sheets,report_counts,_ = comparison.make_report(shops,positions,excluded,{}, {})
+    # make_report returns Counter; job summary contains nested mappings as well.
+    # Counter.update adds counts and cannot merge nested dicts.
+    stats = dict(report_counts)
     stats['onliner_positions_total'] = len(online)
     from .product_identity import excluded_iphone
     skipped=0
