@@ -1,0 +1,86 @@
+import copy
+import sys
+import unittest
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from onliner import availability, pricing
+
+
+def sheets():
+    headers=['Категория магазина','Модель магазина','Цвет магазина','Цена, BYN','Причина','Результат поиска в каталоге']
+    def row(storage, color, lookup):
+        return ['Мобильные телефоны',f'Apple iPhone 16 Pro nano-SIM {storage}GB',color,2500,'test',lookup]
+    def lookup(pid,storage,color,section='181'):
+        return {'status':'exact','product_id':pid,'section_id':section,
+                'title':f'iPhone 16 Pro {storage}GB ({color})'}
+    return [('Можно добавить',[headers[:],
+             row(256,'пустынный титан',lookup('1',256,'пустынный титан')),
+             row(128,'черный',lookup('2',128,'черный','999999'))]),
+            ('Проверить',[headers[:],row(512,'черный',{'status':'not_found'})]),
+            ('Уже на Onliner',[headers[:]])]
+
+
+def offers():
+    def offer(sid,name,price,days):
+        return dict(supplier_id=sid,supplier_name=str(sid),original_name=name,
+                    price=price,currency='USD',tax_status='with_vat',
+                    delivery_workdays=days,condition_tags=[])
+    return [offer(1,'iPhone 16 Pro 256 Desert SIM+eSIM',500,2),
+            offer(1,'iPhone 16 Pro 256 Desert Titanium SIM+eSIM',520,2),
+            offer(2,'iPhone 16 Pro 256 Desert SIM+eSIM',450,3),
+            offer(3,'iPhone 16 Pro 256 Black SIM+eSIM',400,1),
+            offer(4,'iPhone 16 Pro 512 Black SIM+eSIM',600,1),
+            offer(5,'iPhone 16 Pro 128 Black SIM+eSIM',400,1),
+            dict(offer(6,'iPhone 16 Pro 256 Desert SIM+eSIM',100,1),condition_tags=['used'])]
+
+
+class CombinedScanTests(unittest.TestCase):
+    def run_scan(self, report, combined, rate):
+        connect=MagicMock()
+        conn=connect.return_value.__enter__.return_value
+        cursor=conn.cursor.return_value.__enter__.return_value
+        cursor.__iter__.side_effect=lambda:iter(offers())
+        fake_store=SimpleNamespace(connect=connect,learned_colors=lambda:[])
+        with patch.dict(sys.modules,{'onliner.store':fake_store,
+                        'price_history':SimpleNamespace(get_bsb_usd_sale_rate=lambda:rate)}):
+            if combined:
+                result=pricing.annotate(report,combined=True)
+            else:
+                result={'availability':availability.filter_candidates(report,True),
+                        'pricing':pricing.annotate(report)}
+        return result,cursor.execute.call_count
+
+    def test_one_scan_same_result_as_two(self):
+        for rate in (Decimal('3'),None):
+            with self.subTest(rate=rate):
+                legacy=sheets()
+                unified=copy.deepcopy(legacy)
+                before,n=self.run_scan(legacy,False,rate)
+                after,m=self.run_scan(unified,True,rate)
+                self.assertEqual(m,1)
+                self.assertEqual(n,2 if rate else 1)
+                self.assertEqual(after['availability'],before['availability'])
+                self.assertEqual(after['pricing'],before['pricing'])
+                self.assertEqual(after['supplier_scan']['rows'],len(offers()))
+                for _,lines in unified:
+                    for row in lines[1:]:
+                        if isinstance(row[-1],dict):
+                            row[-1].get('supplier_counts',{}).pop('preliminary',None)
+                self.assertEqual(unified,legacy)
+                if rate:
+                    row=next(row for _,lines in unified for row in lines[1:] if row[2]=='пустынный титан')
+                    self.assertEqual(row[-1]['status'],'ok')
+                    self.assertEqual(row[-1]['supplier_id'],1)
+                    self.assertEqual(row[-1]['supplier_counts']['confirmed'],2)
+
+    def test_unresolved_id_still_counts_availability(self):
+        report=sheets()
+        report[0][1][:]=report[0][1][:1]
+        result,queries=self.run_scan(report,True,Decimal('3'))
+        self.assertEqual(queries,1)
+        self.assertEqual(result['pricing'],{})
+        row=report[1][1][1]
+        self.assertEqual(row[-1]['status'],'unresolved_id')
+        self.assertEqual(row[-3],1)

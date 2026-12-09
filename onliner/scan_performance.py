@@ -21,6 +21,11 @@ class ScanProgress:
             if now - self.last >= self.interval:
                 self.report(now)
 
+    def snapshot(self):
+        elapsed=max(time.monotonic()-self.started,.001)
+        return {'rows':self.rows,'matched_rows':self.matched,'seconds':round(elapsed,2),
+                'offers_per_second':round(self.rows/elapsed,2)}
+
     def report(self, now=None, *, done=False):
         now = time.monotonic() if now is None else now
         elapsed = max(now - self.started, .001)

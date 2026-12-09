@@ -121,17 +121,16 @@ async def process(job_id):
         stats['public_catalog']={'error':type(exc).__name__}
     stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')})
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
-    store.stage(job_id,'check_supplier_availability')
-    log.info('Job %s starting supplier availability scan',job_id)
-    stats['availability'] = await asyncio.to_thread(availability.filter_candidates, sheets, True)
+    store.stage(job_id,'supplier_scan')
+    log.info('Job %s starting combined supplier availability and pricing scan',job_id)
+    combined = await asyncio.to_thread(pricing.annotate, sheets, combined=True)
+    stats.update(combined)
     log.info('Job %s supplier availability: %s',job_id,stats['availability'])
+    log.info('Job %s pricing: %s',job_id,stats['pricing'])
+    log.info('Job %s supplier scan: %s',job_id,stats['supplier_scan'])
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить','Уже на Onliner'):
             stats[title] = len(rows)-1
-    store.stage(job_id,'calculate_prices')
-    log.info('Job %s starting supplier pricing scan',job_id)
-    stats['pricing'] = await asyncio.to_thread(pricing.annotate, sheets)
-    log.info('Job %s pricing: %s',job_id,stats['pricing'])
     from collections import Counter, defaultdict
     stages,reasons,fast_reasons=Counter(),Counter(),Counter()
     fast_blocked=0
@@ -169,6 +168,7 @@ async def process(job_id):
            f'Без предварительного совпадения поставщика: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
            f'Поиск productId: {summary.get("catalog_lookup",{})}.\n'
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
+           f'Единый проход по прайсам: {summary.get("supplier_scan",{}).get("rows",0)} строк, {summary.get("supplier_scan",{}).get("seconds",0)} сек.\n'
            f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'
            'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')
 

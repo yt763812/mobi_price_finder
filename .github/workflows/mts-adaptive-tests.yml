@@ -82,5 +82,5 @@ jobs:
             tests.test_mts_speed
           python -m unittest tests.test_parser tests.test_vat_prices tests.test_product_variants tests.test_price_history tests.test_price_history_webapp tests.test_price_anomaly -v
           python -m unittest tests.test_supplier_validity -v
-          python -m unittest onliner.test_matching_core onliner.test_scan_performance onliner.test_learning -v
+          python -m unittest onliner.test_matching_core onliner.test_scan_performance onliner.test_learning onliner.test_combined_scan -v
           python -m unittest onliner.test_mobistore_api onliner.test_availability onliner.test_catalog_lookup onliner.test_pricing -v

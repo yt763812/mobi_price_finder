@@ -209,7 +209,12 @@ async def callback(update,context):
         if job:
             text = f'Сверка #{job["id"]}\nСостояние: {job["state"]}\nЭтап: {job["stage"]}'
             if job['state']=='completed':
-                text += f'\nРезультат: {job["summary"]}'
+                summary=job["summary"]
+                scan=summary.get('supplier_scan') or {}
+                if scan:
+                    text += (f"\nЕдиный проход: {scan['rows']} строк, {scan['seconds']} сек., "
+                             f"{scan['offers_per_second']} строк/сек.")
+                text += f'\nРезультат: {summary}'
             elif job['state']=='failed':
                 text += f'\nОшибка: {str(job["error"])[:400]}'
         else:text='Сверок пока не было.'
