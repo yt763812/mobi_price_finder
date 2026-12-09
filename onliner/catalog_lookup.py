@@ -8,6 +8,8 @@ import requests
 from . import comparison as cmp
 from .sim_types import split_sim
 from . import product_identity as identity
+from . import matching_shadow
+from product_matching import CandidateIndex
 
 log=logging.getLogger(__name__)
 BASE='https://b2bapi.onliner.by'
@@ -85,6 +87,7 @@ class DirectoryIndex:
     def __init__(self,kind,brand,products,check_deadline=lambda: None):
         self.by_base=defaultdict(list)
         self.by_numbers=defaultdict(list)
+        self.shadow = CandidateIndex() if kind=='smartphone' and os.getenv('ONLINER_MATCHING_SHADOW','1')=='1' else None
         for i,(pid,title) in enumerate(products.items()):
             if i%100==0:check_deadline()
             name,col=catalog_name(brand,title)
@@ -93,6 +96,12 @@ class DirectoryIndex:
             self.by_base[b['base']].append(entry)
             if kind=='smartphone':
                 self.by_numbers[tuple(re.findall(r'\d+',b['base']))].append(entry)
+                if self.shadow is not None:
+                    try:
+                        matching_shadow.index_entry(self.shadow,pid,title,name,b,col)
+                    except Exception:
+                        log.exception('Matching shadow index disabled for this directory')
+                        self.shadow = None
 
 def resolve_products(category,model,color,brand,products,*,index=None,check_deadline=lambda: None):
     kind=cmp.category({'cat':category})
@@ -197,6 +206,21 @@ class Catalog:
             log.info('Indexing Onliner directory: section=%s manufacturer=%s entries=%s',sid,mid,len(products))
             self.index[key]=DirectoryIndex(kind,brand,products,self.check_deadline)
         result=resolve_products(category,model,color,brand,products,index=self.index[key],check_deadline=self.check_deadline)
+        shadow = self.index[key].shadow
+        if shadow is not None:
+            try:
+                raw = strip_color(model,color)
+                shadow_deadline = min(self.deadline - 2 if self.deadline is not None else float('inf'), time.monotonic() + 0.15)
+                def check_shadow_deadline():
+                    if time.monotonic() >= shadow_deadline:
+                        raise TimeoutError('shadow lookup budget')
+                check_shadow_deadline()
+                result['matching_shadow'] = matching_shadow.evaluate(shadow,raw,attrs(raw,kind),color,check_shadow_deadline)
+            except TimeoutError:
+                self.index[key].shadow = None
+                log.warning('Matching shadow time budget exhausted; retaining legacy result')
+            except Exception:
+                log.exception('Matching shadow evaluation failed; retaining legacy result')
         result.update(section_id=sid,manufacturer_id=mid,manufacturer_name=brand,
                       directory_count=len(products),normalized_model=attrs(strip_color(model,color),kind)['base'])
         return result

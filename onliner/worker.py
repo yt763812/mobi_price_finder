@@ -100,6 +100,17 @@ async def process(job_id):
     def lookup_progress(done,total):
         store.stage(job_id,f'lookup_product_ids {done}/{total}')
     stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True, progress=lookup_progress)
+    # Compare engines before public fallback or availability can change the report.
+    from . import matching_shadow
+    try:
+        shadow_counts, shadow_reasons, shadow_examples = matching_shadow.summarize(sheets)
+        if shadow_counts:
+            stats['matching_shadow'] = shadow_counts
+            log.info('MATCHING_SHADOW job=%s counts=%s reasons=%s',job_id,shadow_counts,shadow_reasons)
+            for example in shadow_examples:
+                log.info('MATCHING_SHADOW_EXAMPLE job=%s %s',job_id,example)
+    except Exception:
+        log.exception('Matching shadow summary failed; retaining legacy results')
     store.stage(job_id,'public_catalog_lookup')
     def public_progress(done,total):
         store.stage(job_id,f'public_catalog_lookup {done}/{total}')
