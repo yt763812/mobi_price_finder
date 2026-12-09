@@ -122,12 +122,14 @@ async def process(job_id):
     stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')})
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     store.stage(job_id,'check_supplier_availability')
+    log.info('Job %s starting supplier availability scan',job_id)
     stats['availability'] = await asyncio.to_thread(availability.filter_candidates, sheets, True)
     log.info('Job %s supplier availability: %s',job_id,stats['availability'])
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить','Уже на Onliner'):
             stats[title] = len(rows)-1
     store.stage(job_id,'calculate_prices')
+    log.info('Job %s starting supplier pricing scan',job_id)
     stats['pricing'] = await asyncio.to_thread(pricing.annotate, sheets)
     log.info('Job %s pricing: %s',job_id,stats['pricing'])
     from collections import Counter, defaultdict

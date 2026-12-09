@@ -2,6 +2,8 @@
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 from collections import defaultdict, Counter
 import re
+from functools import lru_cache
+from .scan_performance import ScanProgress, ModelPrefixIndex
 from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
 from . import availability as av, catalog_lookup as cat, comparison as cmp
 from .sim_types import split_sim
@@ -79,24 +81,45 @@ def quote(p,section_id,rate):
         acquiring_percent='4',acquiring_byn=money(sale*ACQUIRING),
         recommended_byn=money(sale),rate=str(rate))
 
-def supplier_attrs(name,model,color,kind):
-    """Use full model identity, not the broad availability key, for a price."""
-    name=identity.normalize_device_name(name,kind)
-    p=parse_product(name)
-    if p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
-        return None
-    s=cmp.nrm(identity.normalize_name(name) if kind=='smartphone' else name)
-    # Strip exact known color aliases only, preserving model, size, chip, RAM.
+@lru_cache(maxsize=4096)
+def _attrs_cached(name, kind, source='shop'):
+    return cat.attrs(name, kind, source=source)
+
+
+def _attrs(name, kind, source='shop'):
+    # Callers may infer SIM or region, so never expose a mutable cached dict.
+    return dict(_attrs_cached(name, kind, source))
+
+
+@lru_cache(maxsize=4096)
+def _parse_cached(name):
+    # All pricing consumers treat parsed fields as read-only.
+    return parse_product(name)
+
+
+@lru_cache(maxsize=4096)
+def _color_candidates(model,color,kind,supplier_radio):
     candidates={cmp.nrm(color)}
     for _,aliases in COLORS:
         if cmp.nrm(color) in {cmp.nrm(x) for x in aliases}:
             candidates.update(cmp.nrm(x) for x in aliases)
-    target=cat.attrs(model,kind)
-    supplier_radio=cat.attrs(name,kind).get('radio') if kind=='smartphone' else None
+    target=_attrs(model,kind)
     for alias in set(cmp.COLOR_ALIAS) | set(identity.MODEL_COLORS.get(target['base'],{})) | {'темно синий','dark blue','navy blue','синий'}:
         if (identity.color_matches(target['base'],color,alias,target.get('radio'),supplier_radio) if kind=='smartphone' else cat.exact_color(color,alias)): candidates.add(alias)
+    return tuple(sorted(candidates,key=len,reverse=True))
+
+
+def supplier_attrs(name,model,color,kind):
+    """Use full model identity, not the broad availability key, for a price."""
+    name=identity.normalize_device_name(name,kind)
+    p=_parse_cached(name)
+    if p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
+        return None
+    s=cmp.nrm(identity.normalize_name(name) if kind=='smartphone' else name)
+    # Strip exact known color aliases only, preserving model, size, chip, RAM.
+    supplier_radio=_attrs(name,kind).get('radio') if kind=='smartphone' else None
     removed=False
-    for alias in sorted(candidates,key=len,reverse=True):
+    for alias in _color_candidates(model,color,kind,supplier_radio):
         if not alias: continue
         pat=r'(?<!\w)'+re.escape(alias)+r'(?!\w)'
         if re.search(pat,s):
@@ -105,7 +128,7 @@ def supplier_attrs(name,model,color,kind):
             break
     if not removed: return None
     # Compare regional variants separately; China must never be treated as global.
-    china=p.get('region')=='China' or cat.attrs(name,kind).get('region')=='china'
+    china=p.get('region')=='China' or _attrs(name,kind).get('region')=='china'
     for region,aliases in REGION_TEXT:
         for alias in sorted(aliases,key=len,reverse=True):
             s=re.sub(r'(?<!\w)'+re.escape(cmp.nrm(alias))+r'(?!\w)(?:\s+(?:версия|version)\b)?',' ',s)
@@ -130,7 +153,7 @@ def supplier_attrs(name,model,color,kind):
         if cmp.nrm(model).startswith('xiaomi ') and re.match(r'^(?:redmi|poco)\b',s):
             s='xiaomi '+s
         s=' '.join(s.split())
-    a=cat.attrs(s,kind)
+    a=_attrs(s,kind)
     if china: a['region']='china'
     return a
 
@@ -146,11 +169,11 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     name=row.get('original_name') or ''
     kind=cmp.category({'cat':category})
     # Official catalog title has the final SIM/network specification.
-    target=cat.attrs(cat.strip_color(model,color),kind)
+    target=_attrs(cat.strip_color(model,color),kind)
     title=lookup.get('title') or ''
     brand=cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
     catalog_model,_=cat.catalog_name(brand,title)
-    official=cat.attrs(catalog_model,kind,source='catalog')
+    official=_attrs(catalog_model,kind,source='catalog')
     if identity.conflicting_codes(model,name) or identity.conflicting_codes(title,name):return 'заводской код'
     if kind=='smartphone' and 'iphone' in target['base'] and target.get('sim') is None:
         target['sim']=official.get('sim')
@@ -158,8 +181,8 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     # standard physical-slot variant. Compare parsed identity, not word order.
     if kind=='smartphone' and 'iphone' in target['base']:
         from product_parser import detect_iphone
-        expected=parse_product(av.candidate_name(model,color))
-        actual=parse_product(name)
+        expected=_parse_cached(av.candidate_name(model,color))
+        actual=_parse_cached(name)
         if actual.get('warnings') or actual.get('product_role')!='device' or set(actual.get('condition') or ()) & {'used','refurbished','activated'}:
             return 'состояние или неоднозначные характеристики'
         if not detect_iphone(model) or detect_iphone(model)!=detect_iphone(name):
@@ -174,7 +197,7 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             if sim!='mixed':return 'SIM'
         elif not wanted or sim!=wanted:
             return 'SIM'
-        if (target.get('region')=='china')!=(actual.get('region')=='China' or cat.attrs(name,kind).get('region')=='china'):
+        if (target.get('region')=='china')!=(actual.get('region')=='China' or _attrs(name,kind).get('region')=='china'):
             return 'регион'
         if expected.get('ram_gb')!=actual.get('ram_gb'):
             return 'RAM'
@@ -189,7 +212,7 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             elif supplier_attrs(name,model,color,kind) is None:
                 return 'цвет или характеристики'
         return None
-    parsed=parse_product(identity.normalize_device_name(name,kind))
+    parsed=_parse_cached(identity.normalize_device_name(name,kind))
     if parsed.get('warnings'):return 'неоднозначные характеристики'
     if parsed.get('is_accessory') or parsed.get('product_role') in ('accessory','component') or set(parsed.get('condition') or ()) & {'used','refurbished','activated'}:return 'состояние или тип товара'
     a=supplier_attrs(name,model,color,kind)
@@ -252,6 +275,19 @@ def verified_offer(row,model,color,category,lookup):
     return offer_mismatch(row,model,color,category,lookup) is None
 
 def annotate(sheets):
+    # Cache only within this pricing run; clear any previous-job data.
+    _attrs_cached.cache_clear()
+    _parse_cached.cache_clear()
+    _color_candidates.cache_clear()
+    try:
+        return _annotate(sheets)
+    finally:
+        _attrs_cached.cache_clear()
+        _parse_cached.cache_clear()
+        _color_candidates.cache_clear()
+
+
+def _annotate(sheets):
     from .store import connect
     from .learning import scope, supplier_color, substitute_color, load_rules, obvious_conflict
     from price_history import get_bsb_usd_sale_rate
@@ -274,7 +310,7 @@ def annotate(sheets):
         for row in rows:row[-1]={'status':'no_rate'}
         return {'no_rate':len(rows)}
     index=defaultdict(list)
-    model_prefixes=defaultdict(lambda:defaultdict(set))
+    model_prefixes=ModelPrefixIndex()
     for i,row in enumerate(rows):
         if int(row[count_columns[i][1]].get('section_id') or 0) not in TARIFFS:
             row[-1]={'status':'no_tariff'}
@@ -283,7 +319,7 @@ def annotate(sheets):
         if key:index[key['model']].append((i,key))
         kind=cmp.category({'cat':row[0]})
         if kind in ('smartphone','tablet','headphones','watch'):
-            base=cat.attrs(cat.strip_color(row[1],row[2]),kind)['base']
+            base=_attrs(cat.strip_color(row[1],row[2]),kind)['base']
             # Exact model prefix is a discovery fallback, never approval evidence.
             prefixes={base}
             if base.startswith(('apple iphone ','xiaomi redmi ','apple ipad ','apple airpods ','samsung galaxy ','tecno pova ')):
@@ -294,7 +330,7 @@ def annotate(sheets):
                 prefixes.add(base.removeprefix('tecno '))
             for prefix in prefixes:
                 if prefix and ' ' in prefix:
-                    model_prefixes[prefix.split()[0]][prefix].add(i)
+                    model_prefixes.add(prefix,i)
     # Load a stable snapshot once per sync, not once per price-list row.
     # Existing unit-test doubles may provide only connect().
     from . import store
@@ -320,21 +356,21 @@ def annotate(sheets):
                 WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
                   AND o.price > 0 AND o.currency IN ('USD','BYN')
 """)
+            progress=ScanProgress('PRICING')
+            progress.report()
             for offer in cur:
+                progress.tick()
                 if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
                 key=av.variant(offer['original_name'])
                 selected=dict(index.get(key['model'],())) if key else {}
                 normalized_names={cmp.nrm(identity.normalize_name(offer['original_name'])),
                                   cmp.nrm(identity.normalize_device_name(offer['original_name']))}
                 for normalized in normalized_names:
-                    first=normalized.split()[0] if normalized else ''
-                    # Match model tokens independent of intervening memory/network tokens.
-                    # Discovery only: the strict verifier still decides identity.
-                    for prefix,indices in model_prefixes.get(first,{}).items():
-                        tokens=iter(normalized.split())
-                        if all(any(word==part for word in tokens) for part in prefix.split()):
-                            for i in indices:selected.setdefault(i,None)
+                    # Same ordered-subsequence discovery, indexed by first/second word.
+                    for i in model_prefixes.find(normalized):
+                        selected.setdefault(i,None)
                 if not selected:continue
+                progress.matched += 1
                 p=purchase(offer,rate)
                 for i,target in selected.items():
                     row=rows[i]
@@ -344,7 +380,7 @@ def annotate(sheets):
                     # determines color, memory, region and network.
                     if cmp.category({'cat':row[0]}) not in ('smartphone','tablet','headphones','watch') and (not target or not key or not av.matches(target,key,check_ram=False)):continue
                     kind=cmp.category({'cat':row[0]})
-                    if kind=='smartphone' and identity.discovery_conflict(cat.attrs(cat.strip_color(row[1],row[2]),kind)['base'],offer['original_name']):continue
+                    if kind=='smartphone' and identity.discovery_conflict(_attrs(cat.strip_color(row[1],row[2]),kind)['base'],offer['original_name']):continue
                     days=offer.get('delivery_workdays')
                     quick=days is not None and 0<=days<=2
                     if quick:fast_model_suppliers[i].add(offer['supplier_id'])
@@ -393,6 +429,7 @@ def annotate(sheets):
                     eligible[i].add(offer['supplier_id'])
                     if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
                         best[i]=p
+            progress.report(done=True)
     for i,p in best.items():
         row=rows[i]
         row[-1]=quote(p,row[count_columns[i][1]]['section_id'],rate)

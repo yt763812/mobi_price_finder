@@ -12,6 +12,7 @@ from product_parser import parse_product
 from . import comparison
 from . import product_identity as identity
 from .sim_types import split_sim, compatible
+from .scan_performance import ScanProgress
 
 def positive(value):
     try:
@@ -108,13 +109,14 @@ def matches(candidate,offer, *, check_ram=True):
         return False
     return True
 
-def collect_matches(rows, targets):
+def collect_matches(rows, targets, *, progress=None):
     found=defaultdict(set)
     index=defaultdict(list)
     for key in targets:
         target=dict(key) if isinstance(key,tuple) else key
         if target: index[target['model']].append((target,_freeze(target)))
     for row in rows:
+        if progress is not None: progress.tick()
         if not positive(row.get('price')) or row.get('currency') not in ('USD','BYN'):
             continue
         if row.get('is_fresh') is False:
@@ -128,12 +130,15 @@ def collect_matches(rows, targets):
             continue
         offer=variant(row.get('original_name') or '')
         if offer is None: continue
+        matched = False
         for target,frozen in index.get(offer['model'],()):
             # This is only a discovery gate. The final pricing pass verifies
             # RAM using normalized supplier names and the catalog variant.
             # Never discard a possible candidate here due to parser RAM.
             if matches(target,offer,check_ram=False):
                 found[frozen].add(row['supplier_id'])
+                matched = True
+        if matched and progress is not None: progress.matched += 1
     return found
 
 def apply_filter(sheets, found, today=None, retain_missing=False):
@@ -186,5 +191,8 @@ def filter_candidates(sheets, retain_missing=False):
                 FROM offers o JOIN suppliers s ON s.id=o.supplier_id
                 WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
                   AND o.price > 0 AND o.currency IN ('USD','BYN')""")
-            found=collect_matches(cur,targets)
+            progress=ScanProgress('AVAILABILITY')
+            progress.report()
+            found=collect_matches(cur,targets,progress=progress)
+            progress.report(done=True)
     return apply_filter(sheets,found,retain_missing=retain_missing)

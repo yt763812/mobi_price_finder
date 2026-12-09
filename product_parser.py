@@ -1,7 +1,9 @@
 """Распознавание характеристик товаров для Mobi Price Finder (начальная версия)."""
 import re
+from functools import lru_cache
 
 
+@lru_cache(maxsize=4096)
 def normalize(text):
     return re.sub(r"\s+", " ", text.lower().replace("ё", "е")).strip()
 
@@ -52,7 +54,8 @@ REGION_TEXT = [
 
 
 def _contains(text, term):
-    return bool(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text))
+    # A boundary match cannot exist without the literal substring.
+    return term in text and bool(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text))
 
 
 def detect_color(text):
@@ -377,7 +380,8 @@ def country_from_flag(flag):
 
 
 def parse_product(text):
-    model = detect_iphone(text)
+    iphone_model = detect_iphone(text)
+    model = iphone_model
     audio_family, audio_generation = detect_audio_watch_model(text)
     if not model and audio_family:
         model = audio_family + (f" {audio_generation}" if audio_generation is not None else "")
@@ -418,7 +422,7 @@ def parse_product(text):
         warnings.append("Флаг и текстовый регион расходятся — уточнить")
     return {
         "original": text,
-        "brand": "Apple" if detect_iphone(text) else other_brand,
+        "brand": "Apple" if iphone_model else other_brand,
         "model": model,
         "storage_gb": detect_storage(text),
         "ram_gb": detect_ram(text),
