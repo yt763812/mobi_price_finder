@@ -154,13 +154,15 @@ def iphone_shade(model,color,name):
     from . import comparison as cmp
     family=re.match(r'iphone \d+(?: pro max| pro| plus)?\b',cmp.nrm(model).removeprefix('apple '))
     if not family:return None
-    from .learning import finish_aliases
+    from .learning import finish_aliases, supplier_color
     groups=tuple(finish_aliases(group) for group in IPHONE_SHADE_GROUPS.get(family.group(),()))
     normalized=cmp.nrm(color)
     target=next((group for group in groups if normalized in group),None)
     if not target:return None
     s=cmp.nrm(name)
     hits=[group for group in groups if any(re.search(r'(?<!\w)'+re.escape(alias)+r'(?!\w)',s) for alias in group)]
-    if hits:return hits==[target]
+    if hits:
+        # A named finish plus a second distinct color is ambiguous, not exact.
+        return hits==[target] and supplier_color(name) in target
     # Explicit basic color may not stand in for a distinct named finish.
     return None

@@ -54,7 +54,7 @@ class LearningTests(unittest.TestCase):
         lookup={'status':'exact','product_id':'123','title':'iPhone 16 Pro 256GB (пустынный титан)'}
         for color in ('Desert','десерт','Desert Titanium'):
             self.assertIsNone(offer_mismatch({'original_name':'iPhone 16 Pro 256 '+color+' SIM+eSIM'},model,'пустынный титан','Мобильные телефоны',lookup))
-        for color in ('Brown','коричневый','Natural Titanium','Black'):
+        for color in ('Brown','коричневый','Natural Titanium','Black','Desert Black'):
             self.assertIsNotNone(offer_mismatch({'original_name':'iPhone 16 Pro 256 '+color+' SIM+eSIM'},model,'пустынный титан','Мобильные телефоны',lookup))
         self.assertIsNotNone(offer_mismatch({'original_name':'iPhone 16 Pro 512 Desert SIM+eSIM'},model,'пустынный титан','Мобильные телефоны',lookup))
 
