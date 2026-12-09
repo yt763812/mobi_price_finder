@@ -1540,6 +1540,11 @@ def _search_normalize(text):
 
 def _offer_matches(query, requested, offer):
     original = offer['original_name']
+    # Unrecognized queries already require every literal token in the name.
+    # Reject unrelated rows before the much more expensive parser.
+    if not requested.get('model') and not requested.get('family'):
+        if not set(_search_normalize(query)).issubset(_search_normalize(original)):
+            return False
     found = parse_product(original)
     if requested['product_role'] != found['product_role']:
         return False
@@ -1575,10 +1580,6 @@ def _offer_matches(query, requested, offer):
                 found_model = found.get('model')
         if not found_model or query_model.casefold() != found_model.casefold():
             return False
-    elif not query_family:
-        if not all(t in _search_normalize(original) for t in _search_normalize(query)):
-            return False
-
     for field in ('storage_gb', 'ram_gb', 'color', 'region', 'sim'):
         required = requested.get(field)
         if required is not None and (found.get(field) or offer.get(field)) != required:
@@ -1870,27 +1871,49 @@ def _search_prefilter_anchor(text, requested):
     return max(words, key=len) if words else None
 
 
-async def run_search(message, query_text, context):
-    query_text = query_text.strip()
-    if not query_text:
-        await message.reply_text('Напиши название товара для поиска.')
-        return
+def _find_search_matches(query_text):
+    """Run database retrieval and CPU validation outside the async handler."""
+    started = time.monotonic()
     category = _screen_category(query_text)
     diagonal = None
     if category:
         diagonal, terms = _screen_query_parts(query_text, category)
         anchor = 'телевиз' if category == 'tv' else 'монитор'
-        matches = [o for o in search_offers(anchor) if _screen_offer_matches(o, category, terms)]
+        candidates = search_offers(anchor)
+        fetched = time.monotonic()
+        matches = [o for o in candidates if _screen_offer_matches(o, category, terms)]
+        mode = 'screen'
     else:
         interpreted = _interpret_search_query(query_text)
         requested = parse_product(interpreted)
-        anchor = _search_prefilter_anchor(query_text, requested)
-        matches = [o for o in search_offers(anchor)
-                   if _offer_matches(query_text, requested, o)]
+        model = requested.get('model') or ''
+        if model.startswith('iPhone ') and not requested.get('family'):
+            apple_ids = sorted({int(x) for x in re.findall(r'\\d+', os.getenv('APPLE_ONLY_SUPPLIER_IDS', ''))
+                                if 0 < int(x) <= 9223372036854775807 and str(int(x)) == x})
+            candidates = search_offers(iphone_model=model, apple_supplier_ids=apple_ids)
+            mode = 'iphone'
+        else:
+            anchor = _search_prefilter_anchor(query_text, requested)
+            candidates = search_offers(anchor)
+            mode = 'anchor' if anchor else 'full_scan'
+        fetched = time.monotonic()
+        matches = [o for o in candidates if _offer_matches(query_text, requested, o)]
+    finished = time.monotonic()
+    logger.info('SEARCH mode=%s candidates=%s matches=%s db=%.3fs verify=%.3fs total=%.3fs',
+                mode,len(candidates),len(matches),fetched-started,finished-fetched,finished-started)
+    return category,diagonal,matches
+
+
+async def run_search(message, query_text, context):
+    query_text = query_text.strip()
+    if not query_text:
+        await message.reply_text('Напиши название товара для поиска.')
+        return
+    category,diagonal,matches = await asyncio.to_thread(_find_search_matches, query_text)
     if not matches:
         await message.reply_text(f'🔎 {query_text}\nПо актуальным прайсам совпадений нет.')
         return
-    rate = get_usd_byn_rate()
+    rate = await asyncio.to_thread(get_usd_byn_rate)
     token = int(time.time_ns() % 1000000000000)
     snapshot = {
         'token': token, 'query': query_text, 'all': matches, 'rate': rate,

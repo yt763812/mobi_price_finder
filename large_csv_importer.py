@@ -33,7 +33,7 @@ def import_large_csv(path, supplier_id, expected_tax_status=None):
     Other suppliers remain untouched. Incomplete/invalid files roll back entirely.
     A name-based signature matches the existing Excel import semantics.
     """
-    from database import _connect
+    from database import _connect, analyze_offers
     from product_parser import parse_product
     path = Path(path)
     if not path.is_file() or path.stat().st_size > MAX_CSV_BYTES:
@@ -110,4 +110,7 @@ def import_large_csv(path, supplier_id, expected_tax_status=None):
                     price, 'BYN', %s, wholesale_price FROM csv_distinct''',
                 (supplier_id, supplier['tax_status']))
             cur.execute('UPDATE suppliers SET last_price_import_at=now() WHERE id=%s', (supplier_id,))
+    # The snapshot is committed before maintenance; failure to refresh planner
+    # statistics cannot roll back or invalidate the newly imported price list.
+    analyze_offers()
     return {'total': total, 'saved': saved, 'skipped': skipped, 'duplicates': valid - saved}

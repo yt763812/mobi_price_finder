@@ -6,6 +6,7 @@ Call init_db() explicitly after DATABASE_URL is configured.
 
 import hashlib
 import json
+import logging
 import os
 from decimal import Decimal
 
@@ -13,6 +14,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from price_history import ensure_price_history_schema, get_bsb_usd_sale_rate, record_supplier_snapshot_history
+
+log = logging.getLogger(__name__)
 
 
 def _connect():
@@ -108,9 +111,23 @@ def init_db():
                 cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_offers_original_trgm ON offers USING gin (original_name gin_trgm_ops)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_offers_model_trgm ON offers USING gin (model gin_trgm_ops)")
-    except psycopg.Error:
-        # The SQL prefilter still works without the optional acceleration index.
-        pass
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_offers_brand_trgm ON offers USING gin (brand gin_trgm_ops)")
+        log.info("Search trigram indexes ready")
+    except psycopg.Error as exc:
+        # Do not silently hide missing indexes or managed-role restrictions.
+        log.warning("Search trigram index setup failed: %s SQLSTATE=%s",
+                    type(exc).__name__,exc.sqlstate)
+
+
+def analyze_offers():
+    """Refresh planner statistics after a committed bulk import; never undo it."""
+    try:
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("ANALYZE offers")
+        log.info("Offer planner statistics refreshed")
+    except Exception as exc:
+        log.warning("Offer ANALYZE skipped: %s",type(exc).__name__)
 
 
 def add_supplier(name, telegram_user_id=None, validity_hours=168):
@@ -497,7 +514,7 @@ def save_excel_rows(supplier_id, rows, currency, tax_status):
     return _replace_supplier_offers(supplier_id, rows, currency, tax_status)
 
 
-def search_offers(anchor=None, *, model=None, name_terms=None):
+def search_offers(anchor=None, *, model=None, name_terms=None, iphone_model=None, apple_supplier_ids=()):
     """Search fresh offers using index-friendly SQL before Python validation.
 
     For recognized iPhones, exact structured model matches are retained along
@@ -512,7 +529,21 @@ def search_offers(anchor=None, *, model=None, name_terms=None):
         with conn.cursor() as cur:
             conditions = []
             params = []
-            if model and name_terms:
+            if iphone_model:
+                # Explicit iPhone name, stored model, or Apple-only supplier
+                # context: retain every possible match without a 2-digit
+                # substring search across unrelated appliance names.
+                # Final Python validation still decides identity.
+                import re
+                generation = re.match(r'iPhone (\\d+|Air)', iphone_model)
+                fragment = '%' + generation.group(1) + '%' if generation else '%'
+                filter_sql = "(o.model ILIKE %s OR ((o.original_name ILIKE %s OR o.original_name ILIKE %s) AND o.original_name ILIKE %s)"
+                params = [escape_like(iphone_model), '%iphone%', '%айфон%', fragment]
+                if apple_supplier_ids:
+                    filter_sql += " OR o.supplier_id = ANY(%s)"
+                    params.append(list(apple_supplier_ids))
+                filter_sql += ")"
+            elif model and name_terms:
                 # Indexed equality on model, plus a trigram-indexable fallback
                 # for descriptions that the importer could not categorize.
                 name_checks = []

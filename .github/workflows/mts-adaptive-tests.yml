@@ -23,6 +23,8 @@ on:
       - "excel_importer.py"
       - "tests/test_vat_prices.py"
       - "tests/test_supplier_validity.py"
+      - "tests/test_search_performance.py"
+      - "large_csv_importer.py"
       - "tests/test_mts*.py"
       - "onliner/*.py"
       - "product_matching.py"
@@ -44,6 +46,8 @@ on:
       - "excel_importer.py"
       - "tests/test_vat_prices.py"
       - "tests/test_supplier_validity.py"
+      - "tests/test_search_performance.py"
+      - "large_csv_importer.py"
       - "tests/test_mts*.py"
       - "onliner/*.py"
       - "product_matching.py"
@@ -81,6 +85,6 @@ jobs:
             tests.test_mts_detail \
             tests.test_mts_speed
           python -m unittest tests.test_parser tests.test_vat_prices tests.test_product_variants tests.test_price_history tests.test_price_history_webapp tests.test_price_anomaly -v
-          python -m unittest tests.test_supplier_validity -v
+          python -m unittest tests.test_supplier_validity tests.test_search_performance -v
           python -m unittest onliner.test_matching_core onliner.test_scan_performance onliner.test_learning onliner.test_combined_scan onliner.test_worker_summary -v
           python -m unittest onliner.test_mobistore_api onliner.test_availability onliner.test_catalog_lookup onliner.test_pricing -v
