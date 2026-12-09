@@ -275,7 +275,8 @@ async def callback(update,context):
             await query.message.reply_text('Нет предложений для обучения.')
         for i,ex in enumerate(options):
             await query.message.reply_text(
-                f"🧠 Только для данной карточки productId {(item.get('catalog_lookup') or {}).get('product_id')}\n"
+                (f"🧠 Словарь цветов поставщика для этой модели (если модель однозначна)\n"
+                 if ex.get('supplier_id') else f"🧠 Только для данной карточки productId {(item.get('catalog_lookup') or {}).get('product_id')}\n") +
                 f"{item['model']}\nMobiStore: {item['color']}\nПоставщик: {ex['color']}\n"
                 f"{ex['supplier']}: {ex['name']}\n{ex['price']} {ex['currency']}; {ex['days']} раб. дн.\n"
                 "Это одна заводская расцветка? Подтверждение не публикует товар.",
@@ -286,7 +287,7 @@ async def callback(update,context):
             await query.answer('Нет доступа',show_alert=True)
             return
         result=await asyncio.to_thread(store.decide_color,int(action[2]),int(action[3]),update.effective_user.id,action[4]=='yes')
-        await query.answer('Правило сохранено' if result=='ok' else 'Позиция недоступна',show_alert=result!='ok')
+        await query.answer('Правило сохранено' if result=='ok' else 'Конфликт цветов: правило не сохранено' if result=='conflict' else 'Позиция недоступна',show_alert=result!='ok')
         if result=='ok':
             try:await query.edit_message_reply_markup(reply_markup=None)
             except Exception:pass

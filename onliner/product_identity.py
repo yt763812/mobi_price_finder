@@ -154,7 +154,8 @@ def iphone_shade(model,color,name):
     from . import comparison as cmp
     family=re.match(r'iphone \d+(?: pro max| pro| plus)?\b',cmp.nrm(model).removeprefix('apple '))
     if not family:return None
-    groups=IPHONE_SHADE_GROUPS.get(family.group(),())
+    from .learning import finish_aliases
+    groups=tuple(finish_aliases(group) for group in IPHONE_SHADE_GROUPS.get(family.group(),()))
     normalized=cmp.nrm(color)
     target=next((group for group in groups if normalized in group),None)
     if not target:return None

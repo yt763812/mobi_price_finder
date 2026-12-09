@@ -1,5 +1,6 @@
-"""Conservative, productId-scoped color learning; no automatic approvals."""
+"""Color vocabulary and reviewed supplier/model-scoped aliases; no automatic approvals."""
 import re
+from functools import lru_cache
 from . import comparison as cmp
 from product_parser import COLORS
 
@@ -9,14 +10,66 @@ def scope(lookup,category,model,color):
         return None
     return (pid,cmp.nrm(category),cmp.nrm(model),cmp.nrm(color))
 
+# Distinctive spelling/abbreviation aliases for named finishes, not broad
+# color substitutions. Applied automatically only inside a known model palette.
+FINISH_ALIASES = {
+    'desert titanium': ('desert', 'десерт', 'дезерт', 'десерт титан', 'дезерт титан'),
+    'natural titanium': ('natural', 'натурал', 'натуральный титан'),
+}
+
+
+def finish_aliases(group):
+    return tuple(dict.fromkeys((*group, *(a for key in group for a in FINISH_ALIASES.get(key, ())))))
+
+
+@lru_cache(maxsize=4096)
+def _family(category, model, color, title):
+    from . import catalog_lookup as cat
+    kind = cmp.category({'cat':category})
+    if kind != 'smartphone':
+        return None
+    target = cat.attrs(cat.strip_color(model,color),kind)
+    brand = cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
+    catalog_model,_ = cat.catalog_name(brand,title)
+    official = cat.attrs(catalog_model,kind,source='catalog')
+    base = target.get('base')
+    if not base or base != official.get('base'):
+        return None
+    # Storage/RAM/SIM are not part of this color scope. Keep radio and region:
+    # distinct network/market editions may have distinct palettes.
+    return '|'.join((base, str(official.get('radio') or target.get('radio') or ''),
+                     str(official.get('region') or target.get('region') or '')))
+
+
+def family_scope(lookup,category,model,color,supplier_id):
+    if not scope(lookup,category,model,color) or not str(supplier_id or '').isdigit():
+        return None
+    family = _family(category,model,color,str(lookup.get('title') or ''))
+    if not family:
+        return None
+    return ('family',int(supplier_id),cmp.nrm(category),family,cmp.nrm(color))
+
+
+def rule_keys(lookup,category,model,color,supplier_id):
+    return tuple(k for k in (scope(lookup,category,model,color),
+                             family_scope(lookup,category,model,color,supplier_id)) if k)
+
+
+def aliases_for(rules,lookup,category,model,color,supplier_id):
+    return set().union(*(rules.get(k,()) for k in rule_keys(lookup,category,model,color,supplier_id)))
+
+
+@lru_cache(maxsize=4096)
 def supplier_color(name):
     """Return one unambiguous explicit color token; prefer longer phrases."""
     s=cmp.nrm(name)
     hits=[]
     terms={cmp.nrm(x) for _,aliases in COLORS for x in aliases}
     terms.update(cmp.COLOR_ALIAS)
+    terms.update(_BASIC_LOOKUP)
+    terms.update(a for aliases in FINISH_ALIASES.values() for a in aliases)
     for term in sorted(terms,key=lambda x:(-len(x),x)):
-        if not term:continue
+        if not term or term not in s:continue
         for match in re.finditer(r'(?<!\w)'+re.escape(term)+r'(?!\w)',s):
             if not any(match.start()<end and match.end()>start for start,end,_ in hits):
                 hits.append((match.start(),match.end(),term))
@@ -26,7 +79,7 @@ def substitute_color(name,old,new):
     # Preserve flags and punctuation; replace only a literal color spelling.
     if not old or not new:return name
     # Match whitespace/hyphen spelling differences, not arbitrary text.
-    pat=r'(?<!\w)'+r'[\s-]+'.join(re.escape(x) for x in old.split())+r'(?!\w)'
+    pat=r'(?<!\w)'+r'[\s-]+'.join(re.escape(x).replace('е','[её]') for x in old.split())+r'(?!\w)'
     matches=list(re.finditer(pat,name,re.I))
     if len(matches)!=1:return name
     m=matches[0]
@@ -35,7 +88,10 @@ def substitute_color(name,old,new):
 def load_rules(rows):
     accepted,denied={},{}
     for r in rows:
-        key=tuple(r[k] for k in ('product_id','category','model','shop_color'))
+        if r.get('family') is not None:
+            key=('family',int(r['supplier_id']),r['category'],r['family'],r['shop_color'])
+        else:
+            key=tuple(r[k] for k in ('product_id','category','model','shop_color'))
         if obvious_conflict(r['shop_color'],r['supplier_color']):
             denied.setdefault(key,set()).add(r['supplier_color'])
             continue
@@ -59,12 +115,12 @@ BASIC_COLORS = {
     'gray': ('gray','grey','серый','серая','сірий'),
     'silver': ('silver','серебристый','серебристая'),
     'gold': ('gold','золотой','золотистый','золотая'),
-    'brown': ('brown','коричневый','коричневая'),
+    'brown': ('brown','коричневый','коричневая','коричнивый'),
     'beige': ('beige','бежевый','бежевая'),
     'teal': ('teal','бирюзовый','бирюзовая'),
     'ultramarine': ('ultramarine','ультрамарин'),
-    'natural_titanium': ('natural titanium','природный титан'),
-    'desert_titanium': ('desert titanium','пустынный титан'),
+    'natural_titanium': ('natural titanium','природный титан', *FINISH_ALIASES['natural titanium']),
+    'desert_titanium': ('desert titanium','пустынный титан', *FINISH_ALIASES['desert titanium']),
     'black_titanium': ('black titanium','черный титан'),
     'white_titanium': ('white titanium','белый титан'),
     'blue_titanium': ('blue titanium','синий титан'),
@@ -79,5 +135,5 @@ def obvious_conflict(first,second):
     a,b=_BASIC_LOOKUP.get(cmp.nrm(first)),_BASIC_LOOKUP.get(cmp.nrm(second))
     # Adjacent shades may be synonyms of one factory color; leave those for review.
     neighboring=({'blue','light_blue'},{'purple','lilac'},{'gray','silver'},{'gold','beige'})
-    neighboring += ({'teal','green'},{'teal','blue'},{'teal','light_blue'},{'ultramarine','blue'},{'ultramarine','purple'},{'black_titanium','black'},{'white_titanium','white'},{'blue_titanium','blue'},{'natural_titanium','gray'},{'natural_titanium','silver'},{'desert_titanium','gold'},{'desert_titanium','beige'},{'burgundy','red'},{'obsidian','black'},{'moonstone','gray'},{'moonstone','blue'},{'graphite','gray'},{'graphite','black'})
+    neighboring += ({'teal','green'},{'teal','blue'},{'teal','light_blue'},{'ultramarine','blue'},{'ultramarine','purple'},{'black_titanium','black'},{'white_titanium','white'},{'blue_titanium','blue'},{'natural_titanium','gray'},{'natural_titanium','silver'},{'desert_titanium','gold'},{'desert_titanium','beige'},{'desert_titanium','brown'},{'burgundy','red'},{'obsidian','black'},{'moonstone','gray'},{'moonstone','blue'},{'graphite','gray'},{'graphite','black'})
     return bool(a and b and a!=b and {a,b} not in neighboring)

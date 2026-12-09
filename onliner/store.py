@@ -74,16 +74,26 @@ def init_learning(conn):
         accepted BOOLEAN NOT NULL, actor_id BIGINT NOT NULL,
         decided_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY(product_id,category,model,shop_color,supplier_color))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_supplier_color_learning (
+        supplier_id BIGINT NOT NULL, category TEXT NOT NULL, family TEXT NOT NULL,
+        shop_color TEXT NOT NULL, supplier_color TEXT NOT NULL,
+        accepted BOOLEAN NOT NULL, actor_id BIGINT NOT NULL,
+        decided_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY(supplier_id,category,family,shop_color,supplier_color))""")
+    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS onliner_supplier_color_one_target
+        ON onliner_supplier_color_learning(supplier_id,category,family,supplier_color)
+        WHERE accepted""")
 
 
 def learned_colors():
     with connect() as conn:
-        return conn.execute('SELECT * FROM onliner_color_learning').fetchall()
+        return (conn.execute('SELECT * FROM onliner_color_learning').fetchall() +
+                conn.execute('SELECT * FROM onliner_supplier_color_learning').fetchall())
 
 
 def decide_color(candidate_id, index, actor_id, accepted):
     if actor_id not in approval_ids():return 'denied'
-    from .learning import scope, obvious_conflict
+    from .learning import scope, family_scope, obvious_conflict
     with connect() as conn:
         row=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
         if not row or row['status'] not in ('pending','needs_review'):return 'missing'
@@ -94,6 +104,21 @@ def decide_color(candidate_id, index, actor_id, accepted):
         key=scope(lookup,row['category'],row['model'],row['color'])
         if not key or not ex.get('color'):return 'missing'
         if accepted and obvious_conflict(row['color'],ex['color']):return 'conflict'
+        family_key=family_scope(lookup,row['category'],row['model'],row['color'],ex.get('supplier_id'))
+        if family_key:
+            # One supplier alias must not point at two different colors of the
+            # same model/market. The unique index also protects concurrent edits.
+            try:
+                conn.execute("""INSERT INTO onliner_supplier_color_learning
+                    (supplier_id,category,family,shop_color,supplier_color,accepted,actor_id)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT(supplier_id,category,family,shop_color,supplier_color)
+                    DO UPDATE SET accepted=EXCLUDED.accepted,actor_id=EXCLUDED.actor_id,decided_at=now()""",
+                    (*family_key[1:],ex['color'],bool(accepted),actor_id))
+            except psycopg.errors.UniqueViolation:
+                conn.rollback()
+                return 'conflict'
+            return 'ok'
         conn.execute("""INSERT INTO onliner_color_learning
             (product_id,category,model,shop_color,supplier_color,accepted,actor_id)
             VALUES (%s,%s,%s,%s,%s,%s,%s)

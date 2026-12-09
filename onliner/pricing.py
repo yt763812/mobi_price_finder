@@ -158,8 +158,8 @@ def supplier_attrs(name,model,color,kind):
     return a
 
 def offer_mismatch(row,model,color,category,lookup, *, learned=None):
-    from .learning import scope
-    aliases=(learned or {}).get(scope(lookup,category,model,color),())
+    from .learning import aliases_for
+    aliases=aliases_for(learned,lookup,category,model,color,row.get('supplier_id')) if learned else ()
     # Only replace an explicitly recognized color token, never bypass validation.
     if aliases:
         from .learning import supplier_color, substitute_color
@@ -289,7 +289,7 @@ def annotate(sheets):
 
 def _annotate(sheets):
     from .store import connect
-    from .learning import scope, supplier_color, substitute_color, load_rules, obvious_conflict
+    from .learning import rule_keys, supplier_color, substitute_color, load_rules, obvious_conflict
     from price_history import get_bsb_usd_sale_rate
     rows=[]
     count_columns=[]
@@ -396,12 +396,13 @@ def _annotate(sheets):
                             # Suggest only when changing the identified color alone
                             # makes the full, independent verifier succeed.
                             if p and reason in ('цвет','цвет не подтверждён','цвет или характеристики') and len(color_suggestions[i])<5:
-                                k=scope(lookup,row[0],row[1],row[2])
+                                keys=rule_keys(lookup,row[0],row[1],row[2],offer['supplier_id'])
                                 alt=supplier_color(offer['original_name'])
-                                if k and alt and not obvious_conflict(row[2],alt) and alt not in color_suggestions[i] and alt not in denied.get(k,()):
+                                suggestion_key=(offer['supplier_id'],alt)
+                                if keys and alt and not obvious_conflict(row[2],alt) and suggestion_key not in color_suggestions[i] and not any(alt in denied.get(k,()) for k in keys):
                                     changed=substitute_color(offer['original_name'],alt,row[2])
                                     if changed!=offer['original_name'] and offer_mismatch(dict(offer,original_name=changed),row[1],row[2],row[0],lookup) is None:
-                                        color_suggestions[i][alt]={'color':alt,'name':offer['original_name'][:220],
+                                        color_suggestions[i][suggestion_key]={'color':alt,'name':offer['original_name'][:220],'supplier_id':offer['supplier_id'],
                                             'supplier':str(offer.get('supplier_name') or '')[:80],
                                             'days':days,'price':str(offer['price']),'currency':str(offer['currency'])}
                             fast_rejections[i][reason]+=1
