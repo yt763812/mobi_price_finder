@@ -7,6 +7,7 @@ from telegram.ext import CommandHandler, CallbackQueryHandler
 import reference_catalog as catalog
 import catalog_profiles as profiles
 import canonical_catalog as canonical
+import supplier_recognition as recognition
 
 log=logging.getLogger(__name__)
 PAGE=12
@@ -21,6 +22,7 @@ def panel_keyboard():
          InlineKeyboardButton('🏭 Производители',callback_data='cat:brand:0')],
         [InlineKeyboardButton('📋 Характеристики категорий',callback_data='cat:profiles')],
         [InlineKeyboardButton('🧩 Модели и модификации',callback_data='cat:models')],
+        [InlineKeyboardButton('🔬 Распознавание поставщиков',callback_data='cat:recognition')],
         [InlineKeyboardButton('🧠 Этапы обучения',callback_data='cat:learning')],
     ])
 
@@ -80,6 +82,29 @@ def draft_keyboard(owner):
     if owner:rows.append([InlineKeyboardButton('🔄 Построить / обновить',callback_data='cat:build')])
     rows.append([InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')])
     return InlineKeyboardMarkup(rows)
+
+
+def recognition_keyboard(owner):
+    rows=[[InlineKeyboardButton('📊 Последний тест',callback_data='cat:recognitionlast')],
+          [InlineKeyboardButton('📋 Примеры теста',callback_data='cat:recognitionexamples')]]
+    if owner:rows.append([InlineKeyboardButton('🔬 Тест по последней сверке',callback_data='cat:recognitionrun')])
+    rows.append([InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')])
+    return InlineKeyboardMarkup(rows)
+
+
+def recognition_summary(data):
+    if not data:return 'Диагностический тест ещё не запускался.'
+    c=data['counts']
+    return (f"🔬 Сверка #{data['job_id']} · тест распознавания\n"
+            f"Проверено примеров: {data['sampled']} из {data['report_rows']} карточек с ID без цены\n"
+            f"Целевая модель первая: {c.get('target_top1',0)}\n"
+            f"Целевая модель на позициях 2–8: {c.get('target_top8',0)}\n"
+            f"Целевая модель не найдена среди кандидатов: {c.get('target_not_retrieved',0)}\n"
+            f"Нет кандидатов: {c.get('no_candidates',0)}\n"
+            f"Целевой группы нет в справочнике: {c.get('target_not_in_drafts',0)}\n"
+            f"Ограниченная выдача: {c.get('bounded_results',0)}\n"
+            f"Время: {data['seconds']} сек.\n"
+            'Это оценка поиска модели, не доказательство точного совпадения или закупки.')
 
 
 def private(update):
@@ -178,6 +203,35 @@ def register(app, allowed, is_owner):
             log.warning('Draft model details failed: %s',type(exc).__name__)
             await message.reply_text('Не удалось открыть группу.')
 
+    async def match(update,context):
+        if not allowed(update) or not private(update):
+            await update.effective_message.reply_text('🔒 Нет доступа.')
+            return
+        message=update.effective_message
+        name=' '.join(context.args).strip()
+        if not name or len(name)>300:
+            await message.reply_text('Используй /catalog_match и оригинальное название поставщика (до 300 символов).')
+            return
+        try:
+            result=await asyncio.to_thread(recognition.recognize,name)
+            lines=[f'🔬 {short(name,200)}','Кандидаты, не подтверждённые совпадения.']
+            if result['status']=='no_catalog':lines.append('Сначала построй модели и модификации.')
+            elif not result['models']:lines.append('Кандидатов нет в ограниченной выдаче.')
+            for m in result['models'][:5]:
+                lines.append(f"\n{short(m['brand'],40)} {short(m['model'],110)} · {short(m['category'],55)}")
+                if m['missing_model_tokens']:lines.append('Не указано в модели поставщика: '+short(' '.join(m['missing_model_tokens']),100))
+                if m['remaining_tokens']:lines.append('Требуют проверки: '+short(' '.join(m['remaining_tokens']),100))
+                for v in m['variants'][:2]:
+                    evidence=', '.join(f'{k}={short(val,50)}' for k,val in v['evidence'].items()) or 'нет выделенных полей'
+                    reasons=', '.join(v['conflicts']) or 'нет явного конфликта'
+                    lines.append('• '+short(evidence,110)+'; '+short(reasons,80))
+                    if v['missing']:lines.append('  Не подтверждено: '+short(', '.join(v['missing']),90))
+            if result.get('truncated') or len(result['models'])>5:lines.append('Показана ограниченная выдача.')
+            await message.reply_text('\n'.join(lines)[:3800],reply_markup=recognition_keyboard(is_owner(update)))
+        except Exception as exc:
+            log.warning('Recognition failed: %s',type(exc).__name__)
+            await message.reply_text('Не удалось выполнить диагностику.',reply_markup=home_keyboard())
+
     async def callback(update,context):
         query=update.callback_query
         if not allowed(update) or not private(update):
@@ -228,6 +282,34 @@ def register(app, allowed, is_owner):
                 await message.reply_text('Построение из сохранённых каталогов, без прохода по прайсам.')
                 data=await asyncio.to_thread(canonical.build)
                 await message.reply_text(draft_summary(data),reply_markup=draft_keyboard(True))
+            elif kind=='recognition':
+                await message.reply_text('🔬 Распознавание товаров поставщиков (тестовый режим)\n'
+                    'Для проверки названия: /catalog_match Apple iPad Pro 11 M5 256 Silver Wi-Fi (MDWL4)\n'
+                    'Тест по последней сверке использует сохранённые строки отказов, без прохода по всем прайсам.',
+                    reply_markup=recognition_keyboard(is_owner(update)))
+            elif kind=='recognitionrun':
+                if not is_owner(update):
+                    await message.reply_text('🔒 Запуск теста доступен владельцу.')
+                    return
+                await message.reply_text('Проверяю сохранённые примеры последней сверки.')
+                data=await asyncio.to_thread(recognition.run_sample)
+                await message.reply_text(recognition_summary(data),reply_markup=recognition_keyboard(True))
+            elif kind=='recognitionlast':
+                data,_=await asyncio.to_thread(recognition.last_sample)
+                await message.reply_text(recognition_summary(data),reply_markup=recognition_keyboard(is_owner(update)))
+            elif kind=='recognitionexamples':
+                _,examples=await asyncio.to_thread(recognition.last_sample)
+                lines=['📋 Примеры последнего теста. Это не подтверждённые соответствия.']
+                # First show missed targets, then retrieved ones.
+                examples=sorted(examples,key=lambda e:e['status'] in ('target_top1','target_top8'))
+                for e in examples[:5]:
+                    lines.append(f"\n{short(e['target'],100)} · {short(e['target_color'],50)}\n"
+                        f"{short(e['supplier'],50)}: {short(e['name'],140)}\n"
+                        f"Старый отказ: {short(e['legacy_reason'],70)} · тест: {e['status']}")
+                    for option in e['options'][:2]:
+                        lines.append(f"• {short(option['brand'],35)} {short(option['model'],100)}")
+                if not examples:lines.append('Нет примеров.')
+                await message.reply_text('\n'.join(lines)[:3800],reply_markup=recognition_keyboard(is_owner(update)))
             elif kind=='profiles':
                 rows=await asyncio.to_thread(profiles.profiles)
                 lines=['📋 Черновые профили категорий (до 200)', 'Просмотр: /catalog_schema Название категории']
@@ -246,4 +328,5 @@ def register(app, allowed, is_owner):
     app.add_handler(CommandHandler('catalog_schema',schema))
     app.add_handler(CommandHandler('catalog_models',models))
     app.add_handler(CommandHandler('catalog_model',model))
+    app.add_handler(CommandHandler('catalog_match',match))
     app.add_handler(CallbackQueryHandler(callback,pattern=r'^cat:'))
