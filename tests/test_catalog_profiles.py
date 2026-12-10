@@ -51,7 +51,8 @@ class CatalogUiTests(unittest.IsolatedAsyncioTestCase):
     def handlers(self, allowed=True, owner=False):
         app=MagicMock()
         ui.register(app,lambda update:allowed,lambda update:owner)
-        return [c.args[0].callback for c in app.add_handler.call_args_list]
+        handlers=[c.args[0].callback for c in app.add_handler.call_args_list]
+        return [handlers[0],handlers[1],handlers[-1]]
 
     async def test_no_access_and_no_schema_mutation_for_manager(self):
         command,schema,callback=self.handlers(allowed=False)

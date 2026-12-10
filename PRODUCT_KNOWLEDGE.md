@@ -36,3 +36,9 @@ No independent crawling or supplier parsing at this stage.
 - /catalog_schema Category: show versioned draft attribute profile. Owner-only replacement syntax: /catalog_schema Category | JSON array of {key,label,kind,unit,required}. kinds: text, number, code, boolean. unit optional for number. Seed profiles are examples, not validated procurement policies; owner overrides are preserved. Unknown categories have no profile by default.
 - Schema and seed rows initialized lazily on opening profiles, with an advisory transaction lock and rollback on failure. Every revision is recorded in product_category_profile_history.
 - compare_evidence only checks already normalized typed attributes. Extraction, canonical model linking, source-specific evidence policies and actual supplier matching are not connected yet. No changes to existing search behavior or pricing.
+
+## Stage 3 — draft models and variants
+
+Owner opens /catalog → Models and variants → Build. No new Onliner sync or supplier scan. /catalog_models query searches groups, /catalog_model ID shows draft variants. Rebuild manually after new observations or profile edits for now.
+
+Stable model and variant keys preserve ordered literal model text, brand, category and candidate evidence. Only a single explicit unpaired GB/TB capacity and known literal color in a source label or final parenthesis are extracted when enabled by the category profile. Missing brand/category prevents cross-source grouping. Unknown qualifiers, generations, connectors, codes and labels are preserved. Source links retain observation job and profile revision. Historical groups remain stored; counts use current source links. Identical draft signatures never authorize procurement. Six user examples are diagnostic tests, not approved alias rules. No production search changes.

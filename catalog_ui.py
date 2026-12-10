@@ -6,6 +6,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import CommandHandler, CallbackQueryHandler
 import reference_catalog as catalog
 import catalog_profiles as profiles
+import canonical_catalog as canonical
 
 log=logging.getLogger(__name__)
 PAGE=12
@@ -19,6 +20,7 @@ def panel_keyboard():
         [InlineKeyboardButton('🗂 Категории',callback_data='cat:category:0'),
          InlineKeyboardButton('🏭 Производители',callback_data='cat:brand:0')],
         [InlineKeyboardButton('📋 Характеристики категорий',callback_data='cat:profiles')],
+        [InlineKeyboardButton('🧩 Модели и модификации',callback_data='cat:models')],
         [InlineKeyboardButton('🧠 Этапы обучения',callback_data='cat:learning')],
     ])
 
@@ -63,6 +65,21 @@ async def show_search(message, query):
     if not rows:lines.append('Нет записей. Это не означает, что товара нет у поставщиков.')
     if len(rows)>10:lines.append('\nПервые 10 записей. Уточни запрос.')
     await message.reply_text('\n'.join(lines),reply_markup=home_keyboard())
+
+
+def draft_summary(data):
+    if not data:return 'Группы ещё не построены. Владелец может нажать «Построить» без новой сверки.'
+    return (f"🧩 Черновые группы · версия {data['version']}\nМоделей: {data['models']}\n"
+            f"Модификаций: {data['variants']}\nСвязанных записей: {data['observations']}\n"
+            f"Групп с обоими источниками: {data.get('multi_source_variants',0)}\n"
+            'Это гипотезы, не подтверждённые закупочные совпадения.')
+
+
+def draft_keyboard(owner):
+    rows=[[InlineKeyboardButton('🔍 Как искать модели',callback_data='cat:modelhelp')]]
+    if owner:rows.append([InlineKeyboardButton('🔄 Построить / обновить',callback_data='cat:build')])
+    rows.append([InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')])
+    return InlineKeyboardMarkup(rows)
 
 
 def private(update):
@@ -111,6 +128,56 @@ def register(app, allowed, is_owner):
             log.warning('Catalog schema failed: %s',type(exc).__name__)
             await message.reply_text('Не удалось получить или сохранить профиль.')
 
+    async def models(update,context):
+        if not allowed(update) or not private(update):
+            await update.effective_message.reply_text('🔒 Нет доступа.')
+            return
+        message=update.effective_message
+        query=' '.join(context.args).strip()
+        try:
+            if not query:
+                await message.reply_text(draft_summary(await asyncio.to_thread(canonical.overview)),
+                                         reply_markup=draft_keyboard(is_owner(update)))
+                return
+            if len(query)>200:
+                await message.reply_text('Запрос до 200 символов.')
+                return
+            rows=await asyncio.to_thread(canonical.discover_models,query)
+            lines=['🧩 Черновые модели, не точные совпадения.']
+            if not rows:lines.append('Нет групп. Построй справочник или уточни запрос.')
+            for row in rows[:8]:
+                lines.append(f"{short(row['brand'],40)} {short(row['model'],100)}\n"
+                    f"{short(row['category'],50)} · групп {row['variants']} · записей {row['observations']}\n"
+                    f"/catalog_model {row['model_id']}")
+            if len(rows)>8:lines.append('Первые 8 групп. Уточни запрос.')
+            await message.reply_text('\n\n'.join(lines),reply_markup=home_keyboard())
+        except Exception as exc:
+            log.warning('Draft model search failed: %s',type(exc).__name__)
+            await message.reply_text('Не удалось прочитать группы.',reply_markup=home_keyboard())
+
+    async def model(update,context):
+        if not allowed(update) or not private(update):
+            await update.effective_message.reply_text('🔒 Нет доступа.')
+            return
+        message=update.effective_message
+        try:
+            item,rows=await asyncio.to_thread(canonical.model_details,' '.join(context.args))
+            if not item or not rows:
+                await message.reply_text('Активная группа не найдена.',reply_markup=home_keyboard())
+                return
+            lines=[f"🧩 {short(item['brand'])} {short(item['model'])}",short(item['category']),
+                   'Черновые модификации:']
+            for row in rows[:10]:
+                desc=', '.join(f'{k}: {short(v,70)}' for k,v in row['evidence'].items()) or 'Характеристики не выделены'
+                lines.append(f"• {desc} · {row['observations']} записей ({', '.join(row['sources'])})")
+            if len(rows)>10:lines.append('Первые 10 групп.')
+            await message.reply_text('\n'.join(lines),reply_markup=home_keyboard())
+        except ValueError:
+            await message.reply_text('Используй ID из /catalog_models Название.')
+        except Exception as exc:
+            log.warning('Draft model details failed: %s',type(exc).__name__)
+            await message.reply_text('Не удалось открыть группу.')
+
     async def callback(update,context):
         query=update.callback_query
         if not allowed(update) or not private(update):
@@ -147,6 +214,20 @@ def register(app, allowed, is_owner):
                 keys=[nav] if nav else []
                 keys.append([InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')])
                 await message.reply_text('\n'.join(lines),reply_markup=InlineKeyboardMarkup(keys))
+            elif kind=='models':
+                await message.reply_text(draft_summary(await asyncio.to_thread(canonical.overview)),
+                                         reply_markup=draft_keyboard(is_owner(update)))
+            elif kind=='modelhelp':
+                await message.reply_text('Напиши /catalog_models iPad Pro или /catalog_models AirPods Max.\n'
+                    'Для подробностей скопируй команду /catalog_model с ID группы.',
+                    reply_markup=draft_keyboard(is_owner(update)))
+            elif kind=='build':
+                if not is_owner(update):
+                    await message.reply_text('🔒 Построить группы может только владелец.')
+                    return
+                await message.reply_text('Построение из сохранённых каталогов, без прохода по прайсам.')
+                data=await asyncio.to_thread(canonical.build)
+                await message.reply_text(draft_summary(data),reply_markup=draft_keyboard(True))
             elif kind=='profiles':
                 rows=await asyncio.to_thread(profiles.profiles)
                 lines=['📋 Черновые профили категорий (до 200)', 'Просмотр: /catalog_schema Название категории']
@@ -163,4 +244,6 @@ def register(app, allowed, is_owner):
 
     app.add_handler(CommandHandler('catalog',command))
     app.add_handler(CommandHandler('catalog_schema',schema))
+    app.add_handler(CommandHandler('catalog_models',models))
+    app.add_handler(CommandHandler('catalog_model',model))
     app.add_handler(CallbackQueryHandler(callback,pattern=r'^cat:'))

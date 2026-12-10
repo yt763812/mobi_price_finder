@@ -47,6 +47,10 @@ def color_key(value):
     return _COLOR_KEYS.get(key, key) or None
 
 
+def known_color_key(value):
+    return _COLOR_KEYS.get(text_key(value))
+
+
 @dataclass(frozen=True)
 class ProductIdentity:
     category: str
