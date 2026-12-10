@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Центр обучения · PriceFinder</title>
+<style>
+:root{color-scheme:light dark;--bg:var(--tg-theme-bg-color,#f3f5f8);--panel:var(--tg-theme-secondary-bg-color,#fff);--text:var(--tg-theme-text-color,#20252c);--muted:var(--tg-theme-hint-color,#64748b);--accent:var(--tg-theme-button-color,#2879cd);--accent-text:var(--tg-theme-button-text-color,#fff);--line:color-mix(in srgb,var(--text) 16%,transparent)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}main{max-width:850px;margin:auto;padding:16px 14px calc(24px + env(safe-area-inset-bottom))}h1{font-size:23px;margin:0}h2{font-size:18px;margin:0 0 12px}h3{font-size:16px;margin:0 0 8px}p{margin:7px 0}.muted{color:var(--muted);font-size:13px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.spread{justify-content:space-between}.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px}.stat strong{font-size:23px;display:block;font-variant-numeric:tabular-nums}.tabs{display:flex;gap:8px;overflow-x:auto;margin:16px 0}.tabs button{white-space:nowrap;flex:1}.tabs button[aria-selected=true],button.primary{background:var(--accent);color:var(--accent-text);border-color:transparent}button,input,select,textarea{font:inherit;border:1px solid var(--line);border-radius:9px;color:var(--text);background:var(--panel);padding:11px 12px;min-width:0}button{cursor:pointer;min-height:44px}button:disabled{opacity:.5;cursor:default}input,select,textarea{width:100%;margin:4px 0 8px}textarea{resize:vertical;min-height:76px}label{font-size:13px;color:var(--muted)}.filters{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}.full{grid-column:1/-1}.product{font-size:18px;font-weight:650;line-height:1.35}.source{border-left:3px solid var(--accent);padding-left:12px;margin:12px 0}.choices{display:grid;gap:8px;margin:16px 0}.choices button{text-align:left}.choices button.selected{border:2px solid var(--accent)}.status{font-size:13px;color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:6px 9px}.note{font-size:13px;color:var(--muted);border-left:3px solid var(--line);padding-left:9px}.error{color:#c95151}.success{color:var(--muted)}.hidden,[hidden]{display:none!important}.record{border-top:1px solid var(--line);padding:12px 0}.record:first-child{border-top:0}.nav{justify-content:space-between;margin:12px 0}.nav button{flex:1}.progress{height:6px;border-radius:4px;background:var(--line);overflow:hidden;margin:12px 0}.progress>div{height:100%;background:var(--accent);width:0}.rule-form{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}@media(max-width:350px){.filters{grid-template-columns:1fr}.stat strong{font-size:19px}}
+</style>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/learning.js"></script>
+</head><body><main>
+<header class="row spread"><div><div class="muted">PRICEFINDER · БАЗА ЗНАНИЙ</div><h1>Центр обучения</h1></div><button id="refresh">Обновить</button></header>
+<p class="muted" id="role">Проверка доступа…</p>
+<p id="message" role="status" aria-live="polite"></p>
+<div id="app" hidden>
+<nav class="tabs" aria-label="Разделы"><button data-tab="queue" aria-selected="true">Очередь</button><button data-tab="rules" aria-selected="false">Правила</button><button data-tab="history" aria-selected="false">История</button></nav>
+<section id="queue">
+<div class="stats"><div class="stat"><strong id="total">0</strong><span class="muted">Всего</span></div><div class="stat"><strong id="done">0</strong><span class="muted">Проверено</span></div><div class="stat"><strong id="pending">0</strong><span class="muted">Осталось</span></div></div>
+<div class="progress"><div id="progress"></div></div>
+<p class="muted" id="run"></p>
+<div class="panel filters">
+<label class="full">Поиск<input id="search" type="search" placeholder="Название, поставщик, productId"></label>
+<label>Категория<select id="category"></select></label>
+<label>Поставщик<select id="supplier"></select></label>
+<label>Причина<select id="reason"></select></label>
+<label>Решение<select id="label"><option value="pending">Не проверено</option><option value="">Все</option><option value="same_variant">Та же модификация</option><option value="same_model">Другая модификация</option><option value="different_model">Другая модель</option><option value="uncertain">Недостаточно данных</option></select></label>
+</div>
+<div class="row spread"><span class="muted" id="position"></span><span class="status" id="decision"></span></div>
+<article class="panel" id="card">
+<div class="muted">Эталонная карточка из сохранённой сверки</div>
+<div class="product" id="target"></div><p id="details" class="muted"></p>
+<div class="source"><div class="muted" id="supplierName"></div><div class="product" id="original"></div><p id="delivery" class="muted"></p></div>
+<div class="note" id="why"></div>
+<details><summary>Кандидаты алгоритма</summary><div id="options"></div></details>
+<div class="choices" id="choices">
+<button data-label="same_variant">✓ Та же модификация</button>
+<button data-label="same_model">↔ Та же модель, другая модификация</button>
+<button data-label="different_model">× Другая модель</button>
+<button data-label="uncertain">? Недостаточно информации</button>
+<button data-label="pending">Вернуть на проверку</button>
+</div>
+<p class="note">Решение сохраняется только для этой пары. Оно не подтверждает закупку и не создаёт общее правило автоматически.</p>
+<div id="ruleArea" class="rule-form" hidden>
+<h3>Создать правило для поставщика</h3><p class="muted">Только после проверки модели и основания. Не влияет на закупочные цены.</p>
+<label>Тип правила<select id="ruleKind"><option value="model_alias">Псевдоним модели</option><option value="attribute">Связь характеристики</option></select></label>
+<label>Фраза из строки поставщика<input id="phrase" maxlength="180" placeholder="Например, точное альтернативное название модели"></label>
+<div id="attributeFields" hidden><label>Ключ характеристики<input id="field" maxlength="40" placeholder="cpu, color, connector"></label><label>Эталонное значение<input id="value" maxlength="120"></label></div>
+<label>Основание подтверждения<textarea id="evidence" maxlength="500" placeholder="Что именно проверено и по какому источнику"></textarea></label>
+<button id="saveRule" class="primary">Сохранить отдельное правило</button>
+</div>
+</article>
+<p id="empty" class="panel" hidden>Нет карточек по выбранным фильтрам.</p>
+<div class="row nav"><button id="prev">Назад</button><button id="next">Пропустить / далее</button></div>
+</section>
+<section id="rules" hidden><div class="panel"><h2>Подтверждённые знания</h2><p class="muted" id="ruleStats"></p><div id="ruleList"></div><div class="row nav"><button id="rulePrev">Назад</button><button id="ruleNext">Далее</button></div></div></section>
+<section id="history" hidden><div class="panel"><h2>История решений</h2><p class="muted">Включает изменения и возвраты на проверку.</p><div id="historyList"></div><div class="row nav"><button id="historyPrev">Назад</button><button id="historyNext">Далее</button></div></div></section>
+</div></main></body></html>

@@ -1,0 +1,62 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const tg=window.Telegram?.WebApp;
+const labels={pending:'Не проверено',same_variant:'Та же модификация',same_model:'Та же модель, другая модификация',different_model:'Другая модель',uncertain:'Недостаточно информации'};
+const reasons={target_top1:'Цель первая',target_top8:'Цель в топ-8',target_not_retrieved:'Цель вне топ-8',no_candidates:'Нет кандидатов',target_not_in_drafts:'Нет целевой группы'};
+let state={cards:[],run_id:null,job_id:null,summary:{},owner:false},filtered=[],index=0,tab='queue',busy=false,ruleOffset=0,historyOffset=0;
+function text(id,v){$(id).textContent=v??''}
+function notify(msg,error=false){text('message',msg);$('message').className=error?'error':'success'}
+function make(tag,value,cls){const node=document.createElement(tag);node.textContent=value??'';if(cls)node.className=cls;return node}
+function card(){return filtered[index]}
+function controls(){document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('prev').disabled=busy||index===0;$('next').disabled=busy||index>=filtered.length-1}
+async function api(action,data={}){
+ if(!tg?.initData)throw new Error('Открой центр обучения из кнопки в Telegram.');
+ const response=await fetch('/api/learning/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,initData:tg.initData}),cache:'no-store'});
+ let payload;try{payload=await response.json()}catch{throw new Error('Сервер недоступен. Повтори попытку.')}
+ if(!response.ok)throw new Error(payload.error||'Ошибка запроса');
+ return payload;
+}
+async function work(fn){if(busy)return;busy=true;controls();notify('');try{await fn()}catch(e){notify(e.message,true)}finally{busy=false;controls()}}
+function selectOptions(id,values){const el=$(id),old=el.value;el.replaceChildren(new Option('Все',''));for(const value of [...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')))el.add(new Option(value,value));if([...el.options].some(o=>o.value===old))el.value=old}
+function resetRule(){['phrase','field','value','evidence'].forEach(id=>$(id).value='');$('ruleKind').value='model_alias';$('attributeFields').hidden=true}
+function filter(keep){
+ const q=$('search').value.toLocaleLowerCase().trim(),category=$('category').value,supplier=$('supplier').value,reason=$('reason').value,label=$('label').value;
+ filtered=state.cards.filter(c=>(!category||c.category===category)&&(!supplier||c.supplier===supplier)&&(!reason||c.legacy_reason===reason)&&(!label||c.label===label)&&(!q||[c.target,c.name,c.target_color,c.supplier,c.pid,c.category].join(' ').toLocaleLowerCase().includes(q)));
+ if(keep){const found=filtered.findIndex(c=>c.key===keep);if(found>=0)index=found}
+ index=Math.max(0,Math.min(index,filtered.length-1));render();
+}
+function render(){
+ const completed=state.cards.filter(c=>c.label!=='pending').length;
+ text('total',state.cards.length);text('done',completed);text('pending',state.cards.length-completed);
+ $('progress').style.width=(state.cards.length?100*completed/state.cards.length:0)+'%';
+ text('run',state.run_id?'Сверка #'+state.job_id+' · тест v'+(state.summary.version||'?')+' · сохранённая выборка':'Сначала запусти тест распознавания в боте.');
+ const c=card();$('card').hidden=!c;$('empty').hidden=!!c;text('position',c?'Карточка '+(index+1)+' из '+filtered.length:'0 карточек');
+ text('decision',c?labels[c.label]:'');controls();if(!c)return;
+ text('target',c.target);text('details',[c.category,'Цвет: '+(c.target_color||'не указан'),'Onliner ID: '+(c.pid||'—')].join(' · '));
+ text('supplierName',c.supplier||'Поставщик не указан');text('original',c.name);text('delivery',c.days===null||c.days===undefined?'Доставка не указана':'Доставка: '+c.days+' раб. дн.');
+ text('why','Предыдущий отказ: '+(c.legacy_reason||'—')+' · '+(reasons[c.status]||c.status||'—'));
+ $('options').replaceChildren();for(const o of c.options||[]){const node=make('p',[o.brand,o.model].filter(Boolean).join(' '),'muted');$('options').append(node)}
+ if(!(c.options||[]).length)$('options').append(make('p','Нет сохранённых кандидатов.','muted'));
+ document.querySelectorAll('[data-label]').forEach(b=>{b.classList.toggle('selected',b.dataset.label===c.label);b.setAttribute('aria-pressed',String(b.dataset.label===c.label))});
+ $('ruleArea').hidden=!(state.owner&&c.supplier_id&&c.target_model_id&&['same_variant','same_model'].includes(c.label));resetRule();
+}
+async function loadQueue(){const keep=card()?.key;state=await api('queue');text('role',state.owner?'Владелец · решения и правила':'Менеджер · проверка карточек');$('app').hidden=false;selectOptions('category',state.cards.map(c=>c.category));selectOptions('supplier',state.cards.map(c=>c.supplier));selectOptions('reason',state.cards.map(c=>c.legacy_reason));filter(keep)}
+async function decide(label){const c=card();if(!c)return;await work(async()=>{const result=await api('decide',{run_id:state.run_id,index:c.index,key:c.key,label,revision:c.revision});Object.assign(c,result);const old=index;if($('label').value&&$('label').value!==label){filter();index=Math.min(old,Math.max(0,filtered.length-1));render()}else render();notify(label==='pending'?'Возвращено на проверку.':'Решение сохранено.');})}
+async function saveRule(){const c=card();if(!c)return;const data={run_id:state.run_id,index:c.index,key:c.key,revision:c.revision,kind:$('ruleKind').value,phrase:$('phrase').value.trim(),evidence:$('evidence').value.trim()};
+ if(data.kind==='attribute'){data.field=$('field').value.trim();data.value=$('value').value.trim()}
+ if(!data.phrase||data.evidence.length<8){notify('Укажи фразу и проверенное основание.',true);return}
+ await work(async()=>{const r=await api('rule',data);resetRule();notify('Правило #'+r.id+' сохранено. Только диагностика.')})
+}
+function listRecord(root,title,details){const node=make('div','','record');node.append(make('strong',title));for(const d of details)node.append(make('p',d,'muted'));root.append(node);return node}
+async function loadRules(){const r=await api('rules',{offset:ruleOffset});text('ruleStats','Активных: '+r.stats.active+' · псевдонимов: '+r.stats.aliases+' · связей: '+r.stats.attributes+' · отозвано: '+r.stats.revoked);const root=$('ruleList');root.replaceChildren();if(!r.items.length)root.append(make('p','Нет правил.','muted'));for(const x of r.items.slice(0,5)){const node=listRecord(root,'#'+x.id+' · '+(x.active?'Активно':'Отозвано'),[[x.brand,x.model].join(' '),x.supplier_id?(x.supplier||'Поставщик #'+x.supplier_id):'Общая связь',x.phrase+(x.kind==='attribute'?' → '+x.canonical_value:''),'Основание: '+x.evidence]);if(state.owner&&x.active){const b=make('button','Отозвать правило');b.addEventListener('click',()=>work(async()=>{if(!window.confirm('Отозвать правило #'+x.id+'? История сохранится.'))return;await api('revoke',{rule_id:x.id});await loadRules();notify('Правило отозвано.')}));node.append(b)}}$('rulePrev').hidden=ruleOffset===0;$('ruleNext').hidden=r.items.length<=5}
+async function loadHistory(){const r=await api('history',{offset:historyOffset});const root=$('historyList');root.replaceChildren();if(!r.items.length)root.append(make('p','История пока пуста.','muted'));for(const x of r.items.slice(0,20)){const c=x.snapshot||{};listRecord(root,labels[x.label]||x.label,[c.target||'—',(c.supplier||'')+' · '+(c.name||''),'Версия '+x.revision+' · сотрудник '+x.actor_id+' · '+new Date(x.changed_at).toLocaleString('ru-RU')])}$('historyPrev').hidden=historyOffset===0;$('historyNext').hidden=r.items.length<=20}
+async function openTab(name){tab=name;for(const id of ['queue','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
+$('refresh').addEventListener('click',()=>work(async()=>{await loadQueue();await openTab(tab);notify('Данные обновлены.')}));
+document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>work(()=>openTab(b.dataset.tab))));
+document.querySelectorAll('[data-label]').forEach(b=>b.addEventListener('click',()=>decide(b.dataset.label)));
+for(const id of ['search','category','supplier','reason','label'])$(id).addEventListener(id==='search'?'input':'change',()=>{index=0;filter()});
+$('prev').addEventListener('click',()=>{if(index>0){index--;render()}});$('next').addEventListener('click',()=>{if(index<filtered.length-1){index++;render()}});
+$('ruleKind').addEventListener('change',()=>$('attributeFields').hidden=$('ruleKind').value!=='attribute');$('saveRule').addEventListener('click',saveRule);
+$('rulePrev').addEventListener('click',()=>work(async()=>{ruleOffset=Math.max(0,ruleOffset-5);await loadRules()}));$('ruleNext').addEventListener('click',()=>work(async()=>{ruleOffset+=5;await loadRules()}));
+$('historyPrev').addEventListener('click',()=>work(async()=>{historyOffset=Math.max(0,historyOffset-20);await loadHistory()}));$('historyNext').addEventListener('click',()=>work(async()=>{historyOffset+=20;await loadHistory()}));
+tg?.ready();tg?.expand();work(loadQueue);
