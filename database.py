@@ -535,7 +535,7 @@ def search_offers(anchor=None, *, model=None, name_terms=None, iphone_model=None
                 # substring search across unrelated appliance names.
                 # Final Python validation still decides identity.
                 import re
-                generation = re.match(r'iPhone (\\d+|Air)', iphone_model)
+                generation = re.match(r'iPhone (\d+|Air)', iphone_model)
                 fragment = '%' + generation.group(1) + '%' if generation else '%'
                 filter_sql = "(o.model ILIKE %s OR ((o.original_name ILIKE %s OR o.original_name ILIKE %s) AND o.original_name ILIKE %s)"
                 params = [escape_like(iphone_model), '%iphone%', '%айфон%', fragment]

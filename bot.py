@@ -1888,7 +1888,7 @@ def _find_search_matches(query_text):
         requested = parse_product(interpreted)
         model = requested.get('model') or ''
         if model.startswith('iPhone ') and not requested.get('family'):
-            apple_ids = sorted({int(x) for x in re.findall(r'\\d+', os.getenv('APPLE_ONLY_SUPPLIER_IDS', ''))
+            apple_ids = sorted({int(x) for x in re.findall(r'\d+', os.getenv('APPLE_ONLY_SUPPLIER_IDS', ''))
                                 if 0 < int(x) <= 9223372036854775807 and str(int(x)) == x})
             candidates = search_offers(iphone_model=model, apple_supplier_ids=apple_ids)
             mode = 'iphone'
