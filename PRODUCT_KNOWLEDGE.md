@@ -1,0 +1,31 @@
+# Product knowledge base — stage 1
+
+## Invariants
+
+- Source observations are not canonical products, approved aliases, or procurement matches.
+- Preserve source identity, original category/brand/title, explicit variant labels and last observation time.
+- Onliner IDs are scoped by section and manufacturer. MobiStore variant IDs are scoped by product ID.
+- No category or model allowlist. Tokens use generic Unicode normalization and letter/digit splitting.
+- Discovery is literal token containment only, bounded to 100 results. It cannot certify identity.
+- No price data in the knowledge table. Do not treat old observations as current offers.
+- No deletion based on a partially loaded directory or a missing shop product.
+- No additional Onliner HTTP requests. Only directories already requested during the regular sync.
+- Existing legacy lookup, Telegram search, procurement and publication remain authoritative and unchanged.
+- The separate reference transaction rolls back on failure; worker records the error and continues.
+
+## Deployment and diagnostics
+
+Default enabled on Onliner worker; set `PRODUCT_REFERENCE_ENABLED=0` to skip persistence.
+The table and its GIN index are created on the first enabled sync, not bot startup.
+`REFERENCE_CATALOG` log and the persisted job summary report per-source observation counts
+and duration. Counts represent observations processed in that job, not total distinct global products.
+MobiStore data includes unpriced variants. Onliner coverage is limited to already fetched directories.
+No independent crawling or supplier parsing at this stage.
+
+## Next stages
+
+1. Category attribute definitions with units, required evidence and source-specific policies.
+2. Canonical models and variants linked to observations only after validated evidence.
+3. Catalog-driven supplier candidate retrieval in shadow mode; compare against legacy.
+4. Scoped and auditable model/attribute aliases, conflict protection and grouped review.
+5. Versioned persisted supplier parsing, incremental reprocessing and integration after regression testing.

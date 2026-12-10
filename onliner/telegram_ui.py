@@ -210,6 +210,14 @@ async def callback(update,context):
             text = f'Сверка #{job["id"]}\nСостояние: {job["state"]}\nЭтап: {job["stage"]}'
             if job['state']=='completed':
                 summary=job["summary"]
+                reference=summary.get('reference_catalog') or {}
+                if 'observed' in reference:
+                    observed=reference['observed']
+                    text += (f"\nСправочник: Onliner — {observed.get('onliner',0)}, "
+                             f"MobiStore — {observed.get('mobistore',0)}; "
+                             f"разделов/брендов — {reference.get('directories',0)}.")
+                elif reference.get('error'):
+                    text += f"\nСправочник: ошибка {reference['error']}; основной поиск не затронут."
                 scan=summary.get('supplier_scan') or {}
                 if scan:
                     text += (f"\nЕдиный проход: {scan['rows']} строк, {scan['seconds']} сек., "

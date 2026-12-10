@@ -105,7 +105,24 @@ async def process(job_id):
     store.stage(job_id,'lookup_product_ids')
     def lookup_progress(done,total):
         store.stage(job_id,f'lookup_product_ids {done}/{total}')
-    stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True, progress=lookup_progress)
+    reference_directories=[]
+    stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True,
+        progress=lookup_progress,reference_directories=reference_directories)
+    # Independent knowledge store: never influence legacy matching or publication.
+    if os.getenv('PRODUCT_REFERENCE_ENABLED','1')=='1':
+        from reference_catalog import persist
+        started=time.monotonic()
+        store.stage(job_id,'reference_catalog')
+        try:
+            stats['reference_catalog']=await asyncio.to_thread(
+                persist,job_id,catalog.get('reference_records',[]),reference_directories)
+            stats['reference_catalog']['seconds']=round(time.monotonic()-started,2)
+            log.info('REFERENCE_CATALOG job=%s %s',job_id,stats['reference_catalog'])
+        except Exception as exc:
+            stats['reference_catalog']={'error':type(exc).__name__}
+            log.warning('REFERENCE_CATALOG job=%s failed: %s; legacy sync continues',job_id,type(exc).__name__)
+    reference_directories.clear()
+    catalog.pop('reference_records',None)
     # Compare engines before public fallback or availability can change the report.
     from . import matching_shadow
     try:
@@ -173,6 +190,7 @@ async def process(job_id):
            f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
            f'Без предварительного совпадения поставщика: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
            f'Поиск productId: {summary.get("catalog_lookup",{})}.\n'
+           f'Справочник (наблюдения): {summary.get("reference_catalog",{})}.\n'
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
            f'Единый проход по прайсам: {summary.get("supplier_scan",{}).get("rows",0)} строк, {summary.get("supplier_scan",{}).get("seconds",0)} сек.\n'
            f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'

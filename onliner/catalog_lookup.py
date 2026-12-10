@@ -178,6 +178,17 @@ class Catalog:
             log.info('Onliner directory received: %s entries=%s',path,len(self.cache[path]))
             self.check_deadline()
         return self.cache[path]
+    def reference_directories(self):
+        # Expose only successfully validated product dictionaries already fetched.
+        for path,products in self.cache.items():
+            match=re.fullmatch(r'/sections/(\d+)/manufacturers/(\d+)/products',path)
+            if match:
+                sid,mid=match.groups()
+                category=self.cache.get('/sections',{}).get(sid)
+                brand=self.cache.get(f'/sections/{sid}/manufacturers',{}).get(mid)
+                if category and brand and products:
+                    yield sid,mid,category,brand,products
+
     def resolve(self,category,model,color):
         kind=cmp.category({'cat':category})
         sections=self.get('/sections')
@@ -225,7 +236,7 @@ class Catalog:
                       directory_count=len(products),normalized_model=attrs(strip_color(model,color),kind)['base'])
         return result
 
-def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600):
+def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600, reference_directories=None):
     """Reuse each directory once per job; never publish or promote ambiguity."""
     rows=[]
     for title,lines in sheets:
@@ -239,6 +250,7 @@ def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600):
         return {}
     deadline=time.monotonic()+max_seconds
     log.info('Onliner productId lookup started: rows=%s',len(rows))
+    catalog=None
     try:
         with requests.Session() as session:
             response=session.post(BASE+'/oauth/token',auth=(os.environ['ONLINER_CLIENT_ID'],os.environ['ONLINER_CLIENT_SECRET']),
@@ -268,4 +280,6 @@ def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600):
             if not row[-1]:
                 row[-1]={'status':'api_error'}
                 counts['api_error']+=1
+    if reference_directories is not None and catalog is not None:
+        reference_directories.extend(catalog.reference_directories())
     return dict(counts)

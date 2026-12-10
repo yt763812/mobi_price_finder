@@ -244,12 +244,19 @@ def collect_catalog(*, count: int = DEFAULT_COUNT, progress=None, max_seconds=60
             f"API объявил {expected_products}"
         )
 
+    from reference_catalog import mobistore_records
+    reference_records = []
     rows: list[list[Any]] = []
     priced_products = 0
     priced_variants = 0
     skipped_unpriced_variants = 0
     for product in products_by_id.values():
         product_result, priced_count, skipped_count = product_rows(product, fetched_at)
+        # Reference data is independent of price and comparison deduplication.
+        try:
+            reference_records.extend(mobistore_records(product))
+        except (ValueError,TypeError,KeyError) as exc:
+            log.warning('Reference observation skipped: %s',type(exc).__name__)
         rows.extend(product_result)
         priced_variants += priced_count
         skipped_unpriced_variants += skipped_count
@@ -270,6 +277,7 @@ def collect_catalog(*, count: int = DEFAULT_COUNT, progress=None, max_seconds=60
     log.info("MOBISTORE_DUPLICATE_SUMMARY duplicate_rows=%s price_conflicts=%s", duplicate_rows, price_conflicts)
     return {
         "rows": final_rows,
+        "reference_records": reference_records,
         "products_discovered": actual_products,
         "products_priced": priced_products,
         "products_processed": priced_products,
