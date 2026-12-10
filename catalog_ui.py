@@ -2,7 +2,8 @@
 import asyncio
 import json
 import logging
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from price_history_webapp import public_url
 from telegram.ext import CommandHandler, CallbackQueryHandler
 import reference_catalog as catalog
 import catalog_profiles as profiles
@@ -15,8 +16,13 @@ PAGE=12
 SOURCE={'onliner':'Onliner','mobistore':'MobiStore'}
 
 
+def learning_link():
+    url=public_url()
+    return [[InlineKeyboardButton('🧠 Центр обучения · Web App',web_app=WebAppInfo(url=url+'/learning'))]] if url else []
+
+
 def panel_keyboard():
-    return InlineKeyboardMarkup([
+    return InlineKeyboardMarkup(learning_link()+[
         [InlineKeyboardButton('📊 Общая статистика',callback_data='cat:stats')],
         [InlineKeyboardButton('🔍 Поиск по справочнику',callback_data='cat:search')],
         [InlineKeyboardButton('🗂 Категории',callback_data='cat:category:0'),
@@ -129,7 +135,7 @@ def recognition_summary(data):
 
 
 def knowledge_keyboard():
-    return InlineKeyboardMarkup([
+    return InlineKeyboardMarkup(learning_link()+[
         [InlineKeyboardButton('📋 Группы для обучения',callback_data='cat:kgroups:0')],
         [InlineKeyboardButton('📚 Правила',callback_data='cat:krules:0'),
          InlineKeyboardButton('🕘 История',callback_data='cat:khistory:0')],

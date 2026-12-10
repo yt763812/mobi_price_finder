@@ -111,6 +111,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
+        if urlsplit(self.path).path=='/learning':
+            self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -122,18 +124,31 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200,{'ok':True})
         elif path == '/history':
             self.send_body(200,Path(__file__).with_name('price_history_webapp.html').read_bytes(),'text/html; charset=utf-8')
+        elif path in ('/learning','/learning.js'):
+            name,kind=('learning_webapp.html','text/html; charset=utf-8') if path=='/learning' else ('learning_webapp.js','application/javascript; charset=utf-8')
+            self.send_body(200,Path(__file__).with_name(name).read_bytes(),kind)
         else:
             self.reply(404,{'error':'Not found'})
     def do_POST(self):
         try:
-            if self.path not in ('/api/session','/api/history'):
+            learning=self.path in ('/api/learning/queue','/api/learning/history','/api/learning/rules','/api/learning/decide','/api/learning/rule','/api/learning/revoke')
+            if not learning and self.path not in ('/api/session','/api/history'):
                 return self.reply(404,{'error':'Not found'})
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=32768:
                 return self.reply(400,{'error':'Invalid request'})
             self.connection.settimeout(15)
             data=json.loads(self.rfile.read(n))
+            if not isinstance(data,dict):return self.reply(400,{'error':'Invalid request'})
             uid=authenticate(data.get('initData',''),os.environ['TELEGRAM_BOT_TOKEN'])
+            if learning:
+                from learning_webapp import dispatch
+                try:
+                    return self.reply(200,dispatch(self.path,data,uid,uid==os.getenv('OWNER_TELEGRAM_ID','').strip()))
+                except PermissionError as exc:
+                    return self.reply(403,{'error':str(exc)})
+                except ValueError as exc:
+                    return self.reply(409,{'error':str(exc)[:300]})
             groups=get_session(data.get('session',''),uid)
             if self.path=='/api/session':
                 return self.reply(200,{'products':[{'key':g['key'],'name':g['name']} for g in groups.values()]})
@@ -153,9 +168,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200,{'events':[serialize_event(e) for e in events]})
         except (ValueError, KeyError, TypeError):
             self.reply(403,{'error':'Доступ закрыт или поиск устарел. Повтори поиск в боте.'})
-        except Exception:
-            log.exception('Price history Mini App request failed')
-            self.reply(500,{'error':'Не удалось загрузить историю. Попробуй снова.'})
+        except Exception as exc:
+            log.warning('Mini App request failed: %s',type(exc).__name__)
+            self.reply(500,{'error':'Не удалось выполнить запрос. Попробуй снова.'})
 
 def start_server():
     if not public_url():
