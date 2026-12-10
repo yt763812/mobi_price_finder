@@ -87,7 +87,9 @@ def draft_keyboard(owner):
 def recognition_keyboard(owner):
     rows=[[InlineKeyboardButton('📊 Последний тест',callback_data='cat:recognitionlast')],
           [InlineKeyboardButton('📋 Примеры теста',callback_data='cat:recognitionexamples')]]
-    if owner:rows.append([InlineKeyboardButton('🔬 Тест по последней сверке',callback_data='cat:recognitionrun')])
+    if owner:
+        rows.append([InlineKeyboardButton('🔬 Тест по последней сверке',callback_data='cat:recognitionrun')])
+        rows.append([InlineKeyboardButton('🔁 Повторить исходный тест v1',callback_data='cat:recognitionreplay')])
     rows.append([InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')])
     return InlineKeyboardMarkup(rows)
 
@@ -95,7 +97,7 @@ def recognition_keyboard(owner):
 def recognition_summary(data):
     if not data:return 'Диагностический тест ещё не запускался.'
     c=data['counts']
-    return (f"🔬 Сверка #{data['job_id']} · тест распознавания\n"
+    result=(f"🔬 Сверка #{data['job_id']} · тест v{data.get('version',1)}\n"
             f"Проверено примеров: {data['sampled']} из {data['report_rows']} карточек с ID без цены\n"
             f"Целевая модель первая: {c.get('target_top1',0)}\n"
             f"Целевая модель на позициях 2–8: {c.get('target_top8',0)}\n"
@@ -105,6 +107,21 @@ def recognition_summary(data):
             f"Ограниченная выдача: {c.get('bounded_results',0)}\n"
             f"Время: {data['seconds']} сек.\n"
             'Это оценка поиска модели, не доказательство точного совпадения или закупки.')
+    if data.get('version',1)>=2:
+        result+= (f"\n\nПричины пропуска цели:\nНет в отборе: {c.get('miss_no_posting',0)}"
+                  f"\nНе прошла фильтр: {c.get('miss_filtered',0)}"
+                  f"\nЗа пределами пула: {c.get('miss_outside_pool',0)}"
+                  f"\nНиже топ-8: {c.get('miss_below_top8',0)}"
+                  f"\nОграничение пула: {c.get('pool_limited',0)}; выдачи: {c.get('output_limited',0)}")
+    paired=data.get('comparison')
+    if paired:
+        n=paired.get('comparable',0)
+        result+=(f"\n\nПовтор исходной выборки (текущий справочник)\nСопоставимых целей: {n}"
+                 f"\nИзменившиеся/неизвестные группы: {paired.get('changed_targets',0)}"
+                 f"\nТоп-1: {paired.get('before_top1',0)} → {paired.get('after_top1',0)}"
+                 f"\nТоп-8: {paired.get('before_top8',0)} → {paired.get('after_top8',0)}"
+                 f"\nУлучшено: {paired.get('improved',0)}; потеряно: {paired.get('regressed',0)}")
+    return result
 
 
 def private(update):
@@ -287,12 +304,17 @@ def register(app, allowed, is_owner):
                     'Для проверки названия: /catalog_match Apple iPad Pro 11 M5 256 Silver Wi-Fi (MDWL4)\n'
                     'Тест по последней сверке использует сохранённые строки отказов, без прохода по всем прайсам.',
                     reply_markup=recognition_keyboard(is_owner(update)))
-            elif kind=='recognitionrun':
+            elif kind in ('recognitionrun','recognitionreplay'):
                 if not is_owner(update):
                     await message.reply_text('🔒 Запуск теста доступен владельцу.')
                     return
-                await message.reply_text('Проверяю сохранённые примеры последней сверки.')
-                data=await asyncio.to_thread(recognition.run_sample)
+                replay=kind=='recognitionreplay'
+                await message.reply_text('Повторяю исходную выборку v1.' if replay else 'Проверяю сохранённые примеры последней сверки.')
+                try:
+                    data=await asyncio.to_thread(recognition.run_sample,replay=replay)
+                except ValueError as exc:
+                    await message.reply_text(str(exc),reply_markup=recognition_keyboard(True))
+                    return
                 await message.reply_text(recognition_summary(data),reply_markup=recognition_keyboard(True))
             elif kind=='recognitionlast':
                 data,_=await asyncio.to_thread(recognition.last_sample)
@@ -305,7 +327,8 @@ def register(app, allowed, is_owner):
                 for e in examples[:5]:
                     lines.append(f"\n{short(e['target'],100)} · {short(e['target_color'],50)}\n"
                         f"{short(e['supplier'],50)}: {short(e['name'],140)}\n"
-                        f"Старый отказ: {short(e['legacy_reason'],70)} · тест: {e['status']}")
+                        f"Старый отказ: {short(e['legacy_reason'],70)} · тест: {e['status']}"
+                        f" · этап: {e.get('trace',{}).get('stage','—')}")
                     for option in e['options'][:2]:
                         lines.append(f"• {short(option['brand'],35)} {short(option['model'],100)}")
                 if not examples:lines.append('Нет примеров.')

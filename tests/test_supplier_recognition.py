@@ -1,5 +1,5 @@
 import unittest
-from supplier_recognition import Index,variant_evidence,sample_cases,evaluate_cases,MAX_MODELS
+from supplier_recognition import Index,variant_evidence,sample_cases,evaluate_cases,MAX_MODELS,compare_replay
 
 
 def row(mid,model,brand='Apple',category='Планшеты'):
@@ -84,6 +84,51 @@ class SupplierRecognitionTests(unittest.TestCase):
         self.assertEqual(counts.get('target_top1',0)+counts.get('target_top8',0),1)
         self.assertEqual(examples[0]['target_model_id'],'ipad')
         self.assertEqual(evaluate_cases(self.index,cases,{})[0]['target_not_in_drafts'],1)
+
+    def test_long_model_wins_over_generic_short_title(self):
+        rows=[row('short'+str(i),'Tablet',brand='FutureBrand') for i in range(20)]
+        rows += [row('correct','Tablet Pro 13 2025',brand='FutureBrand'),
+                 row('wrong','Tablet Pro 11 2024',brand='FutureBrand')]
+        index=Index(rows)
+        models,_=index.candidates('FutureBrand Tablet Pro 13 2025 256GB')
+        self.assertEqual(models[0]['model_id'],'correct')
+
+    def test_compound_codes_and_reordered_model(self):
+        index=Index([row('a','A56',brand='New'),row('b','A57',brand='New'),
+                     row('c','ZX900',brand='FutureBrand')])
+        self.assertEqual(index.candidates('A56')[0][0]['model_id'],'a')
+        self.assertEqual(index.candidates('900 ZX FutureBrand')[0][0]['model_id'],'c')
+        self.assertFalse(index.candidates('56')[0])
+
+    def test_trace_does_not_change_results_and_separates_misses(self):
+        index=Index(row(str(i),'Tablet '+str(i),brand='Brand') for i in range(40))
+        query='Brand Tablet 15'
+        base=index.candidates(query)
+        trace={'target':'15'}
+        self.assertEqual(index.candidates(query,trace=trace),base)
+        self.assertEqual(trace['rank'],1)
+        trace={'target':'39'}
+        self.assertEqual(index.candidates(query,trace=trace),base)
+        self.assertIn(trace['stage'],('top8','below_top8'))
+        trace={'target':'absent'}
+        self.assertEqual(index.candidates(query,trace=trace),base)
+        self.assertEqual(trace['stage'],'no_posting')
+
+    def test_replay_preserves_sample_and_excludes_changed_target(self):
+        cases=[dict(scope='a',pid=str(i),name='test'+str(i),
+                    target_model_id=str(i),status=status)
+               for i,status in enumerate(('target_top1','target_not_retrieved','target_top8'))]
+        after=[dict(cases[0],status='target_not_retrieved'),
+               dict(cases[1],status='target_top8'),
+               dict(cases[2],target_model_id='different')]
+        result=compare_replay({'id':7,'examples':cases},after)
+        self.assertEqual(result['comparable'],2)
+        self.assertEqual(result['changed_targets'],1)
+        self.assertEqual(result['improved'],1)
+        self.assertEqual(result['regressed'],1)
+        self.assertEqual(result['before_top8'],result['after_top8'])
+        with self.assertRaises(ValueError):
+            compare_replay({'id':7,'examples':cases},list(reversed(after)))
 
     def test_bounded_pool(self):
         index=Index(row(str(i),f'Brand Tablet {i}',brand='Brand') for i in range(1000))

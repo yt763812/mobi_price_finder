@@ -7,6 +7,7 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 import heapq
 import json
+import math
 import re
 import time
 
@@ -14,7 +15,7 @@ from product_matching import model_key, text_key, known_color_key
 from canonical_catalog import explicit_capacity, literal
 from reference_catalog import tokens
 
-VERSION=1
+VERSION=2
 MAX_QUERY=300
 MAX_TOKENS=40
 MAX_POSTING=3000
@@ -39,78 +40,144 @@ class Model:
                    model_key(row['model']))
 
 
+def adjacent(terms):
+    # Discovery only. Preserve compound model codes and adjacent words;
+    # reordered terms can still enter the pool through single-token postings.
+    return set(zip(terms,terms[1:]))
+
+
 class Index:
-    """Load active model drafts once per diagnostic, not once per supplier row."""
+    """Bounded weighted retrieval over active drafts; never confirms identity."""
     def __init__(self, rows):
         self.models={}
         self.postings=defaultdict(set)
+        self.pairs=defaultdict(set)
+        self.brand_terms={}
+        self.model_terms={}
+        self.model_pairs={}
+        self.category_keys={}
+        self.brand_keys={}
         for row in rows:
             m=Model.from_row(row)
             if not m.terms:continue
-            self.models[m.model_id]=m
-            for token in set(m.terms)|set(model_key(m.brand)):
-                self.postings[token].add(m.model_id)
+            mid=m.model_id
+            self.models[mid]=m
+            self.model_terms[mid]=Counter(m.terms)
+            self.brand_terms[mid]=Counter(model_key(m.brand))
+            self.model_pairs[mid]=adjacent(m.terms)
+            self.category_keys[mid]=text_key(m.category)
+            self.brand_keys[mid]=text_key(m.brand)
+            for token in set(m.terms)|set(self.brand_terms[mid]):
+                self.postings[token].add(mid)
+            for pair in self.model_pairs[mid]:
+                self.pairs[pair].add(mid)
+        self.single_brands={b for b in self.brand_keys.values() if b and ' ' not in b}
+        total=len(self.models)
+        # Corpus-specific weights: frequent labels are less discriminative.
+        # Cap rare terms to avoid one typo overpowering a complete model.
+        self.weights={t:min(5.0,1.0+math.log((total+1)/(len(ids)+1)))
+                      for t,ids in self.postings.items()}
+        self.pair_weights={p:min(5.0,1.0+math.log((total+1)/(len(ids)+1)))
+                           for p,ids in self.pairs.items()}
+        self.model_weight={mid:sum(self.weights[t]*n for t,n in mt.items())
+                           for mid,mt in self.model_terms.items()}
 
-    def candidates(self,name,*,limit=MAX_MODELS,category=None,brand=None):
+    def candidates(self,name,*,limit=MAX_MODELS,category=None,brand=None,trace=None):
+        """Trace reports a target's path but never influences retrieval/ranking."""
         if not 1<=limit<=MAX_MODELS:raise ValueError('Invalid candidate limit')
         terms=model_key(name)
+        target=trace.get('target') if trace is not None else None
+        if trace is not None:trace.update(stage='no_posting',rank=None,pool_clipped=False,output_clipped=False)
         if not terms or len(name)>MAX_QUERY or len(terms)>MAX_TOKENS:return [],False
         q=Counter(terms)
         qkeys=set(q)
+        qp=adjacent(terms)
         words=[t for t in qkeys if not t.isdecimal() and len(t)>=2 and t in self.postings]
-        if not words:return [],False
-        # All moderately sized word postings; common words are combined with
-        # another query token. Numbers alone cannot discover a model.
-        word_order=sorted(words,key=lambda t:(len(self.postings[t]),t))[:16]
+        # Single-letter model prefixes are valid when paired with a number,
+        # e.g. A56. A lone number is never enough to retrieve a model.
+        compound_pairs=[p for p in qp if p in self.pairs
+                        and any(not t.isdecimal() for t in p)]
+        if not words and not compound_pairs:return [],False
         counts=Counter()
-        clipped=len(words)>16
-        for word in word_order:
+        clipped=False
+        for p in sorted(compound_pairs,key=lambda p:(len(self.pairs[p]),p)):
+            ids=self.pairs[p]
+            if len(ids)<=MAX_POSTING:
+                counts.update(ids)
+            else:clipped=True
+        for word in sorted(words,key=lambda t:(len(self.postings[t]),t)):
             ids=self.postings[word]
             if len(ids)<=MAX_POSTING:
                 counts.update(ids)
-            else:
-                other=sorted((t for t in qkeys if t!=word and t in self.postings),
-                             key=lambda t:(len(self.postings[t]),t))[:4]
-                if not other:clipped=True
-                for token in other:
-                    intersection=ids & self.postings[token]
-                    if len(intersection)<=MAX_POSTING:counts.update(intersection)
-                    else:clipped=True
-        # Prefilter by actual model overlap, not by supplier-specific exceptions.
-        # Pool truncation is disclosed; all results remain diagnostic.
-        def rough(mid):
-            m=self.models[mid]
-            shared=set(m.terms)&qkeys
-            return (-len(shared),len(set(m.terms)-qkeys),-counts[mid],mid)
-        eligible=(mid for mid in counts if
-            (not category or text_key(self.models[mid].category)==text_key(category)) and
-            (not brand or text_key(self.models[mid].brand)==text_key(brand)))
-        pool=heapq.nsmallest(MAX_POOL+1,eligible,key=rough)
-        clipped=clipped or len(pool)>MAX_POOL
-        ranked=[]
-        for mid in pool[:MAX_POOL]:
-            m=self.models[mid]
-            mt=Counter(m.terms)
+                continue
+            # Intersect with every other known query token, not just four
+            # arbitrarily selected rare tokens. Work is bounded by MAX_TOKENS.
+            for token in sorted(qkeys-{word}):
+                other=self.postings.get(token)
+                if not other:continue
+                intersection=ids & other
+                if len(intersection)<=MAX_POSTING:counts.update(intersection)
+                else:clipped=True
+            if len(qkeys)==1:clipped=True
+        cat=text_key(category) if category else None
+        brand_key=text_key(brand) if brand else None
+        explicit_brands=self.single_brands & qkeys
+        # Only single-token brand hints are used here, and only as a soft
+        # ranking feature: an omitted or ambiguous brand cannot veto discovery.
+        def features(mid):
+            mt=self.model_terms[mid]
             common=mt&q
-            # At least one real model word, not just manufacturer or generation.
-            if not any(not t.isdecimal() and len(t)>=2 for t in common):continue
-            missing=list((mt-q).elements())
             shared=sum(common.values())
+            lexical=any(not t.isdecimal() and len(t)>=2 for t in common)
+            pair_hits=self.model_pairs[mid]&qp
+            if not lexical and not pair_hits:return None
+            if not shared:return None
             coverage=shared/sum(mt.values())
-            if coverage<.40:continue
-            bt=Counter(model_key(m.brand))
+            # Two independent words can identify a useful candidate even
+            # when a long title also carries connector or generation details.
+            lexical_count=sum(1 for t in common if not t.isdecimal() and len(t)>=2)
+            if coverage<.40 and lexical_count<2 and not pair_hits:return None
+            weight=sum(self.weights[t]*n for t,n in common.items())
+            weighted_coverage=weight/self.model_weight[mid]
+            missing_weight=self.model_weight[mid]-weight
+            bt=self.brand_terms[mid]
             brand_seen=bool(bt) and all(q[t]>=n for t,n in bt.items())
-            remaining=list((q-mt-bt).elements())
-            # Order-independent discovery; missing tiers, model years and
-            # connector words remain explicit evidence gaps, never aliases.
-            score=(coverage,shared,int(brand_seen),-len(missing),-len(remaining))
-            ranked.append((score,mid,missing,remaining,brand_seen))
-        ranked.sort(key=lambda x:(tuple(-v for v in x[0]),x[1]))
-        clipped=clipped or len(ranked)>limit
+            brand_other=bool(explicit_brands and self.brand_keys[mid] not in explicit_brands and not brand_seen)
+            remaining=q-mt-bt
+            extra_weight=sum(self.weights.get(t,1.0)*n for t,n in remaining.items())
+            pair_weight=sum(self.pair_weights[p] for p in pair_hits)
+            # Absolute matched evidence matters more than the percentage of
+            # a short model title. Missing and extra words remain visible.
+            score=(2.0*weight+.85*pair_weight+.8*weighted_coverage
+                   -.30*missing_weight-.12*extra_weight
+                   +1.25*brand_seen-2.0*brand_other)
+            return score,shared,weighted_coverage,brand_seen,list((mt-q).elements()),list(remaining.elements()),coverage
+        eligible=[]
+        for mid in counts:
+            if cat and self.category_keys[mid]!=cat:continue
+            if brand_key and self.brand_keys[mid]!=brand_key:continue
+            f=features(mid)
+            if f is not None:eligible.append((mid,f))
+        # All eligible candidates receive the same lightweight score before
+        # the 600-entry pool cutoff; no expensive per-model fuzzy comparisons.
+        # Thus a short generic title cannot monopolize a rough shortlist.
+        if trace is not None and target in counts:trace['stage']='filtered'
+        rank_key=lambda item:(-item[1][0],-item[1][1],-item[1][2],item[0])
+        pool=heapq.nsmallest(MAX_POOL+1,eligible,key=rank_key)
+        if trace is not None:
+            trace['pool_clipped']=clipped or len(pool)>MAX_POOL
+            if any(mid==target for mid,_ in eligible):
+                trace['stage']='outside_pool'
+                for rank,(mid,_) in enumerate(pool[:MAX_POOL],1):
+                    if mid==target:
+                        trace.update(stage='top8' if rank<=limit else 'below_top8',rank=rank)
+                        break
+            trace['output_clipped']=len(pool)>limit
+        clipped=clipped or len(pool)>limit
         return [dict(model_id=mid,category=self.models[mid].category,brand=self.models[mid].brand,
-                     model=self.models[mid].model,missing_model_tokens=missing,
-                     remaining_tokens=remaining,brand_seen=brand_seen,
-                     coverage=round(score[0],3)) for score,mid,missing,remaining,brand_seen in ranked[:limit]],clipped
+                     model=self.models[mid].model,missing_model_tokens=f[4],
+                     remaining_tokens=f[5],brand_seen=f[3],coverage=round(f[6],3),
+                     score=round(f[0],3)) for mid,f in pool[:limit]],clipped
 
 
 def color_evidence(name, model):
@@ -269,7 +336,8 @@ def evaluate_cases(index,cases,targets):
     examples=[]
     for case in cases:
         target=targets.get((case['scope'],case['pid']))
-        models,clipped=index.candidates(case['name'])
+        trace={'target':target}
+        models,clipped=index.candidates(case['name'],trace=trace)
         ids=[m['model_id'] for m in models]
         if not target:status='target_not_in_drafts'
         elif target in ids:status='target_top1' if ids[0]==target else 'target_top8'
@@ -277,36 +345,80 @@ def evaluate_cases(index,cases,targets):
         else:status='no_candidates'
         counts[status]+=1
         if clipped:counts['bounded_results']+=1
+        if trace['pool_clipped']:counts['pool_limited']+=1
+        if trace['output_clipped']:counts['output_limited']+=1
+        if target and status not in ('target_top1','target_top8'):
+            counts['miss_'+trace['stage']]+=1
         # Retain all sampled cases (bounded by MAX_SAMPLE) for later learning;
         # no approval or alias is written.
-        examples.append(dict(case,status=status,options=[
+        examples.append(dict(case,status=status,trace=trace,options=[
             {k:m[k] for k in ('model_id','brand','model','category','missing_model_tokens','remaining_tokens')}
             for m in models[:3]],target_model_id=target))
     return dict(counts),examples
 
 
-def run_sample(*,connect=None):
+def compare_replay(baseline,examples):
+    """Paired metrics only for unchanged target group IDs. Catalogue may evolve."""
+    old=baseline['examples']
+    if len(old)!=len(examples):raise ValueError('Размер контрольной выборки изменился.')
+    result=Counter()
+    for before,after in zip(old,examples):
+        if any(before.get(k)!=after.get(k) for k in ('scope','pid','name')):
+            raise ValueError('Контрольные строки изменились.')
+        if not before.get('target_model_id') or before['target_model_id']!=after.get('target_model_id'):
+            result['changed_targets']+=1
+            continue
+        result['comparable']+=1
+        b=before['status'] in ('target_top1','target_top8')
+        a=after['status'] in ('target_top1','target_top8')
+        result['before_top8']+=int(b)
+        result['after_top8']+=int(a)
+        result['before_top1']+=int(before['status']=='target_top1')
+        result['after_top1']+=int(after['status']=='target_top1')
+        result['improved']+=int(a and not b)
+        result['regressed']+=int(b and not a)
+    return dict(result,baseline_run_id=baseline['id'])
+
+
+def run_sample(*,connect=None,replay=False):
     started=time.monotonic()
     with connection(connect) as conn:
         _prepare(conn,readonly=False)
         conn.execute("SELECT pg_advisory_xact_lock(742901683)")
         if not _has_drafts(conn):raise ValueError('Сначала построй модели и модификации.')
-        job=conn.execute("""SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1""").fetchone()
-        if not job or job['state']!='completed':raise ValueError('Нужна последняя завершённая сверка.')
-        rows=conn.execute("""SELECT category,model,color,catalog_lookup,pricing FROM onliner_candidates
-            WHERE last_job_id=%s AND catalog_lookup->>'status'='exact'
-            AND pricing->>'status'='no_offer' ORDER BY category,id LIMIT 3000""",(job['id'],)).fetchall()
-        cases=sample_cases(rows)
+        baseline=None
+        if replay:
+            exists=conn.execute("SELECT to_regclass('product_recognition_runs') AS name").fetchone()['name']
+            if not exists:raise ValueError('Нет сохранённого исходного теста.')
+            baseline=conn.execute("""SELECT id,job_id,summary,examples FROM product_recognition_runs
+                WHERE summary->>'version'='1' ORDER BY id LIMIT 1""").fetchone()
+            if not baseline:raise ValueError('Нет сохранённого теста версии 1.')
+            # Keep the original cases even after new Onliner jobs clear the
+            # review queue. Never choose cases based on the new ranker.
+            cases=baseline['examples']
+            job_id=baseline['job_id']
+            report_rows=baseline['summary']['report_rows']
+        else:
+            job=conn.execute("SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1").fetchone()
+            if not job or job['state']!='completed':raise ValueError('Нужна последняя завершённая сверка.')
+            job_id=job['id']
+            rows=conn.execute("""SELECT category,model,color,catalog_lookup,pricing FROM onliner_candidates
+                WHERE last_job_id=%s AND catalog_lookup->>'status'='exact'
+                AND pricing->>'status'='no_offer' ORDER BY category,id LIMIT 3000""",(job_id,)).fetchall()
+            cases=sample_cases(rows)
+            report_rows=len(rows)
         index=_index(conn)
         counts,examples=evaluate_cases(index,cases,_target_models(conn))
-        summary=dict(version=VERSION,job_id=job['id'],sampled=len(cases),report_rows=len(rows),
+        summary=dict(version=VERSION,job_id=job_id,sampled=len(cases),report_rows=report_rows,
                      counts=counts,seconds=round(time.monotonic()-started,2))
+        if baseline:
+            summary['comparison']=compare_replay(baseline,examples)
         conn.execute("""CREATE TABLE IF NOT EXISTS product_recognition_runs (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
             job_id bigint NOT NULL, summary jsonb NOT NULL, examples jsonb NOT NULL,
             created_at timestamptz NOT NULL DEFAULT now())""")
         conn.execute("""INSERT INTO product_recognition_runs(job_id,summary,examples)
-            VALUES (%s,%s::jsonb,%s::jsonb)""",(job['id'],json.dumps(summary),json.dumps(examples,ensure_ascii=False)))
+            VALUES (%s,%s::jsonb,%s::jsonb)""",(job_id,json.dumps(summary),json.dumps(examples,ensure_ascii=False)))
         return summary
 
 
