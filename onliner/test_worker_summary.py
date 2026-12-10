@@ -21,6 +21,7 @@ class WorkerSummaryTests(unittest.IsolatedAsyncioTestCase):
              patch.object(worker.comparison,'make_report',return_value=([],counts,[])), \
              patch.object(worker.catalog_lookup,'annotate',return_value={}), \
              patch('reference_catalog.persist',return_value={'version':1,'observed':{'mobistore':1,'onliner':2},'directories':1}), \
+             patch('canonical_catalog.build',return_value={'models':1,'variants':2,'observations':3}), \
              patch.object(worker.public_catalog,'annotate',return_value={}), \
              patch.object(worker.review_pipeline,'reconcile',return_value={}), \
              patch.object(worker.review_pipeline,'finalize'), \
@@ -35,6 +36,7 @@ class WorkerSummaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(summary['availability'],combined['availability'])
             self.assertEqual(summary['pricing'],combined['pricing'])
             self.assertEqual(summary['reference_catalog']['observed'],{'mobistore':1,'onliner':2})
+            self.assertEqual(summary['draft_catalog']['models'],1)
             notify.assert_called_once()
 
     async def test_notification_does_not_log_token(self):

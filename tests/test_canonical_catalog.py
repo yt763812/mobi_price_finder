@@ -68,6 +68,26 @@ class CanonicalDraftTests(unittest.TestCase):
         self.assertEqual(a['evidence'],{'unresolved_variant_label':'black'})
         self.assertNotEqual(draft('ZX900',brand='',id='1')['model_id'],draft('ZX900',brand='',id='2')['model_id'])
 
+    def test_original_supplier_spellings_remain_unconfirmed(self):
+        cases=[
+            ('iPhone 17 Dual eSIM 512GB (голубой)','iPhone 17 512 Blue eSIM','Мобильные телефоны'),
+            ('iPhone Air 1TB (облачный белый)','Apple iPhone Air 1024 Sky Blue (eSim)','Мобильные телефоны'),
+            ('iPhone Duo 512GB (ночное небо)','Смартфон iPhone Duo Black 512GB','Мобильные телефоны'),
+            ('iPad Pro 11" 2025 256GB (серебристый)','Apple iPad Pro 11 M5 256 Silver Wi-Fi (MDWL4)','Планшеты'),
+            ('AirPods Max (с разъёмом USB Type-C, фиолетовый)','Airpods Max (2024) Purple','Наушники'),
+        ]
+        for target,supplier,category in cases:
+            with self.subTest(target=target):
+                a=draft(target,category=category,source='onliner')
+                b=draft(supplier,category=category,source='supplier')
+                self.assertNotEqual(comparison(a,b)['status'],'draft_same')
+        # Same title is not proof of acceptable delivery. Commercial terms are
+        # deliberately absent from this module and checked in legacy pricing.
+        a=draft('iPad Air 11" 2026 512GB (серый космос)',category='Планшеты',source='onliner')
+        b=draft('Apple iPad Air 11" 2026 512GB (серый космос)',category='Планшеты',source='supplier')
+        self.assertEqual(comparison(a,b)['status'],'draft_same')
+        self.assertNotIn('delivery',a['evidence'])
+
     def test_missing_table(self):
         connect=MagicMock()
         conn=connect.return_value.__enter__.return_value

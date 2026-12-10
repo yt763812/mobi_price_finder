@@ -123,6 +123,17 @@ async def process(job_id):
             log.warning('REFERENCE_CATALOG job=%s failed: %s; legacy sync continues',job_id,type(exc).__name__)
     reference_directories.clear()
     catalog.pop('reference_records',None)
+    if 'observed' in stats.get('reference_catalog',{}) and os.getenv('PRODUCT_DRAFT_ENABLED','1')=='1':
+        from canonical_catalog import build as build_drafts
+        started=time.monotonic()
+        try:
+            store.stage(job_id,'draft_catalog')
+            stats['draft_catalog']=await asyncio.to_thread(build_drafts)
+            stats['draft_catalog']['seconds']=round(time.monotonic()-started,2)
+            log.info('DRAFT_CATALOG job=%s %s',job_id,stats['draft_catalog'])
+        except Exception as exc:
+            stats['draft_catalog']={'error':type(exc).__name__}
+            log.warning('DRAFT_CATALOG job=%s failed: %s; legacy sync continues',job_id,type(exc).__name__)
     # Compare engines before public fallback or availability can change the report.
     from . import matching_shadow
     try:
@@ -191,6 +202,7 @@ async def process(job_id):
            f'Без предварительного совпадения поставщика: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
            f'Поиск productId: {summary.get("catalog_lookup",{})}.\n'
            f'Справочник (наблюдения): {summary.get("reference_catalog",{})}.\n'
+           f'Черновые группы: {summary.get("draft_catalog",{})}.\n'
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
            f'Единый проход по прайсам: {summary.get("supplier_scan",{}).get("rows",0)} строк, {summary.get("supplier_scan",{}).get("seconds",0)} сек.\n'
            f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'

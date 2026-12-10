@@ -39,6 +39,6 @@ No independent crawling or supplier parsing at this stage.
 
 ## Stage 3 — draft models and variants
 
-Owner opens /catalog → Models and variants → Build. No new Onliner sync or supplier scan. /catalog_models query searches groups, /catalog_model ID shows draft variants. Rebuild manually after new observations or profile edits for now.
+Owner opens /catalog → Models and variants → Build. No new Onliner sync or supplier scan. /catalog_models query searches groups, /catalog_model ID shows draft variants. Worker rebuilds automatically after successful reference import unless PRODUCT_DRAFT_ENABLED=0. Rebuild manually after profile edits. Worker stores counts and elapsed time in the job summary; failures do not change legacy matching.
 
 Stable model and variant keys preserve ordered literal model text, brand, category and candidate evidence. Only a single explicit unpaired GB/TB capacity and known literal color in a source label or final parenthesis are extracted when enabled by the category profile. Missing brand/category prevents cross-source grouping. Unknown qualifiers, generations, connectors, codes and labels are preserved. Source links retain observation job and profile revision. Historical groups remain stored; counts use current source links. Identical draft signatures never authorize procurement. Six user examples are diagnostic tests, not approved alias rules. No production search changes.
