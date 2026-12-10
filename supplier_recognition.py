@@ -10,12 +10,13 @@ import json
 import math
 import re
 import time
+import catalog_knowledge as knowledge
 
 from product_matching import model_key, text_key, known_color_key
 from canonical_catalog import explicit_capacity, literal
 from reference_catalog import tokens
 
-VERSION=2
+VERSION=3
 MAX_QUERY=300
 MAX_TOKENS=40
 MAX_POSTING=3000
@@ -48,7 +49,8 @@ def adjacent(terms):
 
 class Index:
     """Bounded weighted retrieval over active drafts; never confirms identity."""
-    def __init__(self, rows):
+    def __init__(self, rows, rules=()):
+        self.knowledge=knowledge.Knowledge(rules)
         self.models={}
         self.postings=defaultdict(set)
         self.pairs=defaultdict(set)
@@ -82,7 +84,7 @@ class Index:
         self.model_weight={mid:sum(self.weights[t]*n for t,n in mt.items())
                            for mid,mt in self.model_terms.items()}
 
-    def candidates(self,name,*,limit=MAX_MODELS,category=None,brand=None,trace=None):
+    def candidates(self,name,*,limit=MAX_MODELS,category=None,brand=None,trace=None,supplier_id=None):
         """Trace reports a target's path but never influences retrieval/ranking."""
         if not 1<=limit<=MAX_MODELS:raise ValueError('Invalid candidate limit')
         terms=model_key(name)
@@ -97,8 +99,11 @@ class Index:
         # e.g. A56. A lone number is never enough to retrieve a model.
         compound_pairs=[p for p in qp if p in self.pairs
                         and any(not t.isdecimal() for t in p)]
-        if not words and not compound_pairs:return [],False
-        counts=Counter()
+        alias,alias_rules=self.knowledge.alias_target(name,supplier_id)
+        if alias not in self.models:alias,alias_rules=None,[]
+        if not words and not compound_pairs and not alias:return [],False
+        counts=set()
+        if alias:counts.add(alias)
         clipped=False
         for p in sorted(compound_pairs,key=lambda p:(len(self.pairs[p]),p)):
             ids=self.pairs[p]
@@ -122,36 +127,37 @@ class Index:
         cat=text_key(category) if category else None
         brand_key=text_key(brand) if brand else None
         explicit_brands=self.single_brands & qkeys
+        qweight=sum(self.weights.get(t,1.0)*n for t,n in q.items())
         # Only single-token brand hints are used here, and only as a soft
         # ranking feature: an omitted or ambiguous brand cannot veto discovery.
         def features(mid):
             mt=self.model_terms[mid]
-            common=mt&q
-            shared=sum(common.values())
-            lexical=any(not t.isdecimal() and len(t)>=2 for t in common)
+            # Avoid building Counter objects, lists and residuals for every
+            # candidate. Only the displayed eight need full explanations.
+            common=[(t,min(n,q[t])) for t,n in mt.items() if t in q]
+            shared=sum(n for _,n in common)
+            lexical_count=sum(1 for t,_ in common if not t.isdecimal() and len(t)>=2)
             pair_hits=self.model_pairs[mid]&qp
-            if not lexical and not pair_hits:return None
-            if not shared:return None
-            coverage=shared/sum(mt.values())
-            # Two independent words can identify a useful candidate even
-            # when a long title also carries connector or generation details.
-            lexical_count=sum(1 for t in common if not t.isdecimal() and len(t)>=2)
-            if coverage<.40 and lexical_count<2 and not pair_hits:return None
-            weight=sum(self.weights[t]*n for t,n in common.items())
+            learned=mid==alias
+            if not learned and (not shared or (not lexical_count and not pair_hits)):return None
+            coverage=shared/len(self.models[mid].terms)
+            if not learned and coverage<.40 and lexical_count<2 and not pair_hits:return None
+            weight=sum(self.weights[t]*n for t,n in common)
             weighted_coverage=weight/self.model_weight[mid]
             missing_weight=self.model_weight[mid]-weight
             bt=self.brand_terms[mid]
             brand_seen=bool(bt) and all(q[t]>=n for t,n in bt.items())
             brand_other=bool(explicit_brands and self.brand_keys[mid] not in explicit_brands and not brand_seen)
-            remaining=q-mt-bt
-            extra_weight=sum(self.weights.get(t,1.0)*n for t,n in remaining.items())
+            # q - mt - bt is equivalent to subtracting the matched brand
+            # tokens from the already unmatched query weight.
+            brand_overlap=sum(self.weights.get(t,1.0)*min(n,max(0,q[t]-mt[t]))
+                              for t,n in bt.items() if t in q)
+            extra_weight=max(0.0,qweight-weight-brand_overlap)
             pair_weight=sum(self.pair_weights[p] for p in pair_hits)
-            # Absolute matched evidence matters more than the percentage of
-            # a short model title. Missing and extra words remain visible.
             score=(2.0*weight+.85*pair_weight+.8*weighted_coverage
                    -.30*missing_weight-.12*extra_weight
                    +1.25*brand_seen-2.0*brand_other)
-            return score,shared,weighted_coverage,brand_seen,list((mt-q).elements()),list(remaining.elements()),coverage
+            return score,shared,weighted_coverage,brand_seen,coverage,learned
         eligible=[]
         for mid in counts:
             if cat and self.category_keys[mid]!=cat:continue
@@ -162,7 +168,7 @@ class Index:
         # the 600-entry pool cutoff; no expensive per-model fuzzy comparisons.
         # Thus a short generic title cannot monopolize a rough shortlist.
         if trace is not None and target in counts:trace['stage']='filtered'
-        rank_key=lambda item:(-item[1][0],-item[1][1],-item[1][2],item[0])
+        rank_key=lambda item:(-int(item[1][5]),-round(item[1][0],9),-item[1][1],-item[1][2],item[0])
         pool=heapq.nsmallest(MAX_POOL+1,eligible,key=rank_key)
         if trace is not None:
             trace['pool_clipped']=clipped or len(pool)>MAX_POOL
@@ -175,9 +181,10 @@ class Index:
             trace['output_clipped']=len(pool)>limit
         clipped=clipped or len(pool)>limit
         return [dict(model_id=mid,category=self.models[mid].category,brand=self.models[mid].brand,
-                     model=self.models[mid].model,missing_model_tokens=f[4],
-                     remaining_tokens=f[5],brand_seen=f[3],coverage=round(f[6],3),
-                     score=round(f[0],3)) for mid,f in pool[:limit]],clipped
+                     model=self.models[mid].model,missing_model_tokens=list((self.model_terms[mid]-q).elements()),
+                     remaining_tokens=list((q-self.model_terms[mid]-self.brand_terms[mid]).elements()),
+                     brand_seen=f[3],coverage=round(f[4],3),score=round(f[0],3),
+                     knowledge_rule_ids=alias_rules if f[5] else []) for mid,f in pool[:limit]],clipped
 
 
 def color_evidence(name, model):
@@ -232,12 +239,12 @@ def connection(connect):
     return connect()
 
 
-def _index(conn):
+def _index(conn,*,learned=False):
     rows=conn.execute("""SELECT m.model_id,m.category,m.brand,m.model
         FROM product_model_drafts m WHERE EXISTS (
             SELECT 1 FROM product_variant_drafts v JOIN product_draft_source_links l USING(variant_id)
             WHERE v.model_id=m.model_id)""").fetchall()
-    return Index(rows)
+    return Index(rows,knowledge.load(conn) if learned else ())
 
 
 def _prepare(conn,readonly=True):
@@ -266,10 +273,13 @@ def _variants(conn, model_ids):
     return grouped
 
 
-def describe(conn,index,name,category=None,brand=None):
-    models,clipped=index.candidates(name,category=category,brand=brand)
+def describe(conn,index,name,category=None,brand=None,supplier_id=None):
+    models,clipped=index.candidates(name,category=category,brand=brand,supplier_id=supplier_id)
+    facts=index.knowledge.matches(name,supplier_id)
     variants=_variants(conn,[m['model_id'] for m in models])
     for m in models:
+        m['knowledge_facts']=[dict(id=r['id'],field=r['field'],value=r['canonical_value'],phrase=r['phrase'])
+                              for r in facts if r['kind']=='attribute' and r['model_id']==m['model_id']][:10]
         candidates=variants.get(m['model_id'],[])
         m['variants_truncated']=len(candidates)>MAX_VARIANTS
         evaluated=[]
@@ -281,14 +291,14 @@ def describe(conn,index,name,category=None,brand=None):
     return dict(name=name,status='review' if models else 'not_found',models=models,truncated=clipped)
 
 
-def recognize(name,*,category=None,brand=None,connect=None):
+def recognize(name,*,category=None,brand=None,supplier_id=None,connect=None):
     if not name or len(name)>MAX_QUERY:raise ValueError('Название до 300 символов')
     started=time.monotonic()
     with connection(connect) as conn:
         _prepare(conn)
         if not _has_drafts(conn):return dict(name=name,status='no_catalog',models=[],truncated=False)
-        index=_index(conn)
-        result=describe(conn,index,name,category,brand)
+        index=_index(conn,learned=True)
+        result=describe(conn,index,name,category,brand,supplier_id)
     result['seconds']=round(time.monotonic()-started,3)
     return result
 
@@ -331,19 +341,20 @@ def _target_models(conn):
             WHERE l.source='onliner'""").fetchall()}
 
 
-def evaluate_cases(index,cases,targets):
+def evaluate_cases(index,cases,targets,suppliers=None):
     counts=Counter()
     examples=[]
     for case in cases:
         target=targets.get((case['scope'],case['pid']))
         trace={'target':target}
-        models,clipped=index.candidates(case['name'],trace=trace)
+        models,clipped=index.candidates(case['name'],trace=trace,supplier_id=(suppliers or {}).get(case.get('supplier')))
         ids=[m['model_id'] for m in models]
         if not target:status='target_not_in_drafts'
         elif target in ids:status='target_top1' if ids[0]==target else 'target_top8'
         elif models:status='target_not_retrieved'
         else:status='no_candidates'
         counts[status]+=1
+        if any(m.get('knowledge_rule_ids') for m in models):counts['knowledge_used']+=1
         if clipped:counts['bounded_results']+=1
         if trace['pool_clipped']:counts['pool_limited']+=1
         if trace['output_clipped']:counts['output_limited']+=1
@@ -380,7 +391,7 @@ def compare_replay(baseline,examples):
     return dict(result,baseline_run_id=baseline['id'])
 
 
-def run_sample(*,connect=None,replay=False):
+def run_sample(*,connect=None,replay=False,learned=False):
     started=time.monotonic()
     with connection(connect) as conn:
         _prepare(conn,readonly=False)
@@ -407,10 +418,14 @@ def run_sample(*,connect=None,replay=False):
                 AND pricing->>'status'='no_offer' ORDER BY category,id LIMIT 3000""",(job_id,)).fetchall()
             cases=sample_cases(rows)
             report_rows=len(rows)
-        index=_index(conn)
-        counts,examples=evaluate_cases(index,cases,_target_models(conn))
+        index=_index(conn,learned=learned)
+        suppliers={}
+        if learned:
+            names=list({c['supplier'] for c in cases if c.get('supplier')})
+            if names:suppliers={r['name']:r['id'] for r in conn.execute('SELECT id,name FROM suppliers WHERE name=ANY(%s)',(names,)).fetchall()}
+        counts,examples=evaluate_cases(index,cases,_target_models(conn),suppliers)
         summary=dict(version=VERSION,job_id=job_id,sampled=len(cases),report_rows=report_rows,
-                     counts=counts,seconds=round(time.monotonic()-started,2))
+                     counts=counts,learned=learned,seconds=round(time.monotonic()-started,2))
         if baseline:
             summary['comparison']=compare_replay(baseline,examples)
         conn.execute("""CREATE TABLE IF NOT EXISTS product_recognition_runs (

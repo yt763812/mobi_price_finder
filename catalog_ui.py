@@ -8,6 +8,7 @@ import reference_catalog as catalog
 import catalog_profiles as profiles
 import canonical_catalog as canonical
 import supplier_recognition as recognition
+import catalog_knowledge as knowledge
 
 log=logging.getLogger(__name__)
 PAGE=12
@@ -23,7 +24,7 @@ def panel_keyboard():
         [InlineKeyboardButton('📋 Характеристики категорий',callback_data='cat:profiles')],
         [InlineKeyboardButton('🧩 Модели и модификации',callback_data='cat:models')],
         [InlineKeyboardButton('🔬 Распознавание поставщиков',callback_data='cat:recognition')],
-        [InlineKeyboardButton('🧠 Этапы обучения',callback_data='cat:learning')],
+        [InlineKeyboardButton('🧠 База знаний и обучение',callback_data='cat:learning')],
     ])
 
 
@@ -90,6 +91,7 @@ def recognition_keyboard(owner):
     if owner:
         rows.append([InlineKeyboardButton('🔬 Тест по последней сверке',callback_data='cat:recognitionrun')])
         rows.append([InlineKeyboardButton('🔁 Повторить исходный тест v1',callback_data='cat:recognitionreplay')])
+        rows.append([InlineKeyboardButton('🧠 Тест с обучением',callback_data='cat:recognitionlearned')])
     rows.append([InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')])
     return InlineKeyboardMarkup(rows)
 
@@ -113,6 +115,8 @@ def recognition_summary(data):
                   f"\nЗа пределами пула: {c.get('miss_outside_pool',0)}"
                   f"\nНиже топ-8: {c.get('miss_below_top8',0)}"
                   f"\nОграничение пула: {c.get('pool_limited',0)}; выдачи: {c.get('output_limited',0)}")
+    if data.get('learned'):
+        result+=f"\nРежим с подтверждёнными знаниями: использовано в {c.get('knowledge_used',0)} примерах. Не независимая оценка обучения."
     paired=data.get('comparison')
     if paired:
         n=paired.get('comparable',0)
@@ -122,6 +126,24 @@ def recognition_summary(data):
                  f"\nТоп-8: {paired.get('before_top8',0)} → {paired.get('after_top8',0)}"
                  f"\nУлучшено: {paired.get('improved',0)}; потеряно: {paired.get('regressed',0)}")
     return result
+
+
+def knowledge_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton('📋 Группы для обучения',callback_data='cat:kgroups:0')],
+        [InlineKeyboardButton('📚 Правила',callback_data='cat:krules:0'),
+         InlineKeyboardButton('🕘 История',callback_data='cat:khistory:0')],
+        [InlineKeyboardButton('❔ Как обучать',callback_data='cat:khelp')],
+        [InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')]])
+
+
+def knowledge_page(kind,offset,more,size):
+    nav=[]
+    if offset:nav.append(InlineKeyboardButton('◀️',callback_data=f'cat:{kind}:{max(0,offset-size)}'))
+    if more:nav.append(InlineKeyboardButton('▶️',callback_data=f'cat:{kind}:{offset+size}'))
+    rows=[nav] if nav else []
+    rows.append([InlineKeyboardButton('⬅️ Обучение',callback_data='cat:learning')])
+    return InlineKeyboardMarkup(rows)
 
 
 def private(update):
@@ -226,16 +248,24 @@ def register(app, allowed, is_owner):
             return
         message=update.effective_message
         name=' '.join(context.args).strip()
+        supplier_id=None
+        # Optional stable supplier ID, e.g. /catalog_match 17 | original title.
+        prefix,sep,rest=name.partition('|')
+        if sep and prefix.strip().isdigit():
+            supplier_id=int(prefix.strip());name=rest.strip()
         if not name or len(name)>300:
             await message.reply_text('Используй /catalog_match и оригинальное название поставщика (до 300 символов).')
             return
         try:
-            result=await asyncio.to_thread(recognition.recognize,name)
+            result=await asyncio.to_thread(recognition.recognize,name,supplier_id=supplier_id)
             lines=[f'🔬 {short(name,200)}','Кандидаты, не подтверждённые совпадения.']
             if result['status']=='no_catalog':lines.append('Сначала построй модели и модификации.')
             elif not result['models']:lines.append('Кандидатов нет в ограниченной выдаче.')
             for m in result['models'][:5]:
                 lines.append(f"\n{short(m['brand'],40)} {short(m['model'],110)} · {short(m['category'],55)}")
+                if m.get('knowledge_rule_ids'):lines.append('Подсказка модели: правило '+', '.join(map(str,m['knowledge_rule_ids'])))
+                for fact in m.get('knowledge_facts',[])[:3]:
+                    lines.append(f"Знание #{fact['id']}: {short(fact['field'],35)} · {short(fact['phrase'],45)} → {short(fact['value'],45)} (не отменяет конфликт)")
                 if m['missing_model_tokens']:lines.append('Не указано в модели поставщика: '+short(' '.join(m['missing_model_tokens']),100))
                 if m['remaining_tokens']:lines.append('Требуют проверки: '+short(' '.join(m['remaining_tokens']),100))
                 for v in m['variants'][:2]:
@@ -248,6 +278,48 @@ def register(app, allowed, is_owner):
         except Exception as exc:
             log.warning('Recognition failed: %s',type(exc).__name__)
             await message.reply_text('Не удалось выполнить диагностику.',reply_markup=home_keyboard())
+
+    async def rule(update,context):
+        if not allowed(update) or not private(update) or not is_owner(update):
+            await update.effective_message.reply_text('🔒 Обучение доступно владельцу в личном чате.')
+            return
+        message=update.effective_message
+        raw=(message.text or '').split(maxsplit=1)
+        try:
+            parts=[p.strip() for p in raw[1].split('|')] if len(raw)==2 else []
+            if len(parts)==5 and parts[0]=='model_alias':
+                kind,mid,sid,phrase,evidence=parts
+                kwargs={}
+            elif len(parts)==7 and parts[0]=='attribute':
+                kind,mid,sid,field,phrase,value,evidence=parts
+                kwargs=dict(field=field,value=value)
+            else:raise ValueError('Формат см. в разделе «Как обучать».')
+            row=await asyncio.to_thread(knowledge.accept,mid,int(sid),kind,phrase,evidence,
+                                        update.effective_user.id,**kwargs)
+            await message.reply_text(f"✅ Правило #{row['id']} сохранено. Только диагностика.",
+                                     reply_markup=knowledge_keyboard())
+        except ValueError as exc:
+            await message.reply_text(str(exc)[:300],reply_markup=knowledge_keyboard())
+        except Exception as exc:
+            log.warning('Knowledge save failed: %s',type(exc).__name__)
+            await message.reply_text('Не удалось сохранить правило.',reply_markup=knowledge_keyboard())
+
+    async def revoke_rule(update,context):
+        if not allowed(update) or not private(update) or not is_owner(update):
+            await update.effective_message.reply_text('🔒 Нет доступа.')
+            return
+        try:
+            if len(context.args)!=1:raise ValueError('Используй /catalog_revoke ID.')
+            rid=int(context.args[0])
+            if not 0<rid<=9223372036854775807:raise ValueError('Некорректный ID.')
+            await asyncio.to_thread(knowledge.revoke,rid,update.effective_user.id)
+            await update.effective_message.reply_text(f'Правило #{rid} отозвано. История сохранена.',
+                                                     reply_markup=knowledge_keyboard())
+        except ValueError as exc:
+            await update.effective_message.reply_text(str(exc)[:300],reply_markup=knowledge_keyboard())
+        except Exception as exc:
+            log.warning('Knowledge revoke failed: %s',type(exc).__name__)
+            await update.effective_message.reply_text('Не удалось отозвать правило.')
 
     async def callback(update,context):
         query=update.callback_query
@@ -304,14 +376,15 @@ def register(app, allowed, is_owner):
                     'Для проверки названия: /catalog_match Apple iPad Pro 11 M5 256 Silver Wi-Fi (MDWL4)\n'
                     'Тест по последней сверке использует сохранённые строки отказов, без прохода по всем прайсам.',
                     reply_markup=recognition_keyboard(is_owner(update)))
-            elif kind in ('recognitionrun','recognitionreplay'):
+            elif kind in ('recognitionrun','recognitionreplay','recognitionlearned'):
                 if not is_owner(update):
                     await message.reply_text('🔒 Запуск теста доступен владельцу.')
                     return
-                replay=kind=='recognitionreplay'
+                learned=kind=='recognitionlearned'
+                replay=kind!='recognitionrun'
                 await message.reply_text('Повторяю исходную выборку v1.' if replay else 'Проверяю сохранённые примеры последней сверки.')
                 try:
-                    data=await asyncio.to_thread(recognition.run_sample,replay=replay)
+                    data=await asyncio.to_thread(recognition.run_sample,replay=replay,learned=learned)
                 except ValueError as exc:
                     await message.reply_text(str(exc),reply_markup=recognition_keyboard(True))
                     return
@@ -340,9 +413,50 @@ def register(app, allowed, is_owner):
                 if len(rows)>30:lines.append('Другие профили доступны по названию через /catalog_schema.')
                 await message.reply_text('\n'.join(lines),reply_markup=home_keyboard())
             elif kind=='learning':
-                await message.reply_text('🧠 Универсальное обучение ещё не подключено.\n'
-                    'Справочник и профили — фундамент. Старое обучение цветам остаётся в /onliner.',
-                    reply_markup=home_keyboard())
+                data=await asyncio.to_thread(knowledge.overview)
+                await message.reply_text(f"🧠 База знаний\nАктивных правил: {data['active']}\n"
+                    f"Псевдонимов моделей: {data['aliases']}\nСвязей характеристик: {data['attributes']}\n"
+                    f"Отозвано: {data['revoked']}\nТолько диагностика. Старое обучение цветам в /onliner не изменено.",
+                    reply_markup=knowledge_keyboard())
+            elif kind=='khelp':
+                await message.reply_text('Сначала проверь реальное соответствие модели, а не только похожее название.\n'
+                    'Владелец сохраняет подтверждённый псевдоним:\n'
+                    '/catalog_rule model_alias | ID модели | ID поставщика | фраза модели | основание\n\n'
+                    'Связь характеристики (пока отображается как знание):\n'
+                    '/catalog_rule attribute | ID модели | ID поставщика | ключ поля | фраза | эталонное значение | основание\n\n'
+                    'ID поставщика 0 — только для осознанно общей связи. Псевдоним действует в поиске модели, не подтверждает модификацию.\n'
+                    'Проверка с поставщиком: /catalog_match ID поставщика | название\n'
+                    'Отзыв: /catalog_revoke ID правила. Сохраняется история.',
+                    reply_markup=knowledge_keyboard())
+            elif kind=='kgroups' and len(action)==3:
+                offset=int(action[2])
+                rows=await asyncio.to_thread(knowledge.review_groups,offset)
+                lines=['📋 Группы примеров для проверки (не готовые правила)']
+                for g in rows[:3]:
+                    lines.append(f"\n{short(g['target'],100)} · {short(g['category'],50)}\n"
+                        f"{short(g['supplier'],60)} · ID поставщика: {g['supplier_id'] or 'не найден'}\n"
+                        f"Строк: {len(g['names'])}; пропусков: {g['misses']}\n"
+                        f"ID модели: {g['model_id']}")
+                    lines.extend('• '+short(n,150) for n in g['names'][:2])
+                    lines.append('Проверь: /catalog_model '+g['model_id'])
+                if not rows:lines.append('Нет примеров. Сначала выполни тест распознавания.')
+                await message.reply_text('\n'.join(lines)[:3800],reply_markup=knowledge_page(kind,offset,len(rows)>3,3))
+            elif kind in ('krules','khistory') and len(action)==3:
+                offset=int(action[2])
+                history=kind=='khistory'
+                rows=await asyncio.to_thread(knowledge.list_rules,offset,history)
+                lines=['🕘 История решений' if history else '📚 Подтверждённые правила']
+                for r in rows[:5]:
+                    if history:
+                        snap=r['snapshot']
+                        lines.append(f"#{r['rule_id']} · {r['action']} · {r['changed_at']}\n{short(snap['phrase'],120)}")
+                    else:
+                        lines.append(f"#{r['id']} · {'активно' if r['active'] else 'отозвано'} · {short(r['brand'],30)} {short(r['model'],80)}\n"
+                            f"Поставщик: {short(r['supplier'],50) if r['supplier_id'] else 'общая связь'} · {short(r['phrase'],100)}"
+                            + (f" → {short(r['canonical_value'],60)}" if r['kind']=='attribute' else '')
+                            + f"\nОснование: {short(r['evidence'],120)}")
+                if not rows:lines.append('Пока нет записей.')
+                await message.reply_text('\n\n'.join(lines)[:3800],reply_markup=knowledge_page(kind,offset,len(rows)>5,5))
         except Exception as exc:
             log.warning('Catalog action failed: %s',type(exc).__name__)
             await message.reply_text('Не удалось прочитать справочник. Попробуй позже.',reply_markup=home_keyboard())
@@ -352,4 +466,6 @@ def register(app, allowed, is_owner):
     app.add_handler(CommandHandler('catalog_models',models))
     app.add_handler(CommandHandler('catalog_model',model))
     app.add_handler(CommandHandler('catalog_match',match))
+    app.add_handler(CommandHandler('catalog_rule',rule))
+    app.add_handler(CommandHandler('catalog_revoke',revoke_rule))
     app.add_handler(CallbackQueryHandler(callback,pattern=r'^cat:'))
