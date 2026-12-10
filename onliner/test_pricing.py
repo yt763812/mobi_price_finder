@@ -156,7 +156,9 @@ class PricingTests(unittest.TestCase):
         cursor.__iter__.return_value=iter([offer])
         # Isolate I/O and parser: exercise the full annotation loop and both
         # accesses to the saved catalog result using the new report layout.
-        with patch.dict(sys.modules,{'onliner.store':SimpleNamespace(connect=connect),
+        import onliner
+        fake_store=SimpleNamespace(connect=connect)
+        with patch.object(onliner,'store',fake_store,create=True), patch.dict(sys.modules,{'onliner.store':fake_store,
                                     'price_history':SimpleNamespace(get_bsb_usd_sale_rate=lambda:D('3'))}), patch.object(pricing.av,'candidate_key',return_value=key), patch.object(pricing.av,'variant',return_value=key), patch.object(pricing,'offer_mismatch',return_value=None) as verify:
             result=pricing.annotate(sheets)
         verify.assert_called_once_with(offer,row[1],row[2],row[0],lookup)

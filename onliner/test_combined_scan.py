@@ -5,6 +5,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import onliner
 from onliner import availability, pricing
 
 
@@ -44,7 +45,8 @@ class CombinedScanTests(unittest.TestCase):
         cursor.__iter__.side_effect=lambda:iter(offers())
         fake_store=SimpleNamespace(connect=connect,learned_colors=lambda:[])
         with patch.dict(sys.modules,{'onliner.store':fake_store,
-                        'price_history':SimpleNamespace(get_bsb_usd_sale_rate=lambda:rate)}):
+                        'price_history':SimpleNamespace(get_bsb_usd_sale_rate=lambda:rate)}), \
+             patch.object(onliner,'store',fake_store,create=True):
             if combined:
                 result=pricing.annotate(report,combined=True)
             else:

@@ -23,6 +23,7 @@ from mts_daily_scheduler import post_init as mts_post_init
 import a1_bot_integration
 from onliner import telegram_ui as onliner_ui
 from onliner import store as onliner_store
+import catalog_ui
 from database import (
     add_supplier, get_supplier, get_supplier_offers, get_offers, search_offers, init_db, list_suppliers,
     save_price_list, save_excel_rows, update_supplier_settings, rename_supplier, delete_supplier,
@@ -342,6 +343,8 @@ async def mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await mode(update, context)
+    if allowed(update) and catalog_ui.private(update):
+        await catalog_ui.show_panel(update.effective_message)
     if onliner_ui.can_launch(update):
         await update.effective_message.reply_text("🛍 Управление ассортиментом Onlíner", reply_markup=onliner_ui.panel_keyboard())
 
@@ -474,6 +477,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/prices — сохранённые цены выбранного поставщика\n"
         "/find iPhone 17 Pro 256GB Black — сравнить поставщиков\n"
         "/menu — меню и режим работы\n"
+        "/catalog — база знаний о товарах\n"
         "Просто напиши название товара — бот выполнит поиск.\n"
         "Прайсы с ценами бот предложит сохранить.\n"
         "Для длинного текстового прайса выбери 📚 Прайс частями.",
@@ -2377,6 +2381,7 @@ def main():
     app.add_handler(CommandHandler('mtswatchescheck', mts_watches_check_command))
     a1_bot_integration.register(app)
     onliner_ui.register(app)
+    catalog_ui.register(app,allowed,is_owner)
     app.add_handler(CallbackQueryHandler(callbacks))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_excel))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))

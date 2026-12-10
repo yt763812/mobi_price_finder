@@ -29,3 +29,10 @@ No independent crawling or supplier parsing at this stage.
 3. Catalog-driven supplier candidate retrieval in shadow mode; compare against legacy.
 4. Scoped and auditable model/attribute aliases, conflict protection and grouped review.
 5. Versioned persisted supplier parsing, incremental reprocessing and integration after regression testing.
+
+## Stage 2: browse and draft evidence profiles
+
+- /catalog (private owner/manager): stored counts, source category and brand pages, /catalog query discovery. /menu also links to the catalogue. No supplier pricing or automatic identity decisions.
+- /catalog_schema Category: show versioned draft attribute profile. Owner-only replacement syntax: /catalog_schema Category | JSON array of {key,label,kind,unit,required}. kinds: text, number, code, boolean. unit optional for number. Seed profiles are examples, not validated procurement policies; owner overrides are preserved. Unknown categories have no profile by default.
+- Schema and seed rows initialized lazily on opening profiles, with an advisory transaction lock and rollback on failure. Every revision is recorded in product_category_profile_history.
+- compare_evidence only checks already normalized typed attributes. Extraction, canonical model linking, source-specific evidence policies and actual supplier matching are not connected yet. No changes to existing search behavior or pricing.

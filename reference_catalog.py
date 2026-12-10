@@ -153,3 +153,42 @@ def discover(query, *, category=None, brand=None, limit=20, connect=None):
                FROM product_reference_observations WHERE """+' AND '.join(where)+
             """ ORDER BY cardinality(tokens),source,scope,external_id LIMIT %s""",
             params).fetchall()
+
+
+def overview(*, connect=None):
+    """Real stored row counts, not counts from the last sync or unique products."""
+    if connect is None:
+        from onliner.store import connect
+    with connect() as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        if not conn.execute("SELECT to_regclass('product_reference_observations') AS name").fetchone()['name']:
+            return {'sources':{},'total':0,'categories':0,'brands':0,'last_job':None}
+        row=conn.execute("""SELECT count(*) AS total,
+            count(DISTINCT category_key) FILTER (WHERE category_key<>'') AS categories,
+            count(DISTINCT brand_key) FILTER (WHERE brand_key<>'') AS brands,
+            max(last_job_id) AS last_job FROM product_reference_observations""").fetchone()
+        sources=conn.execute("""SELECT source,count(*) AS n FROM product_reference_observations
+            GROUP BY source ORDER BY source""").fetchall()
+        return dict(row,sources={r['source']:r['n'] for r in sources})
+
+
+def groups(field, *, offset=0, limit=15, connect=None):
+    """Stable bounded pages of normalized source labels, with source counts."""
+    if field not in ('category','brand'):
+        raise ValueError('Unknown group')
+    if not 0<=offset<=100000 or not 1<=limit<=50:
+        raise ValueError('Invalid page')
+    if connect is None:
+        from onliner.store import connect
+    with connect() as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        if not conn.execute("SELECT to_regclass('product_reference_observations') AS name").fetchone()['name']:
+            return []
+        return conn.execute(f"""SELECT {field}_key AS key,min({field}) AS label,
+            count(*) AS n,count(*) FILTER (WHERE source='onliner') AS onliner,
+            count(*) FILTER (WHERE source='mobistore') AS mobistore
+            FROM product_reference_observations WHERE {field}_key<>''
+            GROUP BY {field}_key ORDER BY n DESC,{field}_key LIMIT %s OFFSET %s""",
+            (limit,offset)).fetchall()
