@@ -66,7 +66,7 @@ def validate(model_id,supplier_id,kind,phrase,evidence,field='',value=''):
         raise ValueError('Нужна содержательная фраза, не только число.')
     if not 8<=len(evidence)<=500:raise ValueError('Укажи основание проверки (8–500 символов).')
     if kind=='model_alias':
-        if len(terms)<2 and len(phrase)<5:raise ValueError('Слишком короткий псевдоним модели.')
+        if len(phrase)<3 or (len(terms)<2 and len(phrase)<5):raise ValueError('Слишком короткий псевдоним модели.')
         if field or value:raise ValueError('Для псевдонима не указывай поле или значение.')
     elif not re.fullmatch(r'[a-z][a-z0-9_]{0,39}',str(field)) or not 1<=len(value)<=120:
         raise ValueError('Нужны ключ характеристики и эталонное значение.')
