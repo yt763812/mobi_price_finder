@@ -4,6 +4,7 @@ import json
 from catalog_knowledge import connection, prepare, exists
 import catalog_knowledge as knowledge
 import learning_analytics as analytics
+import review_quality as quality
 
 LABELS={'same_variant','same_model','different_model','uncertain','pending'}
 MAX_CASES=120
@@ -60,7 +61,7 @@ def cards(run,ids):
         result.append(dict(index=i,key=case_key(e,sid),supplier_id=sid,
             **{k:e.get(k) for k in ('name','supplier','target','target_color','category',
                 'scope','pid','target_model_id','legacy_reason','status','days')},
-            options=e.get('options',[])[:3],trace=e.get('trace',{})))
+            options=e.get('options',[])[:3],trace=e.get('trace',{}),official_title=e.get('official_title')))
     return result
 
 
@@ -75,9 +76,9 @@ def queue(*,connect=None):
             decisions={r['case_key']:r for r in conn.execute("""SELECT case_key,label,revision
                 FROM product_review_decisions WHERE case_key=ANY(%s)""",
                 ([c['key'] for c in items],)).fetchall()}
-        for c in items:
+        for c,q in zip(items,quality.inspect_cases(conn,items)):
             r=decisions.get(c['key'],{})
-            c.update(label=r.get('label','pending'),revision=r.get('revision',0))
+            c.update(label=r.get('label','pending'),revision=r.get('revision',0),quality=q)
         return dict(run_id=run['id'],job_id=run['job_id'],summary=run['summary'],cards=items)
 
 
@@ -101,6 +102,11 @@ def decide(run_id,index,key,label,revision,actor_id,*,connect=None):
         prepare(conn,True)
         conn.execute("SELECT pg_advisory_xact_lock(742901685)")
         c=get_card(conn,run_id,index,key)
+        if label=='same_variant':
+            q=quality.inspect_cases(conn,[c])[0]
+            if q['conflicts']:
+                names=', '.join(f['label'] for f in q['conflicts'])
+                raise ValueError('Явное различие: '+names+'. Выбери другую модификацию или недостаточно информации.')
         init(conn)
         before=conn.execute("SELECT label,revision FROM product_review_decisions WHERE case_key=%s FOR UPDATE",
                             (key,)).fetchone()
@@ -143,6 +149,8 @@ def save_rule(data,actor_id,*,connect=None):
         d=conn.execute("SELECT label,revision FROM product_review_decisions WHERE case_key=%s",(c['key'],)).fetchone()
         if not d or d['label'] not in ('same_model','same_variant') or d['revision']!=data.get('revision'):
             raise ValueError('Сначала подтверди модель и обнови карточку.')
+        if d['label']=='same_variant' and quality.inspect_cases(conn,[c])[0]['conflicts']:
+            raise ValueError('Сначала исправь противоречивое решение по модификации.')
     # Existing owner-only rule validation and audit apply. A decision and a
     # rule are separate records; revoking one does not silently revoke another.
     row=knowledge.accept(c['target_model_id'],c['supplier_id'],data.get('kind'),

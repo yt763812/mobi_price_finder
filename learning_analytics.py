@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import catalog_knowledge as knowledge
+import review_quality as quality
 from canonical_catalog import literal
 from product_matching import model_key, known_color_key, text_key
 from difflib import SequenceMatcher
@@ -224,6 +225,9 @@ def generate(rows,models,rules):
         if type(sid) is not int or sid<=0 or not c.get('name'):continue
         by_supplier[sid].append(r)
         if r['label'] in POSITIVE and mid in models:
+            check=r.get('quality') or quality.compare(c,{'title':models[mid]['model'],'source':'draft_model'})
+            if r['label']=='same_variant' and check['conflicts']:
+                continue
             positive[(sid,mid)].append(r)
     proposals=[]
     blocked=Counter()
@@ -322,7 +326,10 @@ def build(conn,rows,truncated):
     live={r['id']:r['name'] for r in conn.execute('SELECT id,name FROM suppliers WHERE id=ANY(%s)',(ids,)).fetchall()} if ids else {}
     eligible=[r for r in rows if live.get(r['snapshot'].get('supplier_id'))==r['snapshot'].get('supplier')
               and r['snapshot'].get('supplier_id') in live]
-    return generate(eligible,models,rules)
+    enriched=[dict(r,quality=q) for r,q in zip(eligible,quality.inspect_cases(conn,[r['snapshot'] for r in eligible]))]
+    proposals,blocked=generate(enriched,models,rules)
+    blocked['quality_conflict']=sum(r['label']=='same_variant' and bool(r['quality']['conflicts']) for r in enriched)
+    return proposals,blocked
 
 
 def dismissed(conn):
@@ -369,7 +376,9 @@ def dashboard(*,connect=None):
         # and is revalidated on approval.
         for p in proposals:
             p['examples']=p['examples'][:12]
-        return dict(summary=summary,proposals=proposals,blocked=blocked,proof_options=PROOF_OPTIONS)
+        checked=[dict(r,quality=q) for r,q in zip(rows,quality.inspect_cases(conn,[r['snapshot'] for r in rows]))]
+        return dict(summary=summary,proposals=proposals,blocked=blocked,proof_options=PROOF_OPTIONS,
+                    quality=quality.report(checked))
 
 
 def approve(pid,evidence,actor_id,*,proof_type=None,connect=None):

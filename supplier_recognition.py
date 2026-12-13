@@ -323,7 +323,8 @@ def sample_cases(rows,limit=MAX_SAMPLE):
             reason=str(ex.get('reason') or p.get('failure_stage') or 'unknown')
             case=dict(name=name,supplier=str(ex.get('supplier') or ''),category=row['category'],
                       target=row['model'],target_color=row['color'],scope=f'{sid}/{mid}',pid=pid,
-                      legacy_reason=reason,days=ex.get('days'))
+                      legacy_reason=reason,days=ex.get('days'),official_title=lookup.get('title'),
+                      failure_stage=p.get('failure_stage'),example_price=ex.get('price'),example_currency=ex.get('currency'))
             buckets[(row['category'],reason)].append(case)
     out=[]
     while buckets and len(out)<limit:
