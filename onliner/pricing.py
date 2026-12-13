@@ -361,99 +361,85 @@ def _annotate(sheets, *, combined=False):
     progress=ScanProgress('SUPPLIER_SCAN' if combined else 'PRICING')
     # Even without a currency rate or exact IDs, availability must still run.
     if (combined and targets) or (rows and rate_ok):
-        with connect() as conn:
-            with conn.cursor(name='onliner_pricing') as cur:
-                # A failed index query must not poison the legacy transaction.
-                # A named cursor DECLARE runs inside a savepoint; release it
-                # before streaming. Mid-stream DB errors remain real job errors.
-                if discovery.active:
-                    try:
-                        with conn.transaction():discovery.query(cur)
-                    except Exception as exc:
-                        import logging
-                        logging.getLogger(__name__).warning('SUPPLIER_INDEX read setup failed: %s',type(exc).__name__)
-                        discovery.disable_read()
-                        discovery.query(cur)
-                else:
-                    discovery.query(cur)
-                progress.report()
-                for offer in cur:
-                    progress.tick()
-                    if not av.eligible_offer(offer):continue
-                    key,normalized_names=discovery.get(offer,need_names=bool(rate_ok and rows))
-                    available=availability_index.add(key,offer['supplier_id']) if combined else False
-                    if available:preliminary_rows+=1
-                    if not rate_ok or not rows:
-                        if available:progress.matched+=1
+        with discovery.stream() as cur:
+            progress.report()
+            for offer in cur:
+                progress.tick()
+                if not av.eligible_offer(offer):continue
+                key,normalized_names=discovery.get(offer,need_names=bool(rate_ok and rows))
+                available=availability_index.add(key,offer['supplier_id']) if combined else False
+                if available:preliminary_rows+=1
+                if not rate_ok or not rows:
+                    if available:progress.matched+=1
+                    continue
+                selected=dict(index.get(key['model'],())) if key else {}
+                for normalized in normalized_names:
+                    # Same ordered-subsequence discovery, indexed by first/second word.
+                    for i in model_prefixes.find(normalized):
+                        selected.setdefault(i,None)
+                if available or selected:progress.matched += 1
+                if not selected:continue
+                pricing_rows+=1
+                p=purchase(offer,rate)
+                for i,target in selected.items():
+                    row=rows[i]
+                    # Use broad discovery here too; offer_mismatch is the
+                    # authoritative RAM check and records its rejection reason.
+                    # Model index is discovery only; strict verification below
+                    # determines color, memory, region and network.
+                    if cmp.category({'cat':row[0]}) not in ('smartphone','tablet','headphones','watch') and (not target or not key or not av.matches(target,key,check_ram=False)):continue
+                    kind=cmp.category({'cat':row[0]})
+                    if kind=='smartphone' and identity.discovery_conflict(_attrs(cat.strip_color(row[1],row[2]),kind)['base'],offer['original_name']):continue
+                    days=offer.get('delivery_workdays')
+                    quick=days is not None and 0<=days<=2
+                    if quick:fast_model_suppliers[i].add(offer['supplier_id'])
+                    d=diagnostics[i]
+                    d['matched_rows']+=1
+                    model_suppliers[i].add(offer['supplier_id'])
+                    lookup=lookups[i]
+                    reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned else offer_mismatch(offer,row[1],row[2],row[0],lookup)
+                    if reason is not None:
+                        d['variant']+=1
+                        rejection_reasons[i][reason]+=1
+                        if quick:
+                            # Suggest only when changing the identified color alone
+                            # makes the full, independent verifier succeed.
+                            if p and reason in ('цвет','цвет не подтверждён','цвет или характеристики') and len(color_suggestions[i])<5:
+                                keys=rule_keys(lookup,row[0],row[1],row[2],offer['supplier_id'])
+                                alt=supplier_color(offer['original_name'])
+                                suggestion_key=(offer['supplier_id'],alt)
+                                if keys and alt and not obvious_conflict(row[2],alt) and suggestion_key not in color_suggestions[i] and not any(alt in denied.get(k,()) for k in keys):
+                                    changed=substitute_color(offer['original_name'],alt,row[2])
+                                    if changed!=offer['original_name'] and offer_mismatch(dict(offer,original_name=changed),row[1],row[2],row[0],lookup) is None:
+                                        color_suggestions[i][suggestion_key]={'color':alt,'name':offer['original_name'][:220],'supplier_id':offer['supplier_id'],
+                                            'supplier':str(offer.get('supplier_name') or '')[:80],
+                                            'days':days,'price':str(offer['price']),'currency':str(offer['currency'])}
+                            fast_rejections[i][reason]+=1
+                            if len(fast_examples[i])<3:
+                                fast_examples[i].append({'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
+                        if len(rejection_examples[i])<5:
+                            rejection_examples[i].append({'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
                         continue
-                    selected=dict(index.get(key['model'],())) if key else {}
-                    for normalized in normalized_names:
-                        # Same ordered-subsequence discovery, indexed by first/second word.
-                        for i in model_prefixes.find(normalized):
-                            selected.setdefault(i,None)
-                    if available or selected:progress.matched += 1
-                    if not selected:continue
-                    pricing_rows+=1
-                    p=purchase(offer,rate)
-                    for i,target in selected.items():
-                        row=rows[i]
-                        # Use broad discovery here too; offer_mismatch is the
-                        # authoritative RAM check and records its rejection reason.
-                        # Model index is discovery only; strict verification below
-                        # determines color, memory, region and network.
-                        if cmp.category({'cat':row[0]}) not in ('smartphone','tablet','headphones','watch') and (not target or not key or not av.matches(target,key,check_ram=False)):continue
-                        kind=cmp.category({'cat':row[0]})
-                        if kind=='smartphone' and identity.discovery_conflict(_attrs(cat.strip_color(row[1],row[2]),kind)['base'],offer['original_name']):continue
-                        days=offer.get('delivery_workdays')
-                        quick=days is not None and 0<=days<=2
-                        if quick:fast_model_suppliers[i].add(offer['supplier_id'])
-                        d=diagnostics[i]
-                        d['matched_rows']+=1
-                        model_suppliers[i].add(offer['supplier_id'])
-                        lookup=lookups[i]
-                        reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned else offer_mismatch(offer,row[1],row[2],row[0],lookup)
-                        if reason is not None:
-                            d['variant']+=1
-                            rejection_reasons[i][reason]+=1
-                            if quick:
-                                # Suggest only when changing the identified color alone
-                                # makes the full, independent verifier succeed.
-                                if p and reason in ('цвет','цвет не подтверждён','цвет или характеристики') and len(color_suggestions[i])<5:
-                                    keys=rule_keys(lookup,row[0],row[1],row[2],offer['supplier_id'])
-                                    alt=supplier_color(offer['original_name'])
-                                    suggestion_key=(offer['supplier_id'],alt)
-                                    if keys and alt and not obvious_conflict(row[2],alt) and suggestion_key not in color_suggestions[i] and not any(alt in denied.get(k,()) for k in keys):
-                                        changed=substitute_color(offer['original_name'],alt,row[2])
-                                        if changed!=offer['original_name'] and offer_mismatch(dict(offer,original_name=changed),row[1],row[2],row[0],lookup) is None:
-                                            color_suggestions[i][suggestion_key]={'color':alt,'name':offer['original_name'][:220],'supplier_id':offer['supplier_id'],
-                                                'supplier':str(offer.get('supplier_name') or '')[:80],
-                                                'days':days,'price':str(offer['price']),'currency':str(offer['currency'])}
-                                fast_rejections[i][reason]+=1
-                                if len(fast_examples[i])<3:
-                                    fast_examples[i].append({'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
-                            if len(rejection_examples[i])<5:
-                                rejection_examples[i].append({'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
-                            continue
-                        confirmed[i].add(offer['supplier_id'])
-                        days=offer.get('delivery_workdays')
-                        sid=offer['supplier_id']
-                        previous=confirmed_examples[i].get(sid)
-                        if previous is None or (days is not None and (previous['days'] is None or days<previous['days'])):
-                            confirmed_examples[i][sid]={'supplier':str(offer.get('supplier_name') or '')[:80],
-                                'name':str(offer['original_name'])[:180], 'days':days,
-                                'price':str(offer['price']), 'currency':str(offer['currency'])}
-                        if days is None or not 0<=days<=2:
-                            d['delivery']+=1
-                            continue
-                        fast[i].add(offer['supplier_id'])
-                        if not p:
-                            d['tax_or_price']+=1
-                            continue
-                        d['eligible']+=1
-                        eligible[i].add(offer['supplier_id'])
-                        if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
-                            best[i]=p
-                progress.report(done=True)
+                    confirmed[i].add(offer['supplier_id'])
+                    days=offer.get('delivery_workdays')
+                    sid=offer['supplier_id']
+                    previous=confirmed_examples[i].get(sid)
+                    if previous is None or (days is not None and (previous['days'] is None or days<previous['days'])):
+                        confirmed_examples[i][sid]={'supplier':str(offer.get('supplier_name') or '')[:80],
+                            'name':str(offer['original_name'])[:180], 'days':days,
+                            'price':str(offer['price']), 'currency':str(offer['currency'])}
+                    if days is None or not 0<=days<=2:
+                        d['delivery']+=1
+                        continue
+                    fast[i].add(offer['supplier_id'])
+                    if not p:
+                        d['tax_or_price']+=1
+                        continue
+                    d['eligible']+=1
+                    eligible[i].add(offer['supplier_id'])
+                    if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
+                        best[i]=p
+            progress.report(done=True)
     index_stats=discovery.finish()
     for i,p in best.items():
         row=rows[i]

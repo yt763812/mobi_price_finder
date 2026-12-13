@@ -99,6 +99,20 @@ jobs:
   mts-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -126,3 +140,7 @@ jobs:
           python -m unittest tests.test_supplier_validity tests.test_search_performance -v
           python -m unittest onliner.test_matching_core onliner.test_scan_performance onliner.test_learning onliner.test_combined_scan onliner.test_worker_summary tests.test_reference_catalog tests.test_catalog_profiles tests.test_canonical_catalog tests.test_supplier_recognition tests.test_catalog_knowledge tests.test_learning_webapp tests.test_learning_analytics tests.test_review_quality onliner.test_supplier_index -v
           python -m unittest onliner.test_mobistore_api onliner.test_availability onliner.test_catalog_lookup onliner.test_pricing -v
+      - name: Real PostgreSQL supplier cursor regression
+        env:
+          SUPPLIER_INDEX_TEST_DSN: postgresql://test:test@127.0.0.1:5432/test
+        run: python -m unittest onliner.test_supplier_index_postgres -v

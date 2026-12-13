@@ -5,6 +5,7 @@ cached. Existing strict verifier still decides every discovered purchase.
 Missing/stale entries fall back to the original pure functions.
 """
 from functools import lru_cache
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import logging
@@ -129,6 +130,34 @@ class Discovery:
     def query(self,cur):
         if self.active:cur.execute(INDEX_SQL,(self.parser_version,))
         else:cur.execute(LEGACY_SQL)
+
+    @contextmanager
+    def stream(self):
+        """Keep the transaction owning a non-holdable cursor open through FETCH.
+
+        No nested transaction context around DECLARE on a fresh connection:
+        that context would commit and destroy the cursor before iteration.
+        Recover only opening errors, never partially consumed streams.
+        """
+        with ExitStack() as stack:
+            try:
+                conn=stack.enter_context(self.connect())
+                cur=stack.enter_context(conn.cursor(name='onliner_pricing'))
+                self.query(cur)
+            except Exception:
+                if not self.active:raise
+                # Unwind using the real exception so psycopg rolls back.
+                # A cursor's close may itself fail on an aborted transaction.
+                import sys
+                try:stack.__exit__(*sys.exc_info())
+                except Exception as exc:
+                    log.warning('SUPPLIER_INDEX cleanup failed: %s',type(exc).__name__)
+                self.disable_read()
+                log.warning('SUPPLIER_INDEX read setup failed; retrying legacy on a fresh connection')
+                conn=stack.enter_context(self.connect())
+                cur=stack.enter_context(conn.cursor(name='onliner_pricing'))
+                self.query(cur)
+            yield cur
 
     def disable_read(self):
         self.active=False;self.write_enabled=False
