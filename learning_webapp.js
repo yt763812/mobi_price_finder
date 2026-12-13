@@ -50,7 +50,54 @@ async function saveRule(){const c=card();if(!c)return;const data={run_id:state.r
 function listRecord(root,title,details){const node=make('div','','record');node.append(make('strong',title));for(const d of details)node.append(make('p',d,'muted'));root.append(node);return node}
 async function loadRules(){const r=await api('rules',{offset:ruleOffset});text('ruleStats','Активных: '+r.stats.active+' · псевдонимов: '+r.stats.aliases+' · связей: '+r.stats.attributes+' · отозвано: '+r.stats.revoked);const root=$('ruleList');root.replaceChildren();if(!r.items.length)root.append(make('p','Нет правил.','muted'));for(const x of r.items.slice(0,5)){const node=listRecord(root,'#'+x.id+' · '+(x.active?'Активно':'Отозвано'),[[x.brand,x.model].join(' '),x.supplier_id?(x.supplier||'Поставщик #'+x.supplier_id):'Общая связь',x.phrase+(x.kind==='attribute'?' → '+x.canonical_value:''),'Основание: '+x.evidence]);if(state.owner&&x.active){const b=make('button','Отозвать правило');b.addEventListener('click',()=>work(async()=>{if(!window.confirm('Отозвать правило #'+x.id+'? История сохранится.'))return;await api('revoke',{rule_id:x.id});await loadRules();notify('Правило отозвано.')}));node.append(b)}}$('rulePrev').hidden=ruleOffset===0;$('ruleNext').hidden=r.items.length<=5}
 async function loadHistory(){const r=await api('history',{offset:historyOffset});const root=$('historyList');root.replaceChildren();if(!r.items.length)root.append(make('p','История пока пуста.','muted'));for(const x of r.items.slice(0,20)){const c=x.snapshot||{};listRecord(root,labels[x.label]||x.label,[c.target||'—',(c.supplier||'')+' · '+(c.name||''),'Версия '+x.revision+' · сотрудник '+x.actor_id+' · '+new Date(x.changed_at).toLocaleString('ru-RU')])}$('historyPrev').hidden=historyOffset===0;$('historyNext').hidden=r.items.length<=20}
-async function openTab(name){tab=name;for(const id of ['queue','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
+function ratio(n,total){return total?String(Math.round(n*1000/total)/10).replace('.',',')+'%':'—'}
+function countLine(root,title,n,total){
+ const node=make('div','','analysis-line');node.append(make('span',title),make('strong',n+' · '+ratio(n,total)));
+ const progress=make('div','','progress'),bar=make('div','');bar.style.width=(total?Math.min(100,n*100/total):0)+'%';progress.append(bar);node.append(progress);root.append(node)
+}
+function renderBreakdown(id,groups){
+ const root=$(id);root.replaceChildren();
+ if(!groups.length){root.append(make('p','Нет решений.','muted'));return}
+ for(const g of groups){const counts=Object.entries(labels).filter(([k])=>g.counts[k]).map(([k,v])=>v+': '+g.counts[k]);listRecord(root,g.name+' · '+g.total,counts)}
+}
+async function loadAnalytics(){
+ const result=await api('analytics'),s=result.summary,c=s.all_counts;
+ const total=Object.values(c).reduce((a,b)=>a+b,0),reviewed=total-(c.pending||0);
+ text('analysisScope','Сохранённых пар: '+total+' · проверено: '+reviewed+(s.limited?' · подробная аналитика последних '+s.limit+' пар':' · по всем сохранённым решениям'));
+ const root=$('analysisLabels');root.replaceChildren();
+ for(const key of ['same_variant','same_model','different_model','uncertain','pending'])countLine(root,labels[key],c[key]||0,total);
+ const r=s.retrieval,retrieval=$('analysisRetrieval');retrieval.replaceChildren();
+ const positive=r.positive||0,known=positive-(r.positive_status_unknown||0);
+ countLine(retrieval,'Та же модель: цель в топ-1',r.positive_top1||0,known);
+ countLine(retrieval,'Та же модель: цель в топ-8',r.positive_top8||0,known);
+ countLine(retrieval,'Другая модель: цель в топ-8',r.negative_in_top8||0,r.negative||0);
+ retrieval.append(make('p','Подтверждённых пар одной модели: '+positive+'; разных моделей: '+(r.negative||0)+'. Для '+(r.positive_status_unknown||0)+' положительных пар статус поиска неизвестен.','muted'));
+ renderBreakdown('analysisCategories',s.categories);renderBreakdown('analysisSuppliers',s.suppliers);renderBreakdown('analysisReasons',s.reasons);
+ const pRoot=$('proposalList');pRoot.replaceChildren();
+ text('proposalScope',s.limited?'Предложения отключены: превышен безопасный предел анализа.':'Предложений: '+result.proposals.length+' · отклонённых фраз с конфликтом: '+(result.blocked.review_conflict||0)+' · пересечений с правилами: '+(result.blocked.existing_rule||0));
+ if(!result.proposals.length)pRoot.append(make('p','Пока нет достаточно однозначных повторяющихся фраз. Проверенные решения сохранены.','muted'));
+ for(const p of result.proposals){
+  const node=make('article','','proposal');
+  node.append(make('strong',[p.brand,p.target].filter(Boolean).join(' ')),make('p',(p.supplier||'')+' · '+(p.category||''),'muted'),make('div',p.phrase,'proposal-phrase'),make('p','Проверенных пар: '+p.support_count+' · разных строк: '+p.distinct_names,'muted'));
+  const detail=make('details','');detail.append(make('summary','Исходные подтверждения'));
+  for(const e of p.examples)listRecord(detail,e.name,[e.target+' · '+(e.color||'цвет не указан'),labels[e.label]||e.label]);
+  if(p.support_count>p.examples.length)detail.append(make('p','Показаны первые '+p.examples.length+' из '+p.support_count+' пар.','muted'));
+  node.append(detail);
+  if(state.owner){
+   const evidence=make('textarea','');evidence.maxLength=350;evidence.placeholder='Основание: почему эта фраза обозначает именно эту модель';evidence.setAttribute('aria-label','Основание подтверждения');
+   const approve=make('button','Подтвердить псевдоним','primary');
+   approve.addEventListener('click',()=>work(async()=>{
+    const proof=evidence.value.trim();if(proof.length<8)throw new Error('Укажи основание проверки (не менее 8 символов).');
+    if(!window.confirm('Создать диагностическое правило только для этого поставщика и модели?'))return;
+    const r=await api('approve_proposal',{proposal_id:p.id,evidence:proof});
+    await loadAnalytics();notify('Правило #'+r.id+' сохранено. Закупочные цены не изменены.');
+   }));
+   node.append(evidence,approve);
+  }
+  pRoot.append(node);
+ }
+}
+async function openTab(name){tab=name;for(const id of ['queue','analytics','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='analytics')await loadAnalytics();if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
 $('refresh').addEventListener('click',()=>work(async()=>{await loadQueue();await openTab(tab);notify('Данные обновлены.')}));
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>work(()=>openTab(b.dataset.tab))));
 document.querySelectorAll('[data-label]').forEach(b=>b.addEventListener('click',()=>decide(b.dataset.label)));
