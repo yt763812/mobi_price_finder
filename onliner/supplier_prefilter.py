@@ -15,7 +15,7 @@ FILTER_SQL=si.INDEX_SQL+"""
   d.name_hash IS NULL OR
   CASE WHEN jsonb_typeof(d.payload)='object'
        AND d.payload ? 'variant'
-       AND d.payload - ARRAY['variant','names']='{}'::jsonb
+       AND CASE WHEN jsonb_typeof(d.payload)='object' THEN (d.payload - ARRAY['variant','names'])='{}'::jsonb ELSE false END
        AND jsonb_typeof(d.payload->'names')='array'
   THEN CASE WHEN jsonb_array_length(d.payload->'names') BETWEEN 1 AND 2
              AND jsonb_typeof(d.payload->'names'->0)='string'
@@ -27,7 +27,7 @@ FILTER_SQL=si.INDEX_SQL+"""
                      AND jsonb_typeof(d.payload->'variant'->'model')='string'
                      AND d.model_key IS NOT NULL AND d.model_key<>''
                      AND d.model_key=d.payload->'variant'->>'model'
-                     AND d.payload->'variant' - ARRAY['model','storage','ram','color','year','sim','network']='{}'::jsonb
+                     AND CASE WHEN jsonb_typeof(d.payload->'variant')='object' THEN ((d.payload->'variant') - ARRAY['model','storage','ram','color','year','sim','network'])='{}'::jsonb ELSE false END
                      AND jsonb_typeof(d.payload->'variant'->'storage') IN ('number','null')
                      AND jsonb_typeof(d.payload->'variant'->'year') IN ('number','null')
                      AND (NOT (d.payload->'variant' ? 'ram') OR jsonb_typeof(d.payload->'variant'->'ram') IN ('number','null'))
