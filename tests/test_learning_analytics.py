@@ -60,7 +60,9 @@ class AnalyticsTests(unittest.TestCase):
         for names in [('FuturePad 2025 256GB','FuturePad 2025 512GB'),
                       ('FuturePad 2025 Black 256GB','FuturePad 2025 Black 512GB'),
                       ('FuturePad 2025 12/256GB','FuturePad 2025 12/512GB')]:
-            p,_=a.generate([review(str(i),n) for i,n in enumerate(names)],MODELS,[])
+            # This tests alias noise, not color hypotheses. A same-model
+            # label does not establish color equivalence across variants.
+            p,_=a.generate([review(str(i),n,label='same_model') for i,n in enumerate(names)],MODELS,[])
             self.assertEqual(p,[])
         self.assertTrue(a.noisy_phrase('FuturePad 2025 12/256GB'))
         self.assertIsNone(a.semantic_difference('FuturePad 2025',MODELS['a'*64]))

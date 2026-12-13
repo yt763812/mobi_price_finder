@@ -30,7 +30,7 @@ from database import (
     get_excel_profiles, save_excel_profiles, export_supplier_offers,
     get_usd_byn_rate, set_usd_byn_rate, set_supplier_delivery_days, set_supplier_validity,
 )
-from product_parser import parse_product, section_brand, contextual_name
+from product_parser import parse_product, section_brand, contextual_name, detect_catalog_model
 from price_history_webapp import register_search, start_server
 from price_anomaly import mark_search
 from price_history import (product_identity, ensure_history_baseline, fetch_price_history,
@@ -1542,6 +1542,43 @@ def _search_normalize(text):
     return re.findall(r'[a-zа-я0-9]+', text)
 
 
+def _catalog_family_search_matches(query, requested, found, original):
+    """Discovery-only: a bare catalogue family may include numbered members.
+
+    Only allow an explicit family query with no extra qualifiers. The same
+    parser must recognize the offer, with the same brand and a contiguous
+    family prefix followed by numeric qualifiers. Do not relax phone tiers,
+    exact numbered models, accessories or procurement identity.
+    """
+    if requested.get('product_role') != 'device' or found.get('product_role') != 'device':
+        return False
+    model=requested.get('model') or ''
+    brand, catalog_model=detect_catalog_model(query)
+    if not brand or not catalog_model or model.casefold()!=catalog_model.casefold():
+        return False
+    if requested.get('brand') != brand or found.get('brand') != brand:
+        return False
+    base=_search_normalize(catalog_model)
+    query_terms=_search_normalize(query)
+    brand_terms=_search_normalize(brand)
+    # A specific numbered model is not a family query, and explicitly
+    # supplied attributes must not be ignored by this relaxed discovery.
+    if not base or any(any(c.isdigit() for c in term) for term in base):
+        return False
+    if query_terms not in (base,brand_terms+base):
+        return False
+    if any(requested.get(k) is not None for k in ('storage_gb','ram_gb','color','region','sim')):
+        return False
+    found_brand, found_catalog_model=detect_catalog_model(original)
+    if found_brand!=brand or not found_catalog_model:
+        return False
+    if (found.get('model') or '').casefold()!=found_catalog_model.casefold():
+        return False
+    terms=_search_normalize(found_catalog_model)
+    suffix=terms[len(base):]
+    return terms[:len(base)]==base and bool(suffix) and all(t.isdecimal() for t in suffix)
+
+
 def _offer_matches(query, requested, offer):
     original = offer['original_name']
     # Unrecognized queries already require every literal token in the name.
@@ -1583,7 +1620,8 @@ def _offer_matches(query, requested, offer):
                 found = parse_product(inferred)
                 found_model = found.get('model')
         if not found_model or query_model.casefold() != found_model.casefold():
-            return False
+            if not _catalog_family_search_matches(query, requested, found, original):
+                return False
     for field in ('storage_gb', 'ram_gb', 'color', 'region', 'sim'):
         required = requested.get(field)
         if required is not None and (found.get(field) or offer.get(field)) != required:

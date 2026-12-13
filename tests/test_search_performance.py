@@ -40,6 +40,38 @@ class SearchPerformanceTests(unittest.TestCase):
                              {'original_name':'Samsung телевизор'}))
             parse.assert_not_called()
 
+    def test_bare_catalog_family_search_includes_numbered_members(self):
+        names=['Apple iPad Air 11 M5 256GB Blue',
+               'Apple iPad Air 13 M4 512GB Silver',
+               'iPad Air 11 2025 128GB',
+               'Apple iPad Pro 11 M5 256GB',
+               'Apple iPad mini 7 128GB',
+               'Чехол для iPad Air 11',
+               'Apple MacBook Air 13 M4 256GB']
+        rows=[dict(original_name=n,supplier_id=1) for n in names]
+        with patch.object(bot,'search_offers',return_value=rows) as search:
+            _,_,matches=bot._find_search_matches('iPad Air')
+        search.assert_called_once_with('ipad')
+        self.assertEqual([o['original_name'] for o in matches],names[:3])
+        with patch.object(bot,'search_offers',return_value=rows):
+            _,_,matches=bot._find_search_matches('Apple iPad Air')
+        self.assertEqual([o['original_name'] for o in matches],names[:3])
+
+    def test_numbered_catalog_model_stays_specific(self):
+        rows=[dict(original_name=n,supplier_id=1) for n in
+              ['Apple iPad Air 11 256GB','Apple iPad Air 13 256GB']]
+        with patch.object(bot,'search_offers',return_value=rows):
+            _,_,matches=bot._find_search_matches('iPad Air 11')
+        self.assertEqual(matches,rows[:1])
+
+    def test_family_discovery_never_ignores_explicit_query_qualifiers(self):
+        from product_parser import parse_product
+        for query in ('iPad Air 2025','iPad Air 256GB','iPad Air Blue'):
+            requested=parse_product(query)
+            original='iPad Air 13 2026 512GB Silver'
+            self.assertFalse(bot._catalog_family_search_matches(query,requested,
+                             parse_product(original),original))
+
     def test_analyze_is_best_effort(self):
         import psycopg
         with patch.object(database,'_connect',side_effect=psycopg.OperationalError('unavailable')):
