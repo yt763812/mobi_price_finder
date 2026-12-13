@@ -78,3 +78,63 @@ class SupplierIndexPostgresTests(unittest.TestCase):
                 next(cur)
                 raise RuntimeError('sentinel')
         self.assertEqual(index.stats['read_fallback'],0)
+
+
+    def test_prefilter_preserves_exact_and_prefix_and_uncached(self):
+        from onliner.supplier_prefilter import FilteredDiscovery
+        names=['Apple iPad Air 11 256GB Silver','iPhone 16 128GB Pink']
+        self.scan(si.Discovery(self.connect,active=True))
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO offers VALUES
+                ('Unknown new refrigerator',1,5,5,'USD','with_vat','[]',now()),
+                ('Previously cached unrelated',1,10,10,'USD','with_vat','[]',now()),
+                ('Old index revision',1,8,8,'USD','with_vat','[]',now()),
+                ('Malformed payload',1,6,6,'USD','with_vat','[]',now())""")
+            import json
+            for name,version,payload in (
+                ('Previously cached unrelated',si.version(),si.derive('Previously cached unrelated')),
+                ('Old index revision','old',si.derive('Old index revision')),
+                ('Malformed payload',si.version(),{'names':'bad','variant':None})):
+                model=(payload.get('variant') or {}).get('model')
+                conn.execute(si.UPSERT,(si.name_hash(name),name,version,model,json.dumps(payload)))
+        key=si.derive(names[1])['variant']['model']
+        with patch.dict(os.environ,{'SUPPLIER_INDEX_SQL_FILTER':'1','SUPPLIER_INDEX_WRITE_LIMIT':'0'}):
+            index=FilteredDiscovery(self.connect,active=True,model_keys=[key],first_words=['apple'])
+            rows,stats=self.scan(index)
+            self.assertEqual(set(rows),set(names+['Unknown new refrigerator','Old index revision','Malformed payload']))
+            self.assertEqual(stats['mode'],'indexed_filtered')
+            self.assertEqual(stats['hits'],2)
+            self.assertEqual(stats['invalid'],1)
+            self.assertEqual(stats['hit_pct_scope'],'transferred_eligible')
+        with patch.dict(os.environ,{'SUPPLIER_INDEX_SQL_FILTER':'0','SUPPLIER_INDEX_WRITE_LIMIT':'0'}):
+            rows,_=self.scan(FilteredDiscovery(self.connect,active=True,model_keys=[key],first_words=['apple']))
+            self.assertIn('Previously cached unrelated',rows)
+
+    def test_prefilter_same_combined_report_as_full_scan(self):
+        import copy
+        from decimal import Decimal
+        from onliner import pricing,store
+        from onliner.test_combined_scan import sheets,offers
+        with self.connect() as conn:
+            conn.execute('DELETE FROM offers')
+            conn.execute('DELETE FROM suppliers')
+            for o in offers():
+                conn.execute('INSERT INTO suppliers VALUES (%s,%s,%s,168) ON CONFLICT DO NOTHING',
+                             (o['supplier_id'],o['supplier_name'],o['delivery_workdays']))
+                import json
+                conn.execute("""INSERT INTO offers VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,now())""",
+                    (o['original_name'],o['supplier_id'],o['price'],None,o['currency'],o['tax_status'],json.dumps(o['condition_tags'])))
+            conn.execute("INSERT INTO offers VALUES ('Unrelated washing machine',1,1,1,'USD','with_vat','[]',now())")
+        self.scan(si.Discovery(self.connect,active=True))
+        first=sheets();second=copy.deepcopy(first)
+        with patch.object(store,'connect',self.connect),patch.object(store,'learned_colors',return_value=[]), \
+             patch('price_history.get_bsb_usd_sale_rate',return_value=Decimal(3)), \
+             patch.dict(os.environ,{'SUPPLIER_DISCOVERY_INDEX':'1','SUPPLIER_INDEX_WRITE_LIMIT':'0',
+                                    'PROCUREMENT_SHADOW_ENABLED':'0','SUPPLIER_INDEX_SQL_FILTER':'0'}):
+            before=pricing.annotate(first,combined=True)
+            with patch.dict(os.environ,{'SUPPLIER_INDEX_SQL_FILTER':'1'}):
+                after=pricing.annotate(second,combined=True)
+        self.assertEqual(before['availability'],after['availability'])
+        self.assertEqual(before['pricing'],after['pricing'])
+        self.assertEqual(first,second)
+        self.assertLess(after['supplier_scan']['rows'],before['supplier_scan']['rows'])

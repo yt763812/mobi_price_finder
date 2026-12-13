@@ -114,7 +114,8 @@ def color_rewrite(t,offer,rule):
     if len(matches)!=1:return None
     from .learning import supplier_color
     detected=supplier_color(name)
-    if not detected or known_color_key(detected)!=known_color_key(rule['phrase']):
+    source=known_color_key(rule['phrase'])
+    if not source or not detected or known_color_key(detected)!=source:
         return None
     m=matches[0]
     return dict(offer,original_name=name[:m.start()]+t['color']+name[m.end():])
@@ -202,6 +203,7 @@ def run(sheets,rate,learned,connect):
     applicable=[r for r in rules if r['model_id'] in by_model]
     counts['applicable_rules']=len(applicable)
     counts['rule_limit']=int(len(applicable)>MAX_RULES)
+    matcher=knowledge.Knowledge(rules)
     for rule in applicable[:MAX_RULES]:
         if expired():break
         # SQL retrieves a literal substring only; exact rule matching is
@@ -214,7 +216,6 @@ def run(sheets,rate,learned,connect):
             counts['query_errors']+=1;log.warning('PROCUREMENT_SHADOW rule query: %s',type(exc).__name__);continue
         if len(offers)>MAX_OFFERS:counts['offer_limit']+=1
         # Check all active aliases, not just this rule, for overlap.
-        matcher=knowledge.Knowledge(rules)
         for offer in offers[:MAX_OFFERS]:
             if expired():break
             matches=matcher.matches(offer['original_name'],offer['supplier_id'])

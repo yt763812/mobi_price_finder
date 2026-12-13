@@ -251,6 +251,33 @@ async def callback(update,context):
                 fast_lines=[f"Товаров с быстрыми поставщиками, но без точной модификации: {stats['fast_blocked']}"]
                 fast_lines.extend(f'{k}: {n}' for k,n in stats.get('fast_reasons',{}).items())
                 await query.message.reply_text('\n'.join(fast_lines)[:3900])
+            shadow=(job.get('summary') or {}).get('procurement_shadow') or {}
+            if shadow.get('error'):
+                await query.message.reply_text('Теневая закупка: ошибка '+str(shadow['error'])+'. Основная сверка не затронута.')
+            elif shadow:
+                names={'strict_verified':'Прошли обычную проверку вне прежнего отбора',
+                       'color_rule_verified':'Прошли проверку после подтверждённой цветовой связи',
+                       'reviewed_quote':'Цена по ранее проверенной паре; нужна повторная проверка',
+                       'rule_review':'Найдены по правилу; модификация не подтверждена'}
+                cards=shadow.get('cards',{})
+                lines=['🔬 Теневая закупка · отдельная диагностика',
+                       f"Товаров без закупки: {shadow.get('targets',0)}; время: {shadow.get('seconds',0)} сек."]
+                lines.extend(f'{label}: {cards.get(k,0)}' for k,label in names.items())
+                lines.append('Не добавлены в очередь публикации. Проверяются актуальные строки прайсов.')
+                if shadow.get('counts'):
+                    lines.append('Диагностика: '+str(shadow['counts']))
+                await query.message.reply_text('\n'.join(lines)[:3900])
+                examples=shadow.get('examples') or []
+                for i in range(0,len(examples),4):
+                    lines=[]
+                    for e in examples[i:i+4]:
+                        lines.append(f"{e['model']} · {e['color']} · ID {e['product_id']}\n"
+                                     f"{e['supplier']}: {e['name']}\n"
+                                     f"Закупка: {e['cost_byn']} BYN; расчёт продажи: {e['recommended_byn']} BYN\n"
+                                     f"{names.get(e['kind'],e['kind'])}; старый отказ: {e.get('legacy_reason') or 'не найден в отборе'}")
+                    await query.message.reply_text('\n\n'.join(lines)[:3900])
+                if shadow.get('examples_total',0)>len(examples):
+                    await query.message.reply_text(f"Показано {len(examples)} из {shadow['examples_total']} товаров.")
     elif action[1]=='diag' and len(action)==3 and action[2].isdigit():
         item=await asyncio.to_thread(store.get_candidate,int(action[2]))
         await query.answer()

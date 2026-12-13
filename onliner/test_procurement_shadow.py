@@ -48,3 +48,26 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(result['name'],o['original_name'])
         self.assertIsNone(sh.color_rewrite(t,o,dict(r,canonical_value='white')))
         self.assertIsNone(sh.color_rewrite(t,o,dict(r,field='generation')))
+
+
+    def test_shadow_never_modifies_report(self):
+        import copy
+        t=target()
+        header=['Категория магазина','Модель магазина','Цвет магазина','Цена, BYN','Причина',
+                'Результат поиска в каталоге','Рекомендация цены']
+        sheets=[('Проверить',[header,[t['category'],t['model'],t['color'],1000,'test',t['lookup'],
+                                      dict(status='no_offer',failure_stage='variant')]])]
+        before=copy.deepcopy(sheets)
+        c=dict(category=t['category'],target=t['model'],target_color=t['color'],scope='284/2',pid='1',
+               target_model_id=t['model_id'],supplier_id=1,name=offer()['original_name'],supplier='Supplier')
+        review=dict(case_key='k',revision=1,snapshot=c)
+        def load(conn,targets):
+            for x in targets.values():x['model_id']=t['model_id']
+            return [review],[]
+        with patch.object(sh,'load',side_effect=load),patch.object(sh,'query',return_value=[offer()]), \
+             patch.object(sh.review_quality,'compare',return_value={'conflicts':[],'warnings':[]}), \
+             patch.object(sh,'physical_check',return_value=None),patch.object(pricing,'offer_mismatch',return_value='модель'):
+            result=sh.run(sheets,Decimal(3),{},MagicMock())
+        self.assertEqual(sheets,before)
+        self.assertEqual(result['cards'],{'reviewed_quote':1})
+        self.assertEqual(result['examples'][0]['case_key'],'k')
