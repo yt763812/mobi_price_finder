@@ -33,6 +33,9 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(len(p),1)
         self.assertEqual(p[0]['phrase'],'futurepad m5')
         self.assertEqual(p[0]['supplier_id'],17)
+        self.assertEqual(p[0]['kind'],'attribute')
+        self.assertEqual(p[0]['field'],'generation')
+        self.assertEqual(p[0]['canonical_value'],'2025')
         self.assertEqual(p[0]['support_count'],2)
         self.assertEqual(p[0]['distinct_names'],2)
         self.assertNotEqual(p[0]['id'],a.generate([self.rows[0],dict(self.rows[1],revision=2)],MODELS,[])[0][0]['id'])
@@ -53,6 +56,41 @@ class AnalyticsTests(unittest.TestCase):
         p,_=a.generate(self.rows,MODELS,[dict(kind='model_alias',supplier_id=0,phrase='futurepad m5')])
         self.assertEqual(p,[])
 
+    def test_known_title_and_variant_noise_not_proposals(self):
+        for names in [('FuturePad 2025 256GB','FuturePad 2025 512GB'),
+                      ('FuturePad 2025 Black 256GB','FuturePad 2025 Black 512GB'),
+                      ('FuturePad 2025 12/256GB','FuturePad 2025 12/512GB')]:
+            p,_=a.generate([review(str(i),n) for i,n in enumerate(names)],MODELS,[])
+            self.assertEqual(p,[])
+        self.assertTrue(a.noisy_phrase('FuturePad 2025 12/256GB'))
+        self.assertIsNone(a.semantic_difference('FuturePad 2025',MODELS['a'*64]))
+
+    def test_color_requires_same_variant_and_nonliteral_difference(self):
+        rows=[review('a','FuturePad 2025 Black 256GB'),
+              review('b','FuturePad 2025 Black 512GB')]
+        p,_=a.generate(rows,MODELS,[])
+        self.assertEqual(len(p),1)
+        self.assertEqual(p[0]['type'],'color')
+        self.assertEqual(p[0]['phrase'],'black')
+        self.assertEqual(p[0]['canonical_value'],'silver')
+        p,_=a.generate([rows[0],dict(rows[1],label='same_model')],MODELS,[])
+        self.assertEqual(p,[])
+        p,_=a.generate([review('a','FuturePad 2025 Silver 256GB'),
+                        review('b','FuturePad 2025 серебристый 512GB')],MODELS,[])
+        self.assertEqual(p,[])
+
+    def test_color_conflict_blocks(self):
+        rows=[review('a','FuturePad 2025 Black 256GB'),
+              review('b','FuturePad 2025 Black 512GB'),
+              review('c','FuturePad 2025 Black 1024GB','same_model')]
+        self.assertEqual(a.generate(rows,MODELS,[])[0],[])
+
+    def test_dismiss_is_owner_only(self):
+        with patch.object(a,'dismiss') as dismiss:
+            with self.assertRaises(PermissionError):
+                web.dispatch('/api/learning/dismiss_proposal',{},'42',False)
+            dismiss.assert_not_called()
+
     def test_manager_cannot_approve(self):
         with patch.object(a,'approve') as approve:
             with self.assertRaises(PermissionError):
@@ -62,11 +100,12 @@ class AnalyticsTests(unittest.TestCase):
     def test_approval_revalidates_current_proposal(self):
         connect=MagicMock()
         p=a.generate(self.rows,MODELS,[])[0][0]
-        with patch.object(a,'current_rows',return_value=(self.rows,False)),patch.object(a,'build',return_value=({},{})),patch.object(a.knowledge,'accept_in_transaction') as accept:
+        with patch.object(a,'current_rows',return_value=(self.rows,False)),patch.object(a,'visible_proposals',return_value=({},{})),patch.object(a.knowledge,'accept_in_transaction') as accept:
             with self.assertRaises(ValueError):
                 a.approve(p['id'],'Проверено по каталогу',42,connect=connect)
             accept.assert_not_called()
-        with patch.object(a,'current_rows',return_value=(self.rows,False)),patch.object(a,'build',return_value=([p],{})),patch.object(a.knowledge,'accept_in_transaction',return_value={'id':5}) as accept:
+        with patch.object(a,'current_rows',return_value=(self.rows,False)),patch.object(a,'visible_proposals',return_value=([p],{})),patch.object(a.knowledge,'accept_in_transaction',return_value={'id':5}) as accept:
             self.assertEqual(a.approve(p['id'],'Проверено по каталогу',42,connect=connect)['id'],5)
             self.assertEqual(accept.call_args.args[1]['supplier_id'],17)
+            self.assertEqual(accept.call_args.args[1]['field'],'generation')
             self.assertIn(p['id'],accept.call_args.args[1]['evidence'])

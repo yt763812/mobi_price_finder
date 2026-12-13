@@ -156,7 +156,10 @@ def dispatch(path,data,uid,owner):
         return analytics.dashboard()
     if path=='/api/learning/approve_proposal':
         if not owner:raise PermissionError('Правила может подтверждать только владелец.')
-        return analytics.approve(data.get('proposal_id'),data.get('evidence'),int(uid))
+        return analytics.approve(data.get('proposal_id'),data.get('evidence',''),int(uid),proof_type=data.get('proof_type'))
+    if path=='/api/learning/dismiss_proposal':
+        if not owner:raise PermissionError('Предложения может скрывать только владелец.')
+        return analytics.dismiss(data.get('proposal_id'),int(uid))
     if path=='/api/learning/queue':
         return dict(queue(),owner=owner)
     if path=='/api/learning/history':
