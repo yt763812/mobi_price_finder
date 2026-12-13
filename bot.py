@@ -1553,6 +1553,12 @@ def _catalog_family_search_matches(query, requested, found, original):
     if requested.get('product_role') != 'device' or found.get('product_role') != 'device':
         return False
     model=requested.get('model') or ''
+    # Cheap rejection before re-running the catalogue parser for a mismatch.
+    found_model=(found.get('model') or '').casefold()
+    prefix=model.casefold()+' '
+    if not model or not found_model.startswith(prefix):return False
+    suffix=found_model[len(prefix):].split()
+    if not suffix or not all(t.isdecimal() for t in suffix):return False
     brand, catalog_model=detect_catalog_model(query)
     if not brand or not catalog_model or model.casefold()!=catalog_model.casefold():
         return False
