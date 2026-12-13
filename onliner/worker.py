@@ -162,6 +162,7 @@ async def process(job_id):
     log.info('Job %s supplier availability: %s',job_id,stats['availability'])
     log.info('Job %s pricing: %s',job_id,stats['pricing'])
     log.info('Job %s supplier scan: %s',job_id,stats['supplier_scan'])
+    log.info('SUPPLIER_INDEX job=%s %s',job_id,stats.get('supplier_index',{}))
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить','Уже на Onliner'):
             stats[title] = len(rows)-1
@@ -205,6 +206,7 @@ async def process(job_id):
            f'Черновые группы: {summary.get("draft_catalog",{})}.\n'
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
            f'Единый проход по прайсам: {summary.get("supplier_scan",{}).get("rows",0)} строк, {summary.get("supplier_scan",{}).get("seconds",0)} сек.\n'
+           f'Индекс названий: {summary.get("supplier_index",{})}.\n'
            f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'
            'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')
 

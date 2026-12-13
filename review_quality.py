@@ -31,6 +31,7 @@ def singleton(values):
 
 
 def memory(text):
+    text=literal(text)
     pairs=[]
     for m in PAIR.finditer(text):
         ram,storage=int(m[1]),int(m[2])

@@ -33,7 +33,8 @@ class LearningTests(unittest.TestCase):
     def test_decision_is_atomic_and_undo_preserves_history(self):
         card=app.cards(self.run,{'shop':17})[0]
         self.conn.execute.return_value.fetchone.return_value=None
-        with patch.object(app,'get_card',return_value=card),patch.object(app,'init'):
+        with patch.object(app,'get_card',return_value=card),patch.object(app,'init'), \
+             patch.object(app.quality,'inspect_cases',return_value=[{'conflicts':[]}]):
             result=app.decide(7,0,card['key'],'different_model',0,17,connect=self.connect)
             self.assertEqual(result['revision'],1)
             sql=[c.args[0] for c in self.conn.execute.call_args_list]

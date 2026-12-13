@@ -356,30 +356,37 @@ def _annotate(sheets, *, combined=False):
     fast_model_suppliers=defaultdict(set)
     confirmed_examples=defaultdict(dict)
     preliminary_rows=pricing_rows=0
+    from .supplier_index import Discovery, enabled as discovery_enabled
+    discovery=Discovery(connect,active=combined and discovery_enabled())
     progress=ScanProgress('SUPPLIER_SCAN' if combined else 'PRICING')
     # Even without a currency rate or exact IDs, availability must still run.
     if (combined and targets) or (rows and rate_ok):
         with connect() as conn:
             with conn.cursor(name='onliner_pricing') as cur:
-                cur.execute("""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
-                    o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays
-                    FROM offers o JOIN suppliers s ON s.id=o.supplier_id
-                    WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
-                      AND o.price > 0 AND o.currency IN ('USD','BYN')
-    """)
+                # A failed index query must not poison the legacy transaction.
+                # A named cursor DECLARE runs inside a savepoint; release it
+                # before streaming. Mid-stream DB errors remain real job errors.
+                if discovery.active:
+                    try:
+                        with conn.transaction():discovery.query(cur)
+                    except Exception as exc:
+                        import logging
+                        logging.getLogger(__name__).warning('SUPPLIER_INDEX read setup failed: %s',type(exc).__name__)
+                        discovery.disable_read()
+                        discovery.query(cur)
+                else:
+                    discovery.query(cur)
                 progress.report()
                 for offer in cur:
                     progress.tick()
                     if not av.eligible_offer(offer):continue
-                    key=av.variant(offer['original_name'])
+                    key,normalized_names=discovery.get(offer,need_names=bool(rate_ok and rows))
                     available=availability_index.add(key,offer['supplier_id']) if combined else False
                     if available:preliminary_rows+=1
                     if not rate_ok or not rows:
                         if available:progress.matched+=1
                         continue
                     selected=dict(index.get(key['model'],())) if key else {}
-                    normalized_names={cmp.nrm(identity.normalize_name(offer['original_name'])),
-                                      cmp.nrm(identity.normalize_device_name(offer['original_name']))}
                     for normalized in normalized_names:
                         # Same ordered-subsequence discovery, indexed by first/second word.
                         for i in model_prefixes.find(normalized):
@@ -447,6 +454,7 @@ def _annotate(sheets, *, combined=False):
                         if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
                             best[i]=p
                 progress.report(done=True)
+    index_stats=discovery.finish()
     for i,p in best.items():
         row=rows[i]
         results[id(row)]=quote(p,lookups[i]['section_id'],rate)
@@ -483,7 +491,7 @@ def _annotate(sheets, *, combined=False):
     pricing_stats=dict(Counter(results[id(row)]['status'] for row in rows))
     if combined:
         return {'availability':availability_stats,'pricing':pricing_stats,
-                'supplier_scan':{**progress.snapshot(),'passes':1 if progress.rows else 0,
+                'supplier_index':index_stats,'supplier_scan':{**progress.snapshot(),'passes':1 if progress.rows else 0,
                                  'preliminary_matched_rows':preliminary_rows,
                                  'pricing_candidate_rows':pricing_rows}}
     return pricing_stats
