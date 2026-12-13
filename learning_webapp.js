@@ -160,7 +160,56 @@ async function loadAnalytics(){
   pRoot.append(group);
  }
 }
-async function openTab(name){tab=name;for(const id of ['queue','analytics','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='analytics')await loadAnalytics();if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
+let bulkOffset=0,bulkGroupOffset=0,bulkData=null;
+const bulkStatuses={explicit_conflict:'Явное различие',condition_or_ambiguity:'Состояние / неоднозначность',needs_evidence:'Нужно техническое подтверждение',code_hypothesis:'Гипотеза заводского кода'};
+async function loadBulk(){
+ const r=await api('bulk',{offset:bulkOffset,group_offset:bulkGroupOffset});bulkData=r;
+ text('bulkScope',r.job_id?'Сверка #'+r.job_id:'Запусти новую сверку Onliner для массовой диагностики.');
+ const s=r.summary||{},counts=$('bulkCounts');counts.replaceChildren();
+ for(const [k,v] of [['targets','Карточек с быстрыми поставщиками'],['cards_analyzed','Проанализировано карточек'],['cards_with_samples','Карточек с выборкой'],['without_samples','Без подходящей выборки'],['pairs_checked','Проверено пар'],['pairs_with_observed_code','Пар с кодом из каталога'],['pairs_with_linked_code','Пар с кодом из связанной группы'],['explicit_conflict','Пар с явными противоречиями'],['proposal_cards','Карточек с гипотезами'],['proposals_saved','Предложений сохранено'],['seconds','Секунд']])counts.append(make('p',v+': '+(s[k]??0)));
+ if(s.time_limit||s.target_limit)counts.append(make('p','Достигнут лимит диагностики; результат частичный.','note'));
+ const groups=$('bulkGroups');groups.replaceChildren();
+ for(const g of r.groups||[]){
+  const d=make('details','','proposal-group');d.append(make('summary',g.category+' · '+g.reason+' · '+(bulkStatuses[g.status]||g.status)+' · '+g.cards+' карточек'));
+  d.append(make('p','Пар: '+g.pairs+'; карточки могут входить в несколько групп.','muted'));
+  for(const e of g.examples)listRecord(d,e.target+' · '+e.color,[e.supplier+': '+e.name,'Onliner ID '+e.pid,'Различия: '+(e.conflicts.join(', ')||'не найдены'),'Коды: '+(e.codes.join(', ')||'—'),'Из связанных записей: '+(e.linked_codes.join(', ')||'—')]);
+  groups.append(d);
+ }
+ text('bulkProposalScope','Осталось предложений: '+r.total+' · показано '+r.proposals.length);
+ const root=$('bulkProposals');root.replaceChildren();
+ if(!r.proposals.length)root.append(make('p','Нет готовых гипотез для подтверждения. Остальные причины доступны в группах выше.','muted'));
+ for(const p of r.proposals){
+  const node=make('details','','proposal');node.append(make('summary',p.draft.model+' · '+p.draft.value+' · '+p.cards+' карточек'));
+  node.append(make('p','Предлагается распознавать код '+p.draft.value+' как обозначение данной модели. Не заменяет память, цвет и комплектацию.','note'));
+  node.append(make('p','Записей из связанного каталога: '+p.evidence.length+'; черновых групп с этим кодом: '+p.catalog_model_count,'muted'));
+  for(const e of p.evidence)listRecord(node,e.title,[e.source+' '+e.scope+'/'+e.external_id]);
+  for(const e of p.examples)listRecord(node,e.target+' · '+e.color,[e.supplier+': '+e.name,'ID '+e.pid+' · '+e.reason]);
+  if(state.owner){
+   const label=make('label','');const cb=document.createElement('input');cb.type='checkbox';cb.style.width='auto';cb.dataset.proposal=p.id;label.append(cb,document.createTextNode(' Проверил связь по данным производителя'));
+   const url=make('input','');url.type='url';url.maxLength=500;url.placeholder='HTTPS-ссылка производителя';url.dataset.source=p.id;
+   const note=make('textarea','');note.maxLength=700;note.placeholder='Какая модель и код подтверждены в источнике';note.dataset.evidence=p.id;
+   node.append(label,url,note);
+  }
+  root.append(node);
+ }
+ $('bulkApprove').hidden=!state.owner||!r.proposals.length;
+ $('bulkPrev').disabled=bulkOffset===0;$('bulkNext').disabled=bulkOffset+8>=r.total;
+ $('bulkGroupPrev').disabled=bulkGroupOffset===0;$('bulkGroupNext').disabled=bulkGroupOffset+10>=r.groups_total;
+}
+async function approveBulk(){
+ const items=[...document.querySelectorAll('#bulkProposals input[data-proposal]:checked')].map(cb=>({id:cb.dataset.proposal,source_url:document.querySelector('[data-source="'+cb.dataset.proposal+'"]').value.trim(),evidence:document.querySelector('[data-evidence="'+cb.dataset.proposal+'"]').value.trim()}));
+ if(!items.length){notify('Выбери проверенные связи.',true);return}
+ if(items.some(x=>!x.source_url.startsWith('https://')||x.evidence.length<8)){notify('Для каждой выбранной связи нужна ссылка и основание.',true);return}
+ if(!window.confirm('Сохранить '+items.length+' отдельно проверенных технических фактов? Закупочные цены будут перепроверены при новой сверке.'))return;
+ await work(async()=>{const r=await api('bulk_approve',{job_id:bulkData.job_id,items});bulkOffset=0;await loadBulk();notify('Сохранены факты: '+r.ids.join(', ')+'. Публикации нет.')});
+}
+$('bulkApprove').addEventListener('click',approveBulk);
+$('bulkPrev').addEventListener('click',()=>work(async()=>{bulkOffset=Math.max(0,bulkOffset-8);await loadBulk()}));
+$('bulkNext').addEventListener('click',()=>work(async()=>{if(bulkOffset+8<bulkData.total){bulkOffset+=8;await loadBulk()}}));
+$('bulkGroupPrev').addEventListener('click',()=>work(async()=>{bulkGroupOffset=Math.max(0,bulkGroupOffset-10);await loadBulk()}));
+$('bulkGroupNext').addEventListener('click',()=>work(async()=>{if(bulkGroupOffset+10<bulkData.groups_total){bulkGroupOffset+=10;await loadBulk()}}));
+
+async function openTab(name){tab=name;for(const id of ['queue','analytics','bulk','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='analytics')await loadAnalytics();if(name==='bulk')await loadBulk();if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
 $('refresh').addEventListener('click',()=>work(async()=>{await loadQueue();await openTab(tab);notify('Данные обновлены.')}));
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>work(()=>openTab(b.dataset.tab))));
 document.querySelectorAll('[data-label]').forEach(b=>b.addEventListener('click',()=>decide(b.dataset.label)));

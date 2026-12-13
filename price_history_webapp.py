@@ -131,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404,{'error':'Not found'})
     def do_POST(self):
         try:
-            learning=self.path in ('/api/learning/queue','/api/learning/history','/api/learning/rules','/api/learning/decide','/api/learning/rule','/api/learning/revoke','/api/learning/analytics','/api/learning/approve_proposal','/api/learning/dismiss_proposal')
+            learning=self.path in ('/api/learning/queue','/api/learning/history','/api/learning/rules','/api/learning/decide','/api/learning/rule','/api/learning/revoke','/api/learning/analytics','/api/learning/approve_proposal','/api/learning/dismiss_proposal','/api/learning/bulk','/api/learning/bulk_approve')
             if not learning and self.path not in ('/api/session','/api/history'):
                 return self.reply(404,{'error':'Not found'})
             n=int(self.headers.get('Content-Length','0'))

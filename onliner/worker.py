@@ -166,12 +166,13 @@ async def process(job_id):
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     store.stage(job_id,'supplier_scan')
     log.info('Job %s starting combined supplier availability and pricing scan',job_id)
-    combined = await asyncio.to_thread(pricing.annotate, sheets, combined=True)
+    combined = await asyncio.to_thread(pricing.annotate, sheets, combined=True, job_id=job_id)
     stats.update(combined)
     log.info('Job %s supplier availability: %s',job_id,stats['availability'])
     log.info('Job %s pricing: %s',job_id,stats['pricing'])
     log.info('Job %s supplier scan: %s',job_id,stats['supplier_scan'])
     log.info('SUPPLIER_INDEX job=%s %s',job_id,stats.get('supplier_index',{}))
+    log.info('BULK_PROCUREMENT job=%s %s',job_id,stats.get('bulk_procurement',{}))
     log.info('PROCUREMENT_SHADOW job=%s %s',job_id,{k:v for k,v in stats.get('procurement_shadow',{}).items() if k!='examples'})
     for title, rows in sheets:
         if title in ('Можно добавить','Проверить','Уже на Onliner'):
@@ -224,6 +225,8 @@ async def process(job_id):
            f'{summary.get("procurement_shadow",{}).get("seconds",0)} сек.\n'
            f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'
            'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')
+    if summary.get('bulk_procurement'):
+        notify(f'🔬 Массовая диагностика #{job_id}: {summary["bulk_procurement"]}.\n/catalog → Центр обучения → Массовая диагностика. Публикации нет.')
 
 
 def reap_stale_jobs():

@@ -161,6 +161,13 @@ def save_rule(data,actor_id,*,connect=None):
 
 
 def dispatch(path,data,uid,owner):
+    if path=='/api/learning/bulk':
+        from onliner.bulk_procurement import dashboard
+        return dashboard(data.get('offset',0),data.get('group_offset',0))
+    if path=='/api/learning/bulk_approve':
+        if not owner:raise PermissionError('Технические факты может подтверждать только владелец.')
+        from onliner.bulk_procurement import approve_batch
+        return approve_batch(data.get('job_id'),data.get('items'),int(uid))
     if path=='/api/learning/analytics':
         return analytics.dashboard()
     if path=='/api/learning/approve_proposal':

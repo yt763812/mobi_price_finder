@@ -274,20 +274,20 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
 def verified_offer(row,model,color,category,lookup):
     return offer_mismatch(row,model,color,category,lookup) is None
 
-def annotate(sheets, *, combined=False):
+def annotate(sheets, *, combined=False, job_id=None):
     # Cache only within this pricing run; clear any previous-job data.
     _attrs_cached.cache_clear()
     _parse_cached.cache_clear()
     _color_candidates.cache_clear()
     try:
-        return _annotate(sheets, combined=combined)
+        return _annotate(sheets, combined=combined, job_id=job_id)
     finally:
         _attrs_cached.cache_clear()
         _parse_cached.cache_clear()
         _color_candidates.cache_clear()
 
 
-def _annotate(sheets, *, combined=False):
+def _annotate(sheets, *, combined=False, job_id=None):
     from .store import connect
     from .learning import rule_keys, supplier_color, substitute_color, load_rules, obvious_conflict
     from price_history import get_bsb_usd_sale_rate
@@ -317,6 +317,9 @@ def _annotate(sheets, *, combined=False):
         for row in rows:results[id(row)]={'status':'no_rate'}
     index=defaultdict(list)
     model_prefixes=ModelPrefixIndex()
+    from . import bulk_procurement
+    sampler=bulk_procurement.Samples() if combined and job_id is not None and bulk_procurement.enabled() else None
+    sample_targets={}
     for i,row in enumerate(rows):
         if not rate_ok:continue
         if int(lookups[i].get('section_id') or 0) not in TARIFFS:
@@ -324,6 +327,7 @@ def _annotate(sheets, *, combined=False):
             continue
         key=av.candidate_key(row[1],row[2])
         if key:index[key['model']].append((i,key))
+        if sampler is not None:sample_targets[i]=key
         kind=cmp.category({'cat':row[0]})
         if kind in ('smartphone','tablet','headphones','watch'):
             base=_attrs(cat.strip_color(row[1],row[2]),kind)['base']
@@ -406,6 +410,8 @@ def _annotate(sheets, *, combined=False):
                         d['variant']+=1
                         rejection_reasons[i][reason]+=1
                         if quick:
+                            if sampler is not None and p:
+                                sampler.add(i,reason,offer,key,sample_targets.get(i))
                             # Suggest only when changing the identified color alone
                             # makes the full, independent verifier succeed.
                             if p and reason in ('цвет','цвет не подтверждён','цвет или характеристики') and len(color_suggestions[i])<5:
@@ -500,7 +506,16 @@ def _annotate(sheets, *, combined=False):
                 import logging
                 logging.getLogger(__name__).warning('PROCUREMENT_SHADOW failed: %s',type(exc).__name__)
                 shadow={'error':type(exc).__name__}
-        return {'availability':availability_stats,'pricing':pricing_stats,'procurement_shadow':shadow,
+        bulk={}
+        if sampler is not None:
+            try:
+                sample_rows={id(row):sampler.get(i) for i,row in enumerate(rows) if results[id(row)].get('status')=='no_offer'}
+                bulk=bulk_procurement.run(job_id,sheets,sample_rows,rate,connect)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning('BULK_PROCUREMENT failed: %s',type(exc).__name__)
+                bulk={'error':type(exc).__name__}
+        return {'availability':availability_stats,'pricing':pricing_stats,'procurement_shadow':shadow,'bulk_procurement':bulk,
                 'supplier_index':index_stats,'supplier_scan':{**scan_stats,'passes':1 if progress.rows else 0,
                                  'preliminary_matched_rows':preliminary_rows,
                                  'pricing_candidate_rows':pricing_rows}}
