@@ -8,7 +8,7 @@ function text(id,v){$(id).textContent=v??''}
 function notify(msg,error=false){text('message',msg);$('message').className=error?'error':'success'}
 function make(tag,value,cls){const node=document.createElement(tag);node.textContent=value??'';if(cls)node.className=cls;return node}
 function card(){return filtered[index]}
-function controls(){document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('prev').disabled=busy||index===0;$('next').disabled=busy||index>=filtered.length-1}
+function controls(){document.querySelectorAll('button').forEach(b=>b.disabled=busy);$('prev').disabled=busy||index===0;$('next').disabled=busy||index>=filtered.length-1;const c=card();const exact=document.querySelector('[data-label="same_variant"]');if(exact)exact.disabled=busy||!!c?.quality?.conflicts?.length}
 async function api(action,data={}){
  if(!tg?.initData)throw new Error('Открой центр обучения из кнопки в Telegram.');
  const response=await fetch('/api/learning/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,initData:tg.initData}),cache:'no-store'});
@@ -21,7 +21,7 @@ function selectOptions(id,values){const el=$(id),old=el.value;el.replaceChildren
 function resetRule(){['phrase','field','value','evidence'].forEach(id=>$(id).value='');$('ruleKind').value='model_alias';$('attributeFields').hidden=true}
 function filter(keep){
  const q=$('search').value.toLocaleLowerCase().trim(),category=$('category').value,supplier=$('supplier').value,reason=$('reason').value,label=$('label').value;
- filtered=state.cards.filter(c=>(!category||c.category===category)&&(!supplier||c.supplier===supplier)&&(!reason||c.legacy_reason===reason)&&(!label||c.label===label)&&(!q||[c.target,c.name,c.target_color,c.supplier,c.pid,c.category].join(' ').toLocaleLowerCase().includes(q)));
+ filtered=state.cards.filter(c=>(!category||c.category===category)&&(!supplier||c.supplier===supplier)&&(!reason||c.legacy_reason===reason)&&(!label||(label==='quality_conflict'?c.label==='same_variant'&&!!c.quality?.conflicts?.length:c.label===label))&&(!q||[c.target,c.name,c.target_color,c.supplier,c.pid,c.category].join(' ').toLocaleLowerCase().includes(q)));
  if(keep){const found=filtered.findIndex(c=>c.key===keep);if(found>=0)index=found}
  index=Math.max(0,Math.min(index,filtered.length-1));render();
 }
@@ -35,10 +35,23 @@ function render(){
  text('target',c.target);text('details',[c.category,'Цвет: '+(c.target_color||'не указан'),'Onliner ID: '+(c.pid||'—')].join(' · '));
  text('supplierName',c.supplier||'Поставщик не указан');text('original',c.name);text('delivery',c.days===null||c.days===undefined?'Доставка не указана':'Доставка: '+c.days+' раб. дн.');
  text('why','Предыдущий отказ: '+(c.legacy_reason||'—')+' · '+(reasons[c.status]||c.status||'—'));
+ renderQuality(c);
  $('options').replaceChildren();for(const o of c.options||[]){const node=make('p',[o.brand,o.model].filter(Boolean).join(' '),'muted');$('options').append(node)}
  if(!(c.options||[]).length)$('options').append(make('p','Нет сохранённых кандидатов.','muted'));
  document.querySelectorAll('[data-label]').forEach(b=>{b.classList.toggle('selected',b.dataset.label===c.label);b.setAttribute('aria-pressed',String(b.dataset.label===c.label))});
- $('ruleArea').hidden=!(state.owner&&c.supplier_id&&c.target_model_id&&['same_variant','same_model'].includes(c.label));resetRule();
+ $('ruleArea').hidden=!(state.owner&&c.supplier_id&&c.target_model_id&&['same_variant','same_model'].includes(c.label)&&!(c.label==='same_variant'&&c.quality?.conflicts?.length));resetRule();
+}
+function referenceLabel(q){return ({saved_catalog:'Название из сохранённой сверки',current_catalog:'Название из текущего справочника',saved_shop:'Сохранённое название MobiStore',draft_model:'Черновая модель'})[q.reference_source]||'Эталонное название'}
+function discrepancy(f){return f.label+': '+f.target+' ↔ '+f.supplier}
+function renderQuality(c){
+ const root=$('qualityBox'),q=c.quality;root.replaceChildren();root.hidden=!q;if(!q)return;
+ root.className='quality-box'+(q.conflicts.length?' conflict':'');
+ root.append(make('strong',q.conflicts.length?'Обнаружены явные различия':'Проверка характеристик'));
+ root.append(make('p',referenceLabel(q)+': '+q.reference_title,'muted'));
+ for(const f of q.conflicts)root.append(make('p',discrepancy(f),'error'));
+ for(const f of q.warnings)root.append(make('p','Требует уточнения: '+discrepancy(f),'muted'));
+ if(q.conflicts.length)root.append(make('p','Нельзя отметить ту же модификацию. Выбери другую модификацию или уточни данные.','note'));
+ else root.append(make('p',q.comparable.length?'Явных технических конфликтов не найдено. Это не доказательство совпадения.':'Недостаточно явно сопоставимых характеристик.','note'));
 }
 async function loadQueue(){const keep=card()?.key;state=await api('queue');text('role',state.owner?'Владелец · решения и правила':'Менеджер · проверка карточек');$('app').hidden=false;selectOptions('category',state.cards.map(c=>c.category));selectOptions('supplier',state.cards.map(c=>c.supplier));selectOptions('reason',state.cards.map(c=>c.legacy_reason));filter(keep)}
 async function decide(label){const c=card();if(!c)return;await work(async()=>{const result=await api('decide',{run_id:state.run_id,index:c.index,key:c.key,label,revision:c.revision});Object.assign(c,result);const old=index;if($('label').value&&$('label').value!==label){filter();index=Math.min(old,Math.max(0,filtered.length-1));render()}else render();notify(label==='pending'?'Возвращено на проверку.':'Решение сохранено.');})}
@@ -54,6 +67,35 @@ function ratio(n,total){return total?String(Math.round(n*1000/total)/10).replace
 function countLine(root,title,n,total){
  const node=make('div','','analysis-line');node.append(make('span',title),make('strong',n+' · '+ratio(n,total)));
  const progress=make('div','','progress'),bar=make('div','');bar.style.width=(total?Math.min(100,n*100/total):0)+'%';progress.append(bar);node.append(progress);root.append(node)
+}
+const buckets={conflict:'Явное техническое различие',identity_review:'Проверить распознавание (доставка 0–2 дня)',commercial_stage:'Коммерческий этап по старой сверке',delivery_slow:'Доставка более 2 дней',delivery_unknown:'Срок доставки не указан',unknown_stage:'Причина не определена'};
+function openQualityCase(key){
+ if(busy)return;
+ const c=state.cards.find(x=>x.key===key);
+ if(!c){notify('Пара относится к другой сохранённой выборке. Она доступна здесь для анализа.',true);return}
+ for(const id of ['search','category','supplier','reason','label'])$(id).value='';
+ index=0;filter(key);openTab('queue');$('card').scrollIntoView({block:'start',behavior:'smooth'});
+}
+function renderQualityAnalytics(q){
+ const count=q.counts||{},total=count.same_variant||0;
+ text('qualityScope','Пары, отмеченные как «та же модификация»: '+total+' · с явными различиями: '+(count.conflicting||0)+' · без сопоставимых полей: '+(count.no_comparable_fields||0));
+ const root=$('qualityCounts');root.replaceChildren();
+ for(const [k,v] of Object.entries(buckets))countLine(root,v,count['bucket_'+k]||0,total);
+ root.append(make('p','Предупреждения без явного конфликта: '+(count.warning_only||0),'muted'));
+ const conflicts=$('qualityConflicts'),examples=$('qualityExamples'),reasonRoot=$('qualityReasons');
+ conflicts.replaceChildren();examples.replaceChildren();reasonRoot.replaceChildren();
+ for(const r of q.reasons||[])listRecord(reasonRoot,r.reason,Object.entries(r.counts).map(([k,n])=>(buckets[k]||k)+': '+n));
+ const disputed=(q.examples||[]).filter(e=>e.bucket==='conflict');
+ if(!disputed.length)conflicts.append(make('p','В доступных проверках явных различий не найдено.','muted'));
+ for(const e of disputed){
+  const node=listRecord(conflicts,e.target||'—',[e.supplier+' · '+e.name,referenceLabel(e.quality)+': '+e.quality.reference_title,...e.quality.conflicts.map(discrepancy)]);
+  if(state.cards.some(c=>c.key===e.key)){const b=make('button','Перепроверить карточку');b.addEventListener('click',()=>openQualityCase(e.key));node.append(b)}
+ }
+ for(const e of (q.examples||[]).filter(e=>e.bucket!=='conflict')){
+  const node=listRecord(examples,e.target||'—',[e.supplier+' · '+e.name,buckets[e.bucket]||e.bucket,'Старый отказ: '+(e.legacy_reason||'—')+' · доставка: '+(e.days==null?'не указана':e.days+' дн.')]);
+  if(state.cards.some(c=>c.key===e.key)){const b=make('button','Открыть карточку');b.addEventListener('click',()=>openQualityCase(e.key));node.append(b)}
+ }
+ if(q.examples_total>(q.examples||[]).length)examples.append(make('p','Показаны только первые '+q.examples.length+' из '+q.examples_total+' пар.','muted'));
 }
 function renderBreakdown(id,groups){
  const root=$(id);root.replaceChildren();
@@ -73,9 +115,10 @@ async function loadAnalytics(){
  countLine(retrieval,'Другая модель: цель в топ-8',r.negative_in_top8||0,r.negative||0);
  retrieval.append(make('p','Подтверждённых пар одной модели: '+positive+'; разных моделей: '+(r.negative||0)+'. Для '+(r.positive_status_unknown||0)+' положительных пар статус поиска неизвестен.','muted'));
  renderBreakdown('analysisCategories',s.categories);renderBreakdown('analysisSuppliers',s.suppliers);renderBreakdown('analysisReasons',s.reasons);
+ if(result.quality)renderQualityAnalytics(result.quality);
  const pRoot=$('proposalList');pRoot.replaceChildren();
  const blocked=result.blocked||{};
- text('proposalScope',s.limited?'Предложения отключены: превышен безопасный предел анализа.':'Предложений: '+result.proposals.length+' · исключено знакомых/неоднозначных фрагментов: '+(blocked.not_novel||0)+' · характеристик в названиях: '+(blocked.variant_noise||0)+' · конфликтующих: '+(blocked.review_conflict||0)+' · пересечений с правилами: '+(blocked.existing_rule||0)+' · скрыто: '+(blocked.dismissed||0));
+ text('proposalScope',s.limited?'Предложения отключены: превышен безопасный предел анализа.':'Предложений: '+result.proposals.length+' · исключено знакомых/неоднозначных фрагментов: '+(blocked.not_novel||0)+' · характеристик в названиях: '+(blocked.variant_noise||0)+' · конфликтующих: '+(blocked.review_conflict||0)+' · пересечений с правилами: '+(blocked.existing_rule||0)+' · скрыто: '+(blocked.dismissed||0)+' · исключено пар с техническим конфликтом: '+(blocked.quality_conflict||0));
  if(!result.proposals.length)pRoot.append(make('p','Нет достаточно обоснованных новых связей. Это нормально: проверенные решения сохранены.','muted'));
  const kinds={generation:'Поколение / альтернативное обозначение',color:'Цвет',model_alias:'Альтернативное название модели'};
  for(const [type,heading] of Object.entries(kinds)){

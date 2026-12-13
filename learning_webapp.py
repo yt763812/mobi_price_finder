@@ -61,7 +61,8 @@ def cards(run,ids):
         result.append(dict(index=i,key=case_key(e,sid),supplier_id=sid,
             **{k:e.get(k) for k in ('name','supplier','target','target_color','category',
                 'scope','pid','target_model_id','legacy_reason','status','days')},
-            options=e.get('options',[])[:3],trace=e.get('trace',{}),official_title=e.get('official_title')))
+            options=e.get('options',[])[:3],trace=e.get('trace',{}),official_title=e.get('official_title'),
+            failure_stage=e.get('failure_stage'),example_price=e.get('example_price'),example_currency=e.get('example_currency')))
     return result
 
 

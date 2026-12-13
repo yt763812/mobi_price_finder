@@ -53,6 +53,8 @@ def explicit(text,category):
     result={}
     if cat in MEMORY_CATEGORIES:
         ram,storage=memory(t)
+        # Single explicit laptop capacity may describe RAM, not storage.
+        if cat in ('ноутбуки','laptops') and ram is None:storage=None
         if ram is not None:result['ram']=ram
         if storage is not None:result['storage']=storage
     if cat in TABLET_CATEGORIES:
