@@ -121,9 +121,10 @@ def color_rewrite(t,offer,rule):
     return dict(offer,original_name=name[:m.start()]+t['color']+name[m.end():])
 
 
-def evaluate(t,offer,rate,learned,*,review=None,rule=None):
+def evaluate(t,offer,rate,learned,*,review=None,rule=None,facts=None,fact_only=False):
     blocked=physical_check(t,offer)
     if blocked:return blocked,None
+    if facts and facts.palette_conflict(t,offer['original_name']):return 'manufacturer_color_conflict',None
     days=offer.get('delivery_workdays')
     if days is None or not 0<=days<=2:return 'delivery',None
     p=pricing.purchase(offer,rate)
@@ -136,6 +137,18 @@ def evaluate(t,offer,rate,learned,*,review=None,rule=None):
         changed=color_rewrite(t,offer,rule)
         if changed and not pricing.offer_mismatch(changed,t['model'],t['color'],t['category'],t['lookup'],learned=learned):
             kind='color_rule_verified'
+    used_facts=[]
+    if facts and reason is not None:
+        changed,used,matched=facts.transform(t,offer['original_name'])
+        if changed:
+            probe=dict(offer,original_name=changed)
+            if not physical_check(t,probe) and pricing.offer_mismatch(probe,t['model'],t['color'],t['category'],t['lookup'],learned=learned) is None:
+                kind='manufacturer_verified';used_facts=used
+        if not used_facts and matched:
+            used_facts=matched
+            if fact_only:kind='manufacturer_review'
+    if fact_only and kind not in ('strict_verified','manufacturer_verified','manufacturer_review'):
+        return 'fact_no_match',None
     # Quote always retains raw live original title/price, never edited title.
     data=dict(kind=kind,model=t['model'],color=t['color'],category=t['category'],
               product_id=str(t['lookup']['product_id']),supplier=offer['supplier_name'],
@@ -143,7 +156,8 @@ def evaluate(t,offer,rate,learned,*,review=None,rule=None):
               cost_byn=q['cost_byn'],recommended_byn=q['recommended_byn'],
               old_stage=t['legacy_stage'],legacy_reason=reason,
               case_key=review['case_key'] if review else None,
-              rule_id=rule['id'] if rule else None)
+              rule_id=rule['id'] if rule else None,
+              facts=[dict(id=f['id'],field=f['field'],value=f['value'],source_url=f['source_url']) for f in used_facts])
     return kind,data
 
 
@@ -164,13 +178,23 @@ def run(sheets,rate,learned,connect):
     with connect() as conn:
         knowledge.prepare(conn)
         reviews,rules=load(conn,targets)
+    from manufacturer_facts import Facts,load as load_facts
+    facts=Facts([])
+    if os.getenv('MANUFACTURER_FACTS_ENABLED','1')=='1':
+        try:
+            fact_rows=load_facts(connect=connect)
+            facts=Facts(fact_rows)
+            counts['manufacturer_facts']=len(fact_rows)
+        except Exception as exc:
+            counts['manufacturer_fact_error']=1
+            log.warning('MANUFACTURER_FACTS load: %s',type(exc).__name__)
     counts['review_limit']=int(len(reviews)>MAX_REVIEWS)
     counts['active_rules']=len(rules)
     best={}
-    priority={'strict_verified':0,'color_rule_verified':1,'reviewed_quote':2,'rule_review':3}
+    priority={'strict_verified':0,'manufacturer_verified':1,'color_rule_verified':2,'reviewed_quote':3,'manufacturer_review':4,'rule_review':5}
     def add(k,t,offer,**proof):
         counts['offers_checked']+=1
-        status,result=evaluate(t,offer,rate,learned,**proof)
+        status,result=evaluate(t,offer,rate,learned,facts=facts,**proof)
         counts[status]+=1
         if not result:return
         old=best.get(k)
@@ -229,6 +253,31 @@ def run(sheets,rate,learned,connect):
             for k,t in by_model[rule['model_id']]:
                 if expired():break
                 add(k,t,offer,rule=rule)
+    # Separate bounded pass over confirmed literal manufacturer selectors,
+    # including cards outside the human review sample. No million-row scan.
+    fact_start=time.monotonic()
+    fact_groups=defaultdict(dict)
+    for k,t in targets.items():
+        for f in facts.scoped(t):
+            if f['mode']=='palette':continue
+            for selector in f['selectors']:
+                fact_groups[selector][k]=t
+    counts['manufacturer_selectors']=len(fact_groups)
+    for selector,group in list(fact_groups.items())[:24]:
+        if time.monotonic()-fact_start>=25:
+            counts['manufacturer_time_limit']=1;break
+        escaped=selector.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+        try:offers=query(connect,RULE_SQL,(0,0,'%'+escaped+'%',MAX_OFFERS+1))
+        except Exception as exc:
+            counts['manufacturer_query_errors']+=1
+            log.warning('MANUFACTURER_FACTS query: %s',type(exc).__name__);continue
+        if len(offers)>MAX_OFFERS:counts['manufacturer_offer_limit']+=1
+        for offer in offers[:MAX_OFFERS]:
+            for k,t in group.items():
+                if time.monotonic()-fact_start>=25:break
+                if facts.matched(t,offer['original_name']):
+                    add(k,t,offer,fact_only=True)
+    counts['manufacturer_selector_limit']=int(len(fact_groups)>24)
     totals=Counter(v['kind'] for v in best.values())
     result=sorted(best.values(),key=lambda x:(priority[x['kind']],Decimal(x['cost_byn']),x['product_id']))
     return dict(targets=len(targets),counts=dict(counts),cards=dict(totals),examples=result[:20],

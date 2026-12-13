@@ -10,6 +10,7 @@ import catalog_profiles as profiles
 import canonical_catalog as canonical
 import supplier_recognition as recognition
 import catalog_knowledge as knowledge
+import manufacturer_facts as manufacturer
 
 log=logging.getLogger(__name__)
 PAGE=12
@@ -31,6 +32,7 @@ def panel_keyboard():
         [InlineKeyboardButton('🧩 Модели и модификации',callback_data='cat:models')],
         [InlineKeyboardButton('🔬 Распознавание поставщиков',callback_data='cat:recognition')],
         [InlineKeyboardButton('🧠 База знаний и обучение',callback_data='cat:learning')],
+        [InlineKeyboardButton('🏭 Технические факты производителей',callback_data='cat:facts:0')],
     ])
 
 
@@ -327,6 +329,39 @@ def register(app, allowed, is_owner):
             log.warning('Knowledge revoke failed: %s',type(exc).__name__)
             await update.effective_message.reply_text('Не удалось отозвать правило.')
 
+    async def fact_command(update,context):
+        if not allowed(update) or not private(update) or not is_owner(update):
+            await update.effective_message.reply_text('🔒 Изменять факты может только владелец.')
+            return
+        msg=update.effective_message
+        raw=(msg.text or '').split(maxsplit=1)
+        if len(raw)<2:
+            await msg.reply_text('Формат /catalog_fact JSON. Поля: kind, model, source_model, selectors, field, value, mode, replacement, source_url, evidence. Вносить только проверенные факты.')
+            return
+        try:
+            if len(raw[1])>3500:raise ValueError('Слишком длинная запись.')
+            fact_id=await asyncio.to_thread(manufacturer.accept,json.loads(raw[1]),update.effective_user.id)
+            await msg.reply_text(f'Факт #{fact_id} сохранён. Только теневая проверка; публикации нет.')
+        except ValueError as exc:
+            await msg.reply_text(str(exc)[:300])
+        except Exception as exc:
+            log.warning('Manufacturer fact save: %s',type(exc).__name__)
+            await msg.reply_text('Не удалось сохранить факт.')
+
+    async def fact_revoke(update,context):
+        if not allowed(update) or not private(update) or not is_owner(update):
+            await update.effective_message.reply_text('🔒 Нет доступа.')
+            return
+        try:
+            fact_id=int(context.args[0])
+            await asyncio.to_thread(manufacturer.revoke,fact_id,update.effective_user.id)
+            await update.effective_message.reply_text(f'Факт #{fact_id} отозван.')
+        except (ValueError,IndexError):
+            await update.effective_message.reply_text('Используй /catalog_fact_revoke ID активного факта.')
+        except Exception as exc:
+            log.warning('Manufacturer fact revoke: %s',type(exc).__name__)
+            await update.effective_message.reply_text('Не удалось отозвать факт.')
+
     async def callback(update,context):
         query=update.callback_query
         if not allowed(update) or not private(update):
@@ -424,6 +459,24 @@ def register(app, allowed, is_owner):
                     f"Псевдонимов моделей: {data['aliases']}\nСвязей характеристик: {data['attributes']}\n"
                     f"Отозвано: {data['revoked']}\nТолько диагностика. Старое обучение цветам в /onliner не изменено.",
                     reply_markup=knowledge_keyboard())
+            elif kind=='facts' and len(action)==3:
+                offset=int(action[2])
+                data=await asyncio.to_thread(manufacturer.overview,offset)
+                lines=[f"🏭 Технические факты · активных {data['active']}",
+                       'Сведения производителей, а не подтверждённые закупки.']
+                rows=data['rows']
+                for r in rows[:5]:
+                    f=r['data']
+                    lines.append(f"#{r['id']} · {'активно' if r['active'] else 'отозвано'} · {short(f['model'],100)}\n"
+                                 f"{f['field']}: {short(f['value'],160)} · {f['mode']}\n"
+                                 f"{short(', '.join(f['selectors']),160)}\n{f['source_url']}")
+                if not rows:lines.append('Факты появятся после первой теневой сверки.')
+                nav=[]
+                if offset:nav.append(InlineKeyboardButton('◀️',callback_data=f'cat:facts:{max(0,offset-5)}'))
+                if len(rows)>5:nav.append(InlineKeyboardButton('▶️',callback_data=f'cat:facts:{offset+5}'))
+                keyboard=([nav] if nav else [])+[[InlineKeyboardButton('⬅️ Справочник',callback_data='cat:home')]]
+                if is_owner(update):lines.append('Добавить: /catalog_fact JSON; отозвать: /catalog_fact_revoke ID.')
+                await message.reply_text('\n\n'.join(lines)[:3900],reply_markup=InlineKeyboardMarkup(keyboard),disable_web_page_preview=True)
             elif kind=='khelp':
                 await message.reply_text('Сначала проверь реальное соответствие модели, а не только похожее название.\n'
                     'Владелец сохраняет подтверждённый псевдоним:\n'
@@ -474,4 +527,6 @@ def register(app, allowed, is_owner):
     app.add_handler(CommandHandler('catalog_match',match))
     app.add_handler(CommandHandler('catalog_rule',rule))
     app.add_handler(CommandHandler('catalog_revoke',revoke_rule))
+    app.add_handler(CommandHandler('catalog_fact',fact_command))
+    app.add_handler(CommandHandler('catalog_fact_revoke',fact_revoke))
     app.add_handler(CallbackQueryHandler(callback,pattern=r'^cat:'))

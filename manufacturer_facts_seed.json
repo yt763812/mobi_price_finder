@@ -1,0 +1,153 @@
+[
+  {
+    "key": "apple-iphone16-a3286",
+    "data": {
+      "kind": "smartphone",
+      "model": "Apple iPhone 16",
+      "source_model": "iPhone 16",
+      "selectors": [
+        "A3286",
+        "А3286"
+      ],
+      "field": "sim",
+      "value": "physical",
+      "mode": "append",
+      "replacement": "",
+      "source_url": "https://support.apple.com/en-us/108044",
+      "evidence": "Apple identifies A3286 as iPhone 16 sold outside the US and documents the physical nano-SIM tray."
+    }
+  },
+  {
+    "key": "apple-airpods-max-2024",
+    "data": {
+      "kind": "headphones",
+      "model": "Apple AirPods Max (с разъёмом USB Type-C)",
+      "source_model": "AirPods Max",
+      "selectors": [
+        "AirPods Max (2024)",
+        "AirPods Max 2024"
+      ],
+      "field": "connector",
+      "value": "usb-c",
+      "mode": "replace",
+      "replacement": "AirPods Max (с разъёмом USB Type-C)",
+      "source_url": "https://support.apple.com/en-us/109525",
+      "evidence": "Apple identifies the 2024 AirPods Max first-generation USB-C model as A3184."
+    }
+  },
+  {
+    "key": "oneplus-watch-lite-opwwe262",
+    "data": {
+      "kind": "watch",
+      "model": "OnePlus Watch Lite",
+      "source_model": "OnePlus Watch Lite",
+      "selectors": [
+        "OPWWE262"
+      ],
+      "field": "model_code",
+      "value": "OPWWE262",
+      "mode": "replace",
+      "replacement": "",
+      "source_url": "https://www.oneplus.com/uk/pstisoc",
+      "evidence": "OnePlus UK compliance page explicitly lists Watch Lite with model number OPWWE262."
+    }
+  },
+  {
+    "key": "realme-16-pro-plus-radio",
+    "data": {
+      "kind": "smartphone",
+      "model": "Realme 16 Pro+ 5G",
+      "source_model": "Realme 16 Pro+",
+      "selectors": [
+        "Realme 16 Pro+"
+      ],
+      "field": "radio",
+      "value": "5g",
+      "mode": "append",
+      "replacement": "",
+      "source_url": "https://www.realme.com/eu/realme-16-pro-plus-5g/specs",
+      "evidence": "Manufacturer specifies 5G NR support for Realme 16 Pro+ 5G. Color and other specifications remain separate."
+    }
+  },
+  {
+    "key": "apple-ipad-pro11-m5-year",
+    "data": {
+      "kind": "tablet",
+      "model": "Apple iPad Pro 11\" 2025",
+      "source_model": "iPad Pro 11",
+      "selectors": [
+        "iPad Pro 11 M5",
+        "iPad Pro 11\" M5",
+        "iPad Pro 11” M5",
+        "iPad Pro 11″ M5"
+      ],
+      "field": "generation",
+      "value": "2025",
+      "mode": "replace",
+      "replacement": "iPad Pro 11\" 2025",
+      "source_url": "https://support.apple.com/en-euro/125406",
+      "evidence": "Apple specifies introduction year 2025 for the 11-inch iPad Pro (M5). No inference about storage from a bare number."
+    }
+  },
+  {
+    "key": "apple-ipad-mdwl4lla",
+    "data": {
+      "kind": "tablet",
+      "model": "Apple iPad Pro 11\" 2025",
+      "source_model": "iPad Pro 11",
+      "selectors": [
+        "MDWL4LL/A"
+      ],
+      "field": "sku",
+      "value": {
+        "storage_gb": 256,
+        "connectivity": "wifi",
+        "color": "silver",
+        "glass": "standard"
+      },
+      "mode": "evidence",
+      "replacement": "",
+      "source_url": "https://www.apple.com/education/purchase/contracts/docs/NASPO_PSS_Apple_Branded.pdf#page=4",
+      "evidence": "Full part number MDWL4LL/A is listed as 11-inch iPad Pro Wi-Fi 256GB, standard glass, Silver. A shortened code is not an exact part number."
+    }
+  },
+  {
+    "key": "apple-iphone16plus-palette",
+    "data": {
+      "kind": "smartphone",
+      "model": "Apple iPhone 16 Plus",
+      "source_model": "iPhone 16 Plus",
+      "selectors": [],
+      "field": "color",
+      "value": [
+        "black",
+        "white",
+        "pink",
+        "teal",
+        "ultramarine"
+      ],
+      "mode": "palette",
+      "replacement": "",
+      "source_url": "https://support.apple.com/en-us/108044",
+      "evidence": "Apple lists Black, White, Pink, Teal and Ultramarine as distinct factory colors."
+    }
+  },
+  {
+    "key": "samsung-tab-a11-palette",
+    "data": {
+      "kind": "tablet",
+      "model": "Samsung Galaxy Tab A11",
+      "source_model": "Galaxy Tab A11",
+      "selectors": [],
+      "field": "color",
+      "value": [
+        "gray",
+        "silver"
+      ],
+      "mode": "palette",
+      "replacement": "",
+      "source_url": "https://www.samsung.com/nl/tablets/galaxy-tab-a/galaxy-tab-a11-silver-64gb-wifi-sm-x130nzsaeub/",
+      "evidence": "Samsung explicitly offers Gray and Silver as distinct factory finishes."
+    }
+  }
+]

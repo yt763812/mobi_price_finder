@@ -257,6 +257,8 @@ async def callback(update,context):
             elif shadow:
                 names={'strict_verified':'Прошли обычную проверку вне прежнего отбора',
                        'color_rule_verified':'Прошли проверку после подтверждённой цветовой связи',
+                       'manufacturer_verified':'Прошли строгую проверку после технического факта',
+                       'manufacturer_review':'Технический факт найден, но модиффикация ещё не подтверждена',
                        'reviewed_quote':'Цена по ранее проверенной паре; нужна повторная проверка',
                        'rule_review':'Найдены по правилу; модификация не подтверждена'}
                 cards=shadow.get('cards',{})
@@ -274,7 +276,8 @@ async def callback(update,context):
                         lines.append(f"{e['model']} · {e['color']} · ID {e['product_id']}\n"
                                      f"{e['supplier']}: {e['name']}\n"
                                      f"Закупка: {e['cost_byn']} BYN; расчёт продажи: {e['recommended_byn']} BYN\n"
-                                     f"{names.get(e['kind'],e['kind'])}; старый отказ: {e.get('legacy_reason') or 'не найден в отборе'}")
+                                     f"{names.get(e['kind'],e['kind'])}; старый отказ: {e.get('legacy_reason') or 'не найден в отборе'}"
+                                     + ''.join(f"\nФакт #{f['id']}: {f['field']} = {f['value']}" for f in e.get('facts',[])[:3]))
                     await query.message.reply_text('\n\n'.join(lines)[:3900])
                 if shadow.get('examples_total',0)>len(examples):
                     await query.message.reply_text(f"Показано {len(examples)} из {shadow['examples_total']} товаров.")
