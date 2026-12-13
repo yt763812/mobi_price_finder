@@ -1,0 +1,70 @@
+"""Conservative SQL prefilter for already indexed discovery data.
+
+Keep the old parser fingerprint unchanged: this module only changes transport.
+Missing or structurally questionable cache entries are always retained.
+The existing Python exact key and ordered subsequence tests still run.
+"""
+import os
+from . import supplier_index as si
+
+# Every exact-key hit needs the cached model key. Every prefix hit needs
+# the first token of at least one normalized name. No other rule is used.
+# Use CASE for array operations: SQL need not short-circuit OR predicates.
+FILTER_SQL=si.INDEX_SQL+"""
+ AND (
+  d.name_hash IS NULL OR
+  CASE WHEN jsonb_typeof(d.payload)='object'
+       AND d.payload ? 'variant'
+       AND jsonb_typeof(d.payload->'names')='array'
+  THEN CASE WHEN jsonb_array_length(d.payload->'names') BETWEEN 1 AND 2
+             AND jsonb_typeof(d.payload->'names'->0)='string'
+             AND (jsonb_array_length(d.payload->'names')=1 OR jsonb_typeof(d.payload->'names'->1)='string')
+             AND (
+                 (d.payload->'variant'='null'::jsonb AND d.model_key IS NULL)
+                 OR (jsonb_typeof(d.payload->'variant')='object'
+                     AND d.payload->'variant' ?& ARRAY['model','storage','color','year','sim','network']
+                     AND jsonb_typeof(d.payload->'variant'->'model')='string'
+                     AND d.model_key IS NOT NULL AND d.model_key<>''
+                     AND d.model_key=d.payload->'variant'->>'model')
+             )
+       THEN COALESCE(d.model_key=ANY(%s::text[]),false)
+            OR COALESCE(split_part(d.payload->'names'->>0,' ',1)=ANY(%s::text[]),false)
+            OR COALESCE(split_part(d.payload->'names'->>1,' ',1)=ANY(%s::text[]),false)
+       ELSE true END
+  ELSE true END
+ )"""
+
+
+def enabled():
+    return os.getenv('SUPPLIER_INDEX_SQL_FILTER','1')=='1'
+
+
+class FilteredDiscovery(si.Discovery):
+    def __init__(self,connect,*,active=False,model_keys=(),first_words=()):
+        super().__init__(connect,active=active)
+        self.model_keys=sorted(set(model_keys))
+        self.first_words=sorted(set(first_words))
+        self.filtered=self.active and enabled()
+        self.stats['sql_filter']=self.filtered
+        if self.filtered:
+            self.stats['mode']='indexed_filtered'
+            self.stats['filter_models']=len(self.model_keys)
+            self.stats['filter_first_words']=len(self.first_words)
+
+    def query(self,cur):
+        if self.active and self.filtered:
+            cur.execute(FILTER_SQL,(self.parser_version,self.model_keys,self.first_words,self.first_words))
+        else:
+            super().query(cur)
+
+    def disable_read(self):
+        super().disable_read()
+        self.stats['sql_filter']=False
+
+    def finish(self):
+        result=super().finish()
+        if result['sql_filter']:
+            # This denominator covers transported eligible rows, NOT all
+            # fresh offers. Never compare directly to full-scan hit_pct.
+            result['hit_pct_scope']='transferred_eligible'
+        return result

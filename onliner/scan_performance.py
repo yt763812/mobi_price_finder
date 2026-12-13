@@ -51,6 +51,9 @@ class ModelPrefixIndex:
         group = self._by_first_second.setdefault(tokens[0], {})
         group.setdefault(tokens[1], {}).setdefault(tokens, set()).add(index)
 
+    def first_words(self):
+        return tuple(self._by_first_second)
+
     def find(self, normalized):
         words = normalized.split()
         if len(words) < 2:

@@ -356,8 +356,12 @@ def _annotate(sheets, *, combined=False):
     fast_model_suppliers=defaultdict(set)
     confirmed_examples=defaultdict(dict)
     preliminary_rows=pricing_rows=0
-    from .supplier_index import Discovery, enabled as discovery_enabled
-    discovery=Discovery(connect,active=combined and discovery_enabled())
+    from .supplier_index import enabled as discovery_enabled
+    from .supplier_prefilter import FilteredDiscovery
+    model_keys=set(index)
+    if combined:model_keys.update(availability_index.index)
+    discovery=FilteredDiscovery(connect,active=combined and discovery_enabled(),
+                                model_keys=model_keys,first_words=model_prefixes.first_words())
     progress=ScanProgress('SUPPLIER_SCAN' if combined else 'PRICING')
     # Even without a currency rate or exact IDs, availability must still run.
     if (combined and targets) or (rows and rate_ok):
@@ -476,8 +480,18 @@ def _annotate(sheets, *, combined=False):
             row.append(result)
     pricing_stats=dict(Counter(results[id(row)]['status'] for row in rows))
     if combined:
-        return {'availability':availability_stats,'pricing':pricing_stats,
-                'supplier_index':index_stats,'supplier_scan':{**progress.snapshot(),'passes':1 if progress.rows else 0,
+        scan_stats=progress.snapshot()
+        shadow={}
+        from . import procurement_shadow
+        if procurement_shadow.enabled():
+            try:
+                shadow=procurement_shadow.run(sheets,rate,learned,connect)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning('PROCUREMENT_SHADOW failed: %s',type(exc).__name__)
+                shadow={'error':type(exc).__name__}
+        return {'availability':availability_stats,'pricing':pricing_stats,'procurement_shadow':shadow,
+                'supplier_index':index_stats,'supplier_scan':{**scan_stats,'passes':1 if progress.rows else 0,
                                  'preliminary_matched_rows':preliminary_rows,
                                  'pricing_candidate_rows':pricing_rows}}
     return pricing_stats
