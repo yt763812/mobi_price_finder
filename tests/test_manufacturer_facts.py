@@ -65,3 +65,16 @@ class ManufacturerFactsTests(unittest.TestCase):
         row={k:v for k,v in self.rows[0].items() if k!='id'}
         with self.assertRaises(ValueError):mf.validate(dict(row,source_url='http://example.org'))
         with self.assertRaises(ValueError):mf.validate(dict(row,field='storage'))
+
+
+    def test_manufacturer_palette_accepts_distinct_marketing_labels(self):
+        for color in ('полуночный','звездный свет','оранжевый'):
+            t=self.target('Apple AirPods Max (с разъёмом USB Type-C)',color,'Наушники')
+            self.assertTrue(self.facts.palette_conflict(t,'AirPods Max (2024) Blue'))
+        t=self.target('Apple AirPods Max (с разъёмом USB Type-C)','синий','Наушники')
+        self.assertFalse(self.facts.palette_conflict(t,'AirPods Max (2024) Blue'))
+        self.assertTrue(self.facts.palette_conflict(t,'AirPods Max (2024) Midnight'))
+        self.assertTrue(self.facts.palette_conflict(t,'AirPods Max (2024) Blue Orange'))
+        data={k:v for k,v in self.rows[-1].items() if k!='id'}
+        with self.assertRaises(ValueError):
+            mf.validate(dict(data,value={'midnight':['blue'],'blue':['blue']}))

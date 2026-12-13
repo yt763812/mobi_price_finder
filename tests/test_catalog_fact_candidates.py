@@ -14,6 +14,7 @@ class CatalogTechnicalTests(unittest.TestCase):
         self.assertIn('SM-X130',codes)
         self.assertNotIn('128GB',codes)
         self.assertNotIn('64GB',codes)
+        self.assertNotIn('4/64GB',codes)
         self.assertEqual(fields['connectivity'],'Wi-Fi')
 
     def test_labelled_code_and_multiple_measurements_preserved(self):

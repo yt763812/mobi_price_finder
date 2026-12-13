@@ -44,11 +44,32 @@ def validate(data):
     value=out['value']
     if out['mode']=='palette':
         from product_matching import known_color_key
-        if out['field']!='color' or sels or out['replacement'] or not isinstance(value,list) or not 2<=len(value)<=30:
-            raise ValueError('Палитра: список заводских цветов.')
-        if any(not isinstance(x,str) or not known_color_key(x) for x in value):
-            raise ValueError('Палитра содержит неизвестный цвет.')
-        out['value']=sorted({known_color_key(x) for x in value})
+        if out['field']!='color' or sels or out['replacement'] or not isinstance(value,(list,dict)) or not 2<=len(value)<=30:
+            raise ValueError('Палитра: список или словарь заводских цветов.')
+        if isinstance(value,list):
+            if any(not isinstance(x,str) or not known_color_key(x) for x in value):
+                raise ValueError('Палитра содержит неизвестный цвет.')
+            out['value']=sorted({known_color_key(x) for x in value})
+        else:
+            # Manufacturer-specific labels are data. Preserve their distinct
+            # identities rather than force a generic blue/black equivalence.
+            from onliner.comparison import nrm
+            seen={}
+            palette={}
+            for key,aliases in value.items():
+                if not isinstance(key,str) or not 2<=len(key.strip())<=60 or not isinstance(aliases,list) or not 1<=len(aliases)<=12:
+                    raise ValueError('Некорректная заводская расцветка.')
+                canonical=nrm(key)
+                if not canonical or canonical in palette:raise ValueError('Повтор цвета.')
+                if any(not isinstance(x,str) or not 2<=len(x.strip())<=60 for x in aliases):
+                    raise ValueError('Некорректное обозначение цвета.')
+                terms=sorted({nrm(x) for x in [key,*aliases]})
+                if not all(terms):raise ValueError('Пустое обозначение цвета.')
+                for term in terms:
+                    if term in seen and seen[term]!=canonical:raise ValueError('Одно название у двух заводских цветов.')
+                    seen[term]=canonical
+                palette[canonical]=terms
+            out['value']=palette
         if len(out['value'])<2:raise ValueError('Нужно не менее двух разных цветов.')
     elif not isinstance(value,(str,int,dict)) or isinstance(value,bool) or len(json.dumps(value,ensure_ascii=False))>800:
         raise ValueError('Некорректное значение характеристики.')
@@ -160,8 +181,28 @@ class Facts:
         from onliner.learning import supplier_color
         actual=known_color_key(supplier_color(name))
         wanted=known_color_key(t['color'])
-        if not actual or not wanted or actual==wanted:return False
-        return any(r['mode']=='palette' and {actual,wanted}<=set(r['value']) for r in self.scoped(t))
+        from onliner.comparison import nrm
+        for r in self.scoped(t):
+            if r['mode']!='palette':continue
+            palette=r['value']
+            if isinstance(palette,list):
+                if actual and wanted and actual!=wanted and {actual,wanted}<=set(palette):
+                    return True
+                continue
+            terms={alias:k for k,aliases in palette.items() for alias in aliases}
+            expected=terms.get(nrm(t['color']))
+            if not expected:continue
+            normalized=nrm(name)
+            spans=[]
+            # Prefer the longest explicit phrase, never identify light blue as
+            # blue just because it is a substring of a longer defined color.
+            for alias in sorted(terms,key=lambda a:(-len(a),a)):
+                for m in pattern(alias).finditer(normalized):
+                    if not any(m.start()<end and m.end()>start for start,end,_ in spans):
+                        spans.append((m.start(),m.end(),terms[alias]))
+            found={k for _,_,k in spans}
+            if found and found!={expected}:return True
+        return False
 
     def matched(self,t,name):
         from onliner import comparison as cmp

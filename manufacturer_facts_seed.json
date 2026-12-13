@@ -149,5 +149,43 @@
       "source_url": "https://www.samsung.com/nl/tablets/galaxy-tab-a/galaxy-tab-a11-silver-64gb-wifi-sm-x130nzsaeub/",
       "evidence": "Samsung explicitly offers Gray and Silver as distinct factory finishes."
     }
+  },
+  {
+    "key": "apple-airpods-max-usbc-palette",
+    "data": {
+      "kind": "headphones",
+      "model": "Apple AirPods Max (с разъёмом USB Type-C)",
+      "source_model": "AirPods Max",
+      "selectors": [],
+      "field": "color",
+      "value": {
+        "midnight": [
+          "полуночный",
+          "полуночная",
+          "темная ночь"
+        ],
+        "starlight": [
+          "звездный свет",
+          "звёздный свет",
+          "сияющая звезда"
+        ],
+        "blue": [
+          "синий",
+          "синяя"
+        ],
+        "purple": [
+          "фиолетовый",
+          "фиолетовая"
+        ],
+        "orange": [
+          "оранжевый",
+          "оранжевая"
+        ]
+      },
+      "mode": "palette",
+      "replacement": "",
+      "source_url": "https://support.apple.com/en-gb/121205",
+      "evidence": "Apple's AirPods Max 1 (USB-C) technical specifications list Midnight, Starlight, Blue, Purple and Orange as five distinct finishes. Russian labels are literal catalog translations; no broad color family equivalence."
+    }
   }
 ]

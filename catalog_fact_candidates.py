@@ -30,6 +30,7 @@ def extract(title,label,category):
         u=token.upper()
         if not any(x.isalpha() for x in u) or not any(x.isdecimal() for x in u):continue
         if re.fullmatch(r'\d+(?:GB|TB|MB|ГБ|ТБ|МАЧ|MAH|HZ|ГЦ|W|ВТ|V|MM|ММ|KG|КГ|G)',u):continue
+        if re.fullmatch(r'\d+(?:GB|ГБ)?/\d+(?:GB|TB|ГБ|ТБ|G)?',u):continue
         codes.append(u)
     fields=review_quality.explicit(raw,category)
     for k,p in UNIT_PATTERN.items():
