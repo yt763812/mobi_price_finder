@@ -138,3 +138,27 @@ class SupplierIndexPostgresTests(unittest.TestCase):
         self.assertEqual(before['pricing'],after['pricing'])
         self.assertEqual(first,second)
         self.assertLess(after['supplier_scan']['rows'],before['supplier_scan']['rows'])
+
+
+    def test_catalog_technical_observation_refresh_and_search(self):
+        import reference_catalog as rc
+        import catalog_fact_candidates as technical
+        with self.connect() as conn:
+            rc.init_schema(conn)
+            for record in (
+                rc.Reference('onliner','1/2','1','Стиральные машины','Bosch','Bosch WGG244F0BY 9 kg 230 V'),
+                rc.Reference('onliner','1/2','2','Планшеты','Samsung','Samsung Galaxy Tab SM-X130 4/64GB Wi-Fi'),
+                rc.Reference('onliner','1/2','3','Прочее','Example','Example device')):
+                conn.execute(rc.UPSERT,record.values(1))
+        first=technical.refresh(connect=self.connect)
+        self.assertEqual(first['observed'],3)
+        self.assertEqual(first['stored'],2)
+        self.assertEqual(first['with_codes'],2)
+        self.assertEqual(technical.overview(connect=self.connect)['total'],2)
+        result=technical.search('WGG244F0BY',connect=self.connect)
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0]['external_id'],'1')
+        with self.connect() as conn:
+            conn.execute(rc.UPSERT,rc.Reference('onliner','1/2','1','Стиральные машины','Bosch','Bosch device').values(2))
+        self.assertEqual(technical.refresh(connect=self.connect)['stored'],1)
+        self.assertEqual(technical.search('WGG244F0BY',connect=self.connect),[])

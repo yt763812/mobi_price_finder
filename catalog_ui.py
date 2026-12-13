@@ -11,6 +11,7 @@ import canonical_catalog as canonical
 import supplier_recognition as recognition
 import catalog_knowledge as knowledge
 import manufacturer_facts as manufacturer
+import catalog_fact_candidates as technical
 
 log=logging.getLogger(__name__)
 PAGE=12
@@ -33,6 +34,7 @@ def panel_keyboard():
         [InlineKeyboardButton('🔬 Распознавание поставщиков',callback_data='cat:recognition')],
         [InlineKeyboardButton('🧠 База знаний и обучение',callback_data='cat:learning')],
         [InlineKeyboardButton('🏭 Технические факты производителей',callback_data='cat:facts:0')],
+        [InlineKeyboardButton('📥 Технические сведения каталогов',callback_data='cat:techhints')],
     ])
 
 
@@ -329,6 +331,25 @@ def register(app, allowed, is_owner):
             log.warning('Knowledge revoke failed: %s',type(exc).__name__)
             await update.effective_message.reply_text('Не удалось отозвать правило.')
 
+    async def hints_command(update,context):
+        if not allowed(update) or not private(update):return
+        msg=update.effective_message
+        query=' '.join(context.args)
+        try:
+            rows=await asyncio.to_thread(technical.search,query)
+            lines=['📥 Наблюдения каталогов. Не подтверждённые производителем факты.']
+            for r in rows:
+                lines.append(f"{short(r['brand'],40)} · {short(r['title'],140)}\n"
+                             f"Коды: {short(', '.join(r['codes']),100)}; поля: {short(r['fields'],160)}\n"
+                             f"{r['source']} {r['scope']}/{r['external_id']} · сверка #{r['last_job_id']}")
+            if not rows:lines.append('Ничего не найдено.')
+            await msg.reply_text('\n\n'.join(lines)[:3900],reply_markup=home_keyboard())
+        except ValueError as exc:
+            await msg.reply_text(str(exc))
+        except Exception as exc:
+            log.warning('Catalog technical search: %s',type(exc).__name__)
+            await msg.reply_text('Не удалось прочитать наблюдения.')
+
     async def fact_command(update,context):
         if not allowed(update) or not private(update) or not is_owner(update):
             await update.effective_message.reply_text('🔒 Изменять факты может только владелец.')
@@ -459,6 +480,15 @@ def register(app, allowed, is_owner):
                     f"Псевдонимов моделей: {data['aliases']}\nСвязей характеристик: {data['attributes']}\n"
                     f"Отозвано: {data['revoked']}\nТолько диагностика. Старое обучение цветам в /onliner не изменено.",
                     reply_markup=knowledge_keyboard())
+            elif kind=='techhints':
+                data=await asyncio.to_thread(technical.overview)
+                lines=['📥 Технические сведения каталогов (черновые наблюдения)',
+                       f"Записей: {data['total']}; с кодами: {data['codes']}; с характеристиками: {data['fields']}",
+                       f"Брендов: {data['brands']}; категорий: {data['categories']}",
+                       'Не число подтверждённых фактов; возможны неоднозначные обозначения.']
+                lines.extend(f"{short(r['category'],80)} — {r['n']}" for r in data['groups'])
+                lines.append('Поиск: /catalog_hints код или модель. Для рабочего факта требуется источник производителя.')
+                await message.reply_text('\n'.join(lines)[:3900],reply_markup=home_keyboard())
             elif kind=='facts' and len(action)==3:
                 offset=int(action[2])
                 data=await asyncio.to_thread(manufacturer.overview,offset)
@@ -527,6 +557,7 @@ def register(app, allowed, is_owner):
     app.add_handler(CommandHandler('catalog_match',match))
     app.add_handler(CommandHandler('catalog_rule',rule))
     app.add_handler(CommandHandler('catalog_revoke',revoke_rule))
+    app.add_handler(CommandHandler('catalog_hints',hints_command))
     app.add_handler(CommandHandler('catalog_fact',fact_command))
     app.add_handler(CommandHandler('catalog_fact_revoke',fact_revoke))
     app.add_handler(CallbackQueryHandler(callback,pattern=r'^cat:'))

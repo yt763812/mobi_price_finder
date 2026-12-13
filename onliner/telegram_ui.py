@@ -280,8 +280,7 @@ async def callback(update,context):
                         lines.append(f"{e['model']} · {e['color']} · ID {e['product_id']}\n"
                                      f"{e['supplier']}: {e['name']}\n"
                                      + (f"Закупка: {e['cost_byn']} BYN; расчёт продажи: {e['recommended_byn']} BYN\n" if e['kind'] in ('strict_verified','manufacturer_verified','color_rule_verified') else 'Закупка не подтверждена.\n')
-                                     + 
-                                     f"{names.get(e['kind'],e['kind'])}; старый отказ: {e.get('legacy_reason') or 'не найден в отборе'}"
+                                     + f"{names.get(e['kind'],e['kind'])}; старый отказ: {e.get('legacy_reason') or 'не найден в отборе'}"
                                      + ''.join(f"\nФакт #{f['id']}: {f['field']} = {f['value']}" for f in e.get('facts',[])[:3]))
                     await query.message.reply_text('\n\n'.join(lines)[:3900])
                 if shadow.get('examples_total',0)>len(examples):

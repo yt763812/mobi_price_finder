@@ -195,6 +195,23 @@ def complete(job_id, sheets, stats, parser_stats):
                 if not isinstance(price,(float,int)) or price <= 0: continue
                 reason = str(data.get('Причина') or '')
                 candidates = str(data.get('productId Onliner') or '')
+                new_pricing=data.get('Рекомендация цены') or {}
+                new_lookup=data.get('Результат поиска в каталоге') or {}
+                if new_pricing.get('manufacturer_proof'):
+                    # Do not silently carry an old approval to a new fact-backed
+                    # quote. Preserve rejected rows and record system re-review.
+                    previous=conn.execute("""SELECT id,status,pricing,catalog_lookup FROM onliner_candidates
+                        WHERE fingerprint=%s AND status='approved' FOR UPDATE""",(fingerprint,)).fetchone()
+                    if previous:
+                        fields=('supplier_id','original_name','cost_byn','recommended_byn','manufacturer_proof')
+                        changed=any(previous['pricing'].get(k)!=new_pricing.get(k) for k in fields)
+                        changed=changed or str(previous['catalog_lookup'].get('product_id'))!=str(new_lookup.get('product_id'))
+                        if changed:
+                            reset='pending' if kind=='candidate' else 'needs_review'
+                            conn.execute("""UPDATE onliner_candidates SET status=%s,decision_by=NULL,decided_at=NULL
+                                WHERE id=%s""",(reset,previous['id']))
+                            conn.execute("""INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
+                                VALUES (%s,0,'approved',%s)""",(previous['id'],reset))
                 conn.execute('''INSERT INTO onliner_candidates
                     (fingerprint,first_job_id,last_job_id,category,model,color,price_byn,reason,candidate_product_ids,review_kind,status,supplier_count,assortment_priority,catalog_lookup,pricing)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)

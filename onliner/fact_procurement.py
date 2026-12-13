@@ -139,6 +139,7 @@ def quote_rank(q):
 def apply_verified(sheets,quotes,confirmed_by_row):
     """Attach live verified quotes to no_offer rows only; never move review groups."""
     stats=Counter()
+    changes=[]
     targets=defaultdict(list)
     from .procurement_shadow import key,scope
     for title,lines in sheets:
@@ -166,8 +167,11 @@ def apply_verified(sheets,quotes,confirmed_by_row):
             q['supplier_counts'][field]=len(set(old_sets.get(field,()))|supplier_ids)
         q['legacy_failure_stage']=old.get('failure_stage')
         q['legacy_diagnostics']=dict(old.get('diagnostics') or {})
-        row[pc]=q
-        row[cc]=q['supplier_counts']['confirmed']
+        changes.append((row,pc,cc,q))
         stats['priced']+=1
         stats['candidate_group' if title=='Можно добавить' else 'review_group']+=1
+    # Compute the complete plan before changing any report row.
+    for row,pc,cc,q in changes:
+        row[pc]=q
+        row[cc]=q['supplier_counts']['confirmed']
     return dict(stats)

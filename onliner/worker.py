@@ -134,6 +134,15 @@ async def process(job_id):
         except Exception as exc:
             stats['draft_catalog']={'error':type(exc).__name__}
             log.warning('DRAFT_CATALOG job=%s failed: %s; legacy sync continues',job_id,type(exc).__name__)
+    if 'observed' in stats.get('reference_catalog',{}) and os.getenv('CATALOG_TECHNICAL_HINTS_ENABLED','1')=='1':
+        from catalog_fact_candidates import refresh
+        try:
+            store.stage(job_id,'catalog_technical_hints')
+            stats['catalog_technical_hints']=await asyncio.to_thread(refresh)
+            log.info('CATALOG_TECHNICAL_HINTS job=%s %s',job_id,stats['catalog_technical_hints'])
+        except Exception as exc:
+            stats['catalog_technical_hints']={'error':type(exc).__name__}
+            log.warning('CATALOG_TECHNICAL_HINTS job=%s failed: %s',job_id,type(exc).__name__)
     # Compare engines before public fallback or availability can change the report.
     from . import matching_shadow
     try:
@@ -208,6 +217,7 @@ async def process(job_id):
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
            f'Единый проход по прайсам: {summary.get("supplier_scan",{}).get("rows",0)} строк, {summary.get("supplier_scan",{}).get("seconds",0)} сек.\n'
            f'Индекс названий: {summary.get("supplier_index",{})}.\n'
+           f'Технические сведения каталогов: {summary.get("catalog_technical_hints",{})}.\n'
            f'Технические факты в расчёте: {summary.get("procurement_shadow",{}).get("live",{})}.\n'
            f'Теневая закупка: {summary.get("procurement_shadow",{}).get("cards",{})}; '
            f'диагностика: {summary.get("procurement_shadow",{}).get("counts",{})}; '
