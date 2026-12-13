@@ -3,6 +3,7 @@ import hashlib
 import json
 from catalog_knowledge import connection, prepare, exists
 import catalog_knowledge as knowledge
+import learning_analytics as analytics
 
 LABELS={'same_variant','same_model','different_model','uncertain','pending'}
 MAX_CASES=120
@@ -151,6 +152,11 @@ def save_rule(data,actor_id,*,connect=None):
 
 
 def dispatch(path,data,uid,owner):
+    if path=='/api/learning/analytics':
+        return analytics.dashboard()
+    if path=='/api/learning/approve_proposal':
+        if not owner:raise PermissionError('Правила может подтверждать только владелец.')
+        return analytics.approve(data.get('proposal_id'),data.get('evidence'),int(uid))
     if path=='/api/learning/queue':
         return dict(queue(),owner=owner)
     if path=='/api/learning/history':

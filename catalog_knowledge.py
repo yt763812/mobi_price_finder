@@ -93,31 +93,37 @@ def accept(model_id,supplier_id,kind,phrase,evidence,actor_id,*,field='',value='
     with connection(connect) as conn:
         prepare(conn,True)
         conn.execute("SELECT pg_advisory_xact_lock(742901684)")
-        if not exists(conn,'product_model_drafts'):raise ValueError('Сначала построй модели.')
-        if not active_model(conn,model_id):raise ValueError('Активная группа модели не найдена.')
-        if supplier_id and not conn.execute("SELECT id FROM suppliers WHERE id=%s",(supplier_id,)).fetchone():
-            raise ValueError('Поставщик не найден.')
-        init(conn)
-        if conn.execute("SELECT count(*) AS n FROM product_knowledge_rules WHERE active").fetchone()['n']>=MAX_RULES:
-            raise ValueError('Достигнут лимит активных правил.')
-        if kind=='model_alias':
-            conflict=conn.execute("""SELECT id,model_id FROM product_knowledge_rules
-                WHERE active AND kind='model_alias' AND phrase=%s
-                AND (supplier_id=%s OR supplier_id=0 OR %s=0)""",(data['phrase'],supplier_id,supplier_id)).fetchall()
-            if conflict:
-                raise ValueError('Фраза уже используется в пересекающейся области. Проверь правило и при необходимости отзови его.')
-        else:
-            conflict=conn.execute("""SELECT id FROM product_knowledge_rules WHERE active
-                AND kind='attribute' AND model_id=%s AND field=%s AND phrase=%s
-                AND (supplier_id=%s OR supplier_id=0 OR %s=0)""",
-                (model_id,field,data['phrase'],supplier_id,supplier_id)).fetchall()
-            if conflict:raise ValueError('Связь уже существует в пересекающейся области. Сначала отзови старое правило.')
-        row=conn.execute("""INSERT INTO product_knowledge_rules
-            (kind,model_id,supplier_id,field,phrase,canonical_value,evidence,actor_id)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-            (kind,model_id,supplier_id,field,data['phrase'],data['canonical_value'],data['evidence'],actor_id)).fetchone()
-        audit(conn,row,'accepted',actor_id)
-        return row
+        return accept_in_transaction(conn,data,actor_id)
+
+
+def accept_in_transaction(conn,data,actor_id):
+    """Caller holds rule advisory lock; validation and audit in same transaction."""
+    model_id=data['model_id'];supplier_id=data['supplier_id'];kind=data['kind'];field=data['field']
+    if not exists(conn,'product_model_drafts'):raise ValueError('Сначала построй модели.')
+    if not active_model(conn,model_id):raise ValueError('Активная группа модели не найдена.')
+    if supplier_id and not conn.execute("SELECT id FROM suppliers WHERE id=%s",(supplier_id,)).fetchone():
+        raise ValueError('Поставщик не найден.')
+    init(conn)
+    if conn.execute("SELECT count(*) AS n FROM product_knowledge_rules WHERE active").fetchone()['n']>=MAX_RULES:
+        raise ValueError('Достигнут лимит активных правил.')
+    if kind=='model_alias':
+        conflict=conn.execute("""SELECT id,model_id FROM product_knowledge_rules
+            WHERE active AND kind='model_alias' AND phrase=%s
+            AND (supplier_id=%s OR supplier_id=0 OR %s=0)""",(data['phrase'],supplier_id,supplier_id)).fetchall()
+        if conflict:
+            raise ValueError('Фраза уже используется в пересекающейся области. Проверь правило и при необходимости отзови его.')
+    else:
+        conflict=conn.execute("""SELECT id FROM product_knowledge_rules WHERE active
+            AND kind='attribute' AND model_id=%s AND field=%s AND phrase=%s
+            AND (supplier_id=%s OR supplier_id=0 OR %s=0)""",
+            (model_id,field,data['phrase'],supplier_id,supplier_id)).fetchall()
+        if conflict:raise ValueError('Связь уже существует в пересекающейся области. Сначала отзови старое правило.')
+    row=conn.execute("""INSERT INTO product_knowledge_rules
+        (kind,model_id,supplier_id,field,phrase,canonical_value,evidence,actor_id)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+        (kind,model_id,supplier_id,field,data['phrase'],data['canonical_value'],data['evidence'],actor_id)).fetchone()
+    audit(conn,row,'accepted',actor_id)
+    return row
 
 
 def revoke(rule_id,actor_id,*,connect=None):
