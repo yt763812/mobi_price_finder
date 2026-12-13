@@ -162,3 +162,42 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             conn.execute(rc.UPSERT,rc.Reference('onliner','1/2','1','Стиральные машины','Bosch','Bosch device').values(2))
         self.assertEqual(technical.refresh(connect=self.connect)['stored'],1)
         self.assertEqual(technical.search('WGG244F0BY',connect=self.connect),[])
+
+
+    def test_bulk_proposals_batch_audit_and_rollback(self):
+        import json
+        import manufacturer_facts as mf
+        from onliner import bulk_procurement as bulk
+        from onliner.test_bulk_procurement import target,offer
+        t=target()
+        t['samples']=[offer()]
+        # Isolated fixture only: invented code; not production manufacturer data.
+        summary,groups,proposals=bulk.analyze([t],{}, {},mf.Facts([]),3)
+        self.assertEqual(len(proposals),1)
+        p=proposals[0]
+        with self.connect() as conn:
+            conn.execute("CREATE TABLE onliner_jobs(id bigint PRIMARY KEY,state text)")
+            conn.execute("INSERT INTO onliner_jobs VALUES (1,'completed')")
+            mf.prepare(conn)
+            bulk.init(conn)
+            conn.execute("INSERT INTO procurement_bulk_runs(job_id,summary,groups,proposals) VALUES (1,%s::jsonb,%s::jsonb,%s::jsonb)",
+                         tuple(json.dumps(x,ensure_ascii=False) for x in (summary,groups,proposals)))
+        before=len(mf.load(connect=self.connect))
+        item=dict(id=p['id'],source_url='https://example.invalid/test-fixture',evidence='Test fixture only, not a real manufacturer code.')
+        invalid=dict(item,id='f'*64)
+        with self.assertRaises(ValueError):
+            bulk.approve_batch(1,[item,invalid],42,connect=self.connect)
+        self.assertEqual(len(mf.load(connect=self.connect)),before)
+        self.assertEqual(bulk.dashboard(connect=self.connect)['total'],1)
+        saved=bulk.approve_batch(1,[item],42,connect=self.connect)
+        self.assertEqual(len(saved['ids']),1)
+        self.assertEqual(len(mf.load(connect=self.connect)),before+1)
+        self.assertEqual(bulk.dashboard(connect=self.connect)['total'],0)
+        with self.connect() as conn:
+            r=conn.execute("SELECT actor_id,fact_id FROM procurement_bulk_decisions").fetchone()
+            self.assertEqual(r['actor_id'],42)
+            self.assertEqual(r['fact_id'],saved['ids'][0])
+            conn.execute("INSERT INTO onliner_jobs VALUES (2,'running')")
+        self.assertFalse(bulk.dashboard(connect=self.connect)['current'])
+        with self.assertRaises(ValueError):
+            bulk.approve_batch(1,[item],42,connect=self.connect)

@@ -164,7 +164,7 @@ let bulkOffset=0,bulkGroupOffset=0,bulkData=null;
 const bulkStatuses={explicit_conflict:'Явное различие',condition_or_ambiguity:'Состояние / неоднозначность',needs_evidence:'Нужно техническое подтверждение',code_hypothesis:'Гипотеза заводского кода'};
 async function loadBulk(){
  const r=await api('bulk',{offset:bulkOffset,group_offset:bulkGroupOffset});bulkData=r;
- text('bulkScope',r.job_id?'Сверка #'+r.job_id:'Запусти новую сверку Onliner для массовой диагностики.');
+ text('bulkScope',r.job_id?'Сверка #'+r.job_id+(r.current?'':' · устаревший результат, подтверждение недоступно'):'Запусти новую сверку Onliner для массовой диагностики.');
  const s=r.summary||{},counts=$('bulkCounts');counts.replaceChildren();
  for(const [k,v] of [['targets','Карточек с быстрыми поставщиками'],['cards_analyzed','Проанализировано карточек'],['cards_with_samples','Карточек с выборкой'],['without_samples','Без подходящей выборки'],['pairs_checked','Проверено пар'],['pairs_with_observed_code','Пар с кодом из каталога'],['pairs_with_linked_code','Пар с кодом из связанной группы'],['explicit_conflict','Пар с явными противоречиями'],['proposal_cards','Карточек с гипотезами'],['proposals_saved','Предложений сохранено'],['seconds','Секунд']])counts.append(make('p',v+': '+(s[k]??0)));
  if(s.time_limit||s.target_limit)counts.append(make('p','Достигнут лимит диагностики; результат частичный.','note'));
@@ -184,7 +184,7 @@ async function loadBulk(){
   node.append(make('p','Записей из связанного каталога: '+p.evidence.length+'; черновых групп с этим кодом: '+p.catalog_model_count,'muted'));
   for(const e of p.evidence)listRecord(node,e.title,[e.source+' '+e.scope+'/'+e.external_id]);
   for(const e of p.examples)listRecord(node,e.target+' · '+e.color,[e.supplier+': '+e.name,'ID '+e.pid+' · '+e.reason]);
-  if(state.owner){
+  if(state.owner&&r.current){
    const label=make('label','');const cb=document.createElement('input');cb.type='checkbox';cb.style.width='auto';cb.dataset.proposal=p.id;label.append(cb,document.createTextNode(' Проверил связь по данным производителя'));
    const url=make('input','');url.type='url';url.maxLength=500;url.placeholder='HTTPS-ссылка производителя';url.dataset.source=p.id;
    const note=make('textarea','');note.maxLength=700;note.placeholder='Какая модель и код подтверждены в источнике';note.dataset.evidence=p.id;
@@ -192,7 +192,7 @@ async function loadBulk(){
   }
   root.append(node);
  }
- $('bulkApprove').hidden=!state.owner||!r.proposals.length;
+ $('bulkApprove').hidden=!state.owner||!r.current||!r.proposals.length;
  $('bulkPrev').disabled=bulkOffset===0;$('bulkNext').disabled=bulkOffset+8>=r.total;
  $('bulkGroupPrev').disabled=bulkGroupOffset===0;$('bulkGroupNext').disabled=bulkGroupOffset+10>=r.groups_total;
 }

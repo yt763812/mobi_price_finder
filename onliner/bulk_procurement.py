@@ -156,6 +156,7 @@ def hypothesis(t,offer,code,ref,index,facts):
     if not base or len(base)<5 or not mf.pattern(base).search(pricing.cmp.nrm(raw)):return None
     if mf.pattern(code).search(t['model']) or len(list(mf.pattern(code).finditer(raw)))!=1:return None
     if code in code_tokens(t['model'],t['category']):return None
+    if mf.pattern(code).search(t['lookup'].get('title') or ''):return None
     # Prefer codes independently observed in the source or a linked draft.
     # Otherwise a literal code is only a hypothesis requiring documentation.
     observed=index.get(code,[])
@@ -248,13 +249,15 @@ def analyze(targets,refs,index,facts,rate):
 def run(job_id,sheets,by_row,rate,connect):
     start=time.monotonic()
     targets=list(target_rows(sheets,by_row))
-    if not targets:return {'targets':0,'cards_analyzed':0,'proposals':0}
-    with connect() as conn:
-        knowledge.prepare(conn)
-        refs,index=load_catalog(conn,targets[:MAX_TARGETS])
-    facts=mf.Facts(mf.load(connect=connect) if os.getenv('MANUFACTURER_FACTS_ENABLED','1')=='1' else [])
-    try:summary,groups,proposals=analyze(targets,refs,index,facts,rate)
-    finally:code_tokens.cache_clear()
+    if targets:
+        with connect() as conn:
+            knowledge.prepare(conn)
+            refs,index=load_catalog(conn,targets[:MAX_TARGETS])
+        facts=mf.Facts(mf.load(connect=connect) if os.getenv('MANUFACTURER_FACTS_ENABLED','1')=='1' else [])
+        try:summary,groups,proposals=analyze(targets,refs,index,facts,rate)
+        finally:code_tokens.cache_clear()
+    else:
+        summary,groups,proposals={'targets':0,'cards_analyzed':0,'proposals':0},[],[]
     summary['seconds']=round(time.monotonic()-start,2)
     with connect() as conn:
         knowledge.prepare(conn,True)
@@ -281,12 +284,14 @@ def dashboard(offset=0,group_offset=0,*,connect=None):
         row=latest(conn)
         if not row:return dict(job_id=None,summary={},groups=[],proposals=[],total=0,groups_total=0)
         decided={r['proposal_id'] for r in conn.execute("SELECT proposal_id FROM procurement_bulk_decisions").fetchall()} if knowledge.exists(conn,'procurement_bulk_decisions') else set()
+        newest=conn.execute('SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
+        current=bool(newest and newest['id']==row['job_id'] and newest['state']=='completed')
         pending=[p for p in row['proposals'] if p['id'] not in decided]
         # Never expose raw quote/test internals to the client.
         visible=[]
         for p in pending[offset:8+offset]:
             visible.append(dict(p,examples=[{k:v for k,v in e.items() if k not in ('target_data','offer_data')} for e in p['examples']]))
-        return dict(job_id=row['job_id'],summary=row['summary'],groups=row['groups'][group_offset:group_offset+10],
+        return dict(job_id=row['job_id'],current=current,summary=row['summary'],groups=row['groups'][group_offset:group_offset+10],
                     proposals=visible,total=len(pending),groups_total=len(row['groups']))
 
 
