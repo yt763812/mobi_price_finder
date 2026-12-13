@@ -74,27 +74,47 @@ async function loadAnalytics(){
  retrieval.append(make('p','Подтверждённых пар одной модели: '+positive+'; разных моделей: '+(r.negative||0)+'. Для '+(r.positive_status_unknown||0)+' положительных пар статус поиска неизвестен.','muted'));
  renderBreakdown('analysisCategories',s.categories);renderBreakdown('analysisSuppliers',s.suppliers);renderBreakdown('analysisReasons',s.reasons);
  const pRoot=$('proposalList');pRoot.replaceChildren();
- text('proposalScope',s.limited?'Предложения отключены: превышен безопасный предел анализа.':'Предложений: '+result.proposals.length+' · отклонённых фраз с конфликтом: '+(result.blocked.review_conflict||0)+' · пересечений с правилами: '+(result.blocked.existing_rule||0));
- if(!result.proposals.length)pRoot.append(make('p','Пока нет достаточно однозначных повторяющихся фраз. Проверенные решения сохранены.','muted'));
- for(const p of result.proposals){
-  const node=make('article','','proposal');
-  node.append(make('strong',[p.brand,p.target].filter(Boolean).join(' ')),make('p',(p.supplier||'')+' · '+(p.category||''),'muted'),make('div',p.phrase,'proposal-phrase'),make('p','Проверенных пар: '+p.support_count+' · разных строк: '+p.distinct_names,'muted'));
-  const detail=make('details','');detail.append(make('summary','Исходные подтверждения'));
-  for(const e of p.examples)listRecord(detail,e.name,[e.target+' · '+(e.color||'цвет не указан'),labels[e.label]||e.label]);
-  if(p.support_count>p.examples.length)detail.append(make('p','Показаны первые '+p.examples.length+' из '+p.support_count+' пар.','muted'));
-  node.append(detail);
-  if(state.owner){
-   const evidence=make('textarea','');evidence.maxLength=350;evidence.placeholder='Основание: почему эта фраза обозначает именно эту модель';evidence.setAttribute('aria-label','Основание подтверждения');
-   const approve=make('button','Подтвердить псевдоним','primary');
-   approve.addEventListener('click',()=>work(async()=>{
-    const proof=evidence.value.trim();if(proof.length<8)throw new Error('Укажи основание проверки (не менее 8 символов).');
-    if(!window.confirm('Создать диагностическое правило только для этого поставщика и модели?'))return;
-    const r=await api('approve_proposal',{proposal_id:p.id,evidence:proof});
-    await loadAnalytics();notify('Правило #'+r.id+' сохранено. Закупочные цены не изменены.');
-   }));
-   node.append(evidence,approve);
+ const blocked=result.blocked||{};
+ text('proposalScope',s.limited?'Предложения отключены: превышен безопасный предел анализа.':'Предложений: '+result.proposals.length+' · исключено знакомых/неоднозначных фрагментов: '+(blocked.not_novel||0)+' · характеристик в названиях: '+(blocked.variant_noise||0)+' · конфликтующих: '+(blocked.review_conflict||0)+' · пересечений с правилами: '+(blocked.existing_rule||0)+' · скрыто: '+(blocked.dismissed||0));
+ if(!result.proposals.length)pRoot.append(make('p','Нет достаточно обоснованных новых связей. Это нормально: проверенные решения сохранены.','muted'));
+ const kinds={generation:'Поколение / альтернативное обозначение',color:'Цвет',model_alias:'Альтернативное название модели'};
+ for(const [type,heading] of Object.entries(kinds)){
+  const proposals=result.proposals.filter(p=>p.type===type);
+  if(!proposals.length)continue;
+  const group=make('details','','proposal-group');group.append(make('summary',heading+' · '+proposals.length));
+  if(Object.keys(kinds).filter(k=>result.proposals.some(p=>p.type===k)).length===1)group.open=true;
+  for(const p of proposals){
+   const node=make('details','','proposal');
+   const title=make('summary',[p.brand,p.target].filter(Boolean).join(' '));
+   title.append(make('span',p.new_fragment+' → '+p.old_fragment+' · '+p.distinct_names+' разных строк','proposal-summary-note'));
+   node.append(title,make('p',(p.supplier||'')+' · '+(p.category||''),'muted'),make('p','Фраза у поставщика','muted'),make('div',p.phrase,'proposal-phrase'),make('p','Проверенных пар: '+p.support_count+' · разных строк: '+p.distinct_names,'muted'));
+   if(p.kind==='attribute')node.append(make('p','Предлагаемая связь: '+p.new_fragment+' → '+p.canonical_value+'. Сохраняется как отдельная характеристика, не подтверждает закупку.','note'));
+   else node.append(make('p','Подсказка для поиска модели, не подтверждение комплектации.','note'));
+   const detail=make('details','');detail.append(make('summary','Исходные подтверждения ('+p.support_count+')'));
+   for(const e of p.examples)listRecord(detail,e.name,[e.target+' · '+(e.color||'цвет не указан'),labels[e.label]||e.label]);
+   if(p.support_count>p.examples.length)detail.append(make('p','Показаны первые '+p.examples.length+' из '+p.support_count+' пар.','muted'));
+   node.append(detail);
+   if(state.owner){
+    const select=make('select','');select.setAttribute('aria-label','Основание подтверждения');select.add(new Option('Выбери основание проверки',''));
+    for(const [k,v] of Object.entries(result.proof_options||{}))select.add(new Option(v,k));
+    const evidence=make('textarea','');evidence.maxLength=220;evidence.placeholder='Комментарий или ссылка на источник (необязательно)';evidence.setAttribute('aria-label','Комментарий к проверке');
+    const approve=make('button',p.kind==='attribute'?'Подтвердить связь':'Подтвердить псевдоним','primary');
+    approve.addEventListener('click',()=>work(async()=>{
+     if(!select.value)throw new Error('Сначала выбери основание проверки.');
+     if(!window.confirm('Сохранить эту проверенную связь только для данного поставщика и модели?'))return;
+     const r=await api('approve_proposal',{proposal_id:p.id,proof_type:select.value,evidence:evidence.value.trim()});
+     await loadAnalytics();notify('Правило #'+r.id+' сохранено. Закупочные цены не изменены.');
+    }));
+    const hide=make('button','Не подходит');
+    hide.addEventListener('click',()=>work(async()=>{
+     if(!window.confirm('Скрыть это предложение? Решения по товарам останутся без изменений.'))return;
+     await api('dismiss_proposal',{proposal_id:p.id});await loadAnalytics();notify('Предложение скрыто.');
+    }));
+    const actions=make('div','','row');actions.append(approve,hide);node.append(select,evidence,actions);
+   }
+   group.append(node);
   }
-  pRoot.append(node);
+  pRoot.append(group);
  }
 }
 async function openTab(name){tab=name;for(const id of ['queue','analytics','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='analytics')await loadAnalytics();if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
