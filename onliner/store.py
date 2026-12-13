@@ -297,6 +297,10 @@ def decide(candidate_id, actor_id, new_status):
             if not row: return 'missing'
             if row['status'] not in ('pending','needs_review'): return 'already'
             if new_status=='approved' and ((row.get('catalog_lookup') or {}).get('status')!='exact' or (row.get('pricing') or {}).get('status')!='ok' or str((row.get('catalog_lookup') or {}).get('manufacturer_name','')).lower()!='apple'): return 'unresolved'
+            if new_status=='approved' and ((row.get('pricing') or {}).get('manufacturer_proof') or (row.get('pricing') or {}).get('verification')=='manufacturer_facts'):
+                from .publication import verify_purchase
+                try:verify_purchase(row)
+                except Exception:return 'purchase_changed'
             conn.execute('''UPDATE onliner_candidates SET status=%s,decision_by=%s,decided_at=now() WHERE id=%s''',(new_status,actor_id,candidate_id))
             conn.execute('''INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
                 VALUES (%s,%s,%s,%s)''',(candidate_id,actor_id,row['status'],new_status))

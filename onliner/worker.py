@@ -208,6 +208,7 @@ async def process(job_id):
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
            f'Единый проход по прайсам: {summary.get("supplier_scan",{}).get("rows",0)} строк, {summary.get("supplier_scan",{}).get("seconds",0)} сек.\n'
            f'Индекс названий: {summary.get("supplier_index",{})}.\n'
+           f'Технические факты в расчёте: {summary.get("procurement_shadow",{}).get("live",{})}.\n'
            f'Теневая закупка: {summary.get("procurement_shadow",{}).get("cards",{})}; '
            f'диагностика: {summary.get("procurement_shadow",{}).get("counts",{})}; '
            f'{summary.get("procurement_shadow",{}).get("seconds",0)} сек.\n'

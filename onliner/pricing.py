@@ -485,7 +485,17 @@ def _annotate(sheets, *, combined=False):
         from . import procurement_shadow
         if procurement_shadow.enabled():
             try:
-                shadow=procurement_shadow.run(sheets,rate,learned,connect)
+                from . import fact_procurement as fp
+                verified={}
+                shadow=procurement_shadow.run(sheets,rate,learned,connect,verified=verified)
+                if fp.enabled():
+                    suppliers={id(row):dict(model=model_suppliers[i],confirmed=confirmed[i],fast=fast[i],
+                        eligible=eligible[i],fast_model=fast_model_suppliers[i]) for i,row in enumerate(rows)}
+                    shadow['live']=fp.apply_verified(sheets,verified,suppliers)
+                    if shadow['live'].get('priced'):
+                        pricing_stats['no_offer']-=shadow['live']['priced']
+                        if not pricing_stats['no_offer']:pricing_stats.pop('no_offer')
+                        pricing_stats['ok']=pricing_stats.get('ok',0)+shadow['live']['priced']
             except Exception as exc:
                 import logging
                 logging.getLogger(__name__).warning('PROCUREMENT_SHADOW failed: %s',type(exc).__name__)

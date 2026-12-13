@@ -204,6 +204,14 @@ def verify_purchase(item, payload=None):
     lookup=item['catalog_lookup']; p=item['pricing']
     rate=get_bsb_usd_sale_rate()
     rules,_=load_rules(learned_colors())
+    proof=p.get('manufacturer_proof')
+    fact_registry=None
+    if p.get('verification')=='manufacturer_facts' or proof:
+        from . import fact_procurement as fp
+        from manufacturer_facts import Facts,load
+        if not proof or not fp.enabled():raise ValueError('Техническое подтверждение отключено или отсутствует. Нужна новая сверка.')
+        try:fact_registry=Facts(load(connect=connect))
+        except Exception as exc:raise ValueError('Не удалось перечитать технические факты. Закупка не подтверждена.') from exc
     with connect() as conn:
         rows=conn.execute("""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
             o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays
@@ -213,7 +221,11 @@ def verify_purchase(item, payload=None):
             (p['supplier_id'],p['original_name'])).fetchall()
     for offer in rows:
         if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
-        if pricing.offer_mismatch(offer,item['model'],item['color'],item['category'],lookup,learned=rules):continue
+        if fact_registry is not None:
+            target=dict(model=item['model'],color=item['color'],category=item['category'],lookup=lookup)
+            current=fp.verify(target,offer,fact_registry)
+            if not current or current!=proof:continue
+        elif pricing.offer_mismatch(offer,item['model'],item['color'],item['category'],lookup,learned=rules):continue
         purchase=pricing.purchase(offer,rate)
         if purchase:
             q=pricing.quote(purchase,lookup['section_id'],rate)

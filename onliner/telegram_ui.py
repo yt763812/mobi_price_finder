@@ -127,6 +127,8 @@ def pricing_label(item, detailed=False):
            f"💰 Закупка: {p['raw']} {p['currency']} ({tax})",
            f"Себестоимость с НДС: {p['cost_byn']} BYN",
            f"💵 Рекомендуемая цена: {p['recommended_byn']} BYN"]
+    if p.get('manufacturer_proof'):
+        lines.append('🏭 Закупка подтверждена техническими фактами: '+', '.join('#'+str(f['id'])+' '+str(f['field']) for f in p['manufacturer_proof']))
     lines.extend(competitor.labels(item))
     if item.get('manager_price_byn') is not None:
         lines.append(f"Цена менеджера: {item['manager_price_byn']} BYN")
@@ -258,14 +260,16 @@ async def callback(update,context):
                 names={'strict_verified':'Прошли обычную проверку вне прежнего отбора',
                        'color_rule_verified':'Прошли проверку после подтверждённой цветовой связи',
                        'manufacturer_verified':'Прошли строгую проверку после технического факта',
-                       'manufacturer_review':'Технический факт найден, но модиффикация ещё не подтверждена',
+                       'manufacturer_review':'Технический факт найден, но модификация ещё не подтверждена',
                        'reviewed_quote':'Цена по ранее проверенной паре; нужна повторная проверка',
                        'rule_review':'Найдены по правилу; модификация не подтверждена'}
                 cards=shadow.get('cards',{})
                 lines=['🔬 Теневая закупка · отдельная диагностика',
                        f"Товаров без закупки: {shadow.get('targets',0)}; время: {shadow.get('seconds',0)} сек."]
                 lines.extend(f'{label}: {cards.get(k,0)}' for k,label in names.items())
-                lines.append('Не добавлены в очередь публикации. Проверяются актуальные строки прайсов.')
+                live=shadow.get('live') or {}
+                lines.append(f"В рабочий расчёт: {live.get('priced',0)}; в группу кандидатов: {live.get('candidate_group',0)}; остаются в группе проверки: {live.get('review_group',0)}. Публикации нет.")
+                if shadow.get('independent_conflicts'):lines.append('Независимые противоречия (пары, могут повторяться): '+str(shadow['independent_conflicts']))
                 if shadow.get('counts'):
                     lines.append('Диагностика: '+str(shadow['counts']))
                 await query.message.reply_text('\n'.join(lines)[:3900])
@@ -275,7 +279,8 @@ async def callback(update,context):
                     for e in examples[i:i+4]:
                         lines.append(f"{e['model']} · {e['color']} · ID {e['product_id']}\n"
                                      f"{e['supplier']}: {e['name']}\n"
-                                     f"Закупка: {e['cost_byn']} BYN; расчёт продажи: {e['recommended_byn']} BYN\n"
+                                     + (f"Закупка: {e['cost_byn']} BYN; расчёт продажи: {e['recommended_byn']} BYN\n" if e['kind'] in ('strict_verified','manufacturer_verified','color_rule_verified') else 'Закупка не подтверждена.\n')
+                                     + 
                                      f"{names.get(e['kind'],e['kind'])}; старый отказ: {e.get('legacy_reason') or 'не найден в отборе'}"
                                      + ''.join(f"\nФакт #{f['id']}: {f['field']} = {f['value']}" for f in e.get('facts',[])[:3]))
                     await query.message.reply_text('\n\n'.join(lines)[:3900])
@@ -520,7 +525,8 @@ async def callback(update,context):
             await query.answer('Некорректное решение',show_alert=True)
             return
         result=await asyncio.to_thread(store.decide,candidate_id,update.effective_user.id,target)
-        await query.answer('Решение сохранено' if result=='ok' else 'Решение уже принято или позиция не найдена',show_alert=result!='ok')
+        await query.answer('Решение сохранено' if result=='ok' else 'Закупка изменилась или факт отозван. Нужна новая сверка.' if result=='purchase_changed' else 'Решение уже принято или позиция не найдена',show_alert=result!='ok')
+        if result!='ok':return
         item=await asyncio.to_thread(store.get_candidate,candidate_id)
         if item:
             try:await query.edit_message_reply_markup(reply_markup=None)

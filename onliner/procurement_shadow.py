@@ -121,10 +121,15 @@ def color_rewrite(t,offer,rule):
     return dict(offer,original_name=name[:m.start()]+t['color']+name[m.end():])
 
 
-def evaluate(t,offer,rate,learned,*,review=None,rule=None,facts=None,fact_only=False):
+def evaluate(t,offer,rate,learned,*,review=None,rule=None,facts=None,fact_only=False,conflict_fields=None):
+    from . import fact_procurement as fp
+    if facts is not None:
+        contradictions=fp.conflicts(t,offer['original_name'],facts)
+        if contradictions:
+            if conflict_fields is not None:conflict_fields.extend(contradictions)
+            return 'manufacturer_color_conflict' if contradictions==['color'] else 'independent_conflict',None
     blocked=physical_check(t,offer)
     if blocked:return blocked,None
-    if facts and facts.palette_conflict(t,offer['original_name']):return 'manufacturer_color_conflict',None
     days=offer.get('delivery_workdays')
     if days is None or not 0<=days<=2:return 'delivery',None
     p=pricing.purchase(offer,rate)
@@ -139,13 +144,12 @@ def evaluate(t,offer,rate,learned,*,review=None,rule=None,facts=None,fact_only=F
             kind='color_rule_verified'
     used_facts=[]
     if facts and reason is not None:
-        changed,used,matched=facts.transform(t,offer['original_name'])
-        if changed:
-            probe=dict(offer,original_name=changed)
-            if not physical_check(t,probe) and pricing.offer_mismatch(probe,t['model'],t['color'],t['category'],t['lookup'],learned=learned) is None:
-                kind='manufacturer_verified';used_facts=used
-        if not used_facts and matched:
-            used_facts=matched
+        matched=facts.matched(t,offer['original_name'])
+        used_facts=fp.verify(t,offer,facts)
+        if used_facts:
+            kind='manufacturer_verified'
+        elif matched:
+            used_facts=fp.proof_rows(matched)
             if fact_only:kind='manufacturer_review'
     if fact_only and kind not in ('strict_verified','manufacturer_verified','manufacturer_review'):
         return 'fact_no_match',None
@@ -157,7 +161,9 @@ def evaluate(t,offer,rate,learned,*,review=None,rule=None,facts=None,fact_only=F
               old_stage=t['legacy_stage'],legacy_reason=reason,
               case_key=review['case_key'] if review else None,
               rule_id=rule['id'] if rule else None,
-              facts=[dict(id=f['id'],field=f['field'],value=f['value'],source_url=f['source_url']) for f in used_facts])
+              facts=used_facts)
+    if kind=='manufacturer_verified':
+        data['_quote']=dict(q,manufacturer_proof=used_facts,verification='manufacturer_facts')
     return kind,data
 
 
@@ -169,7 +175,7 @@ def query(connect,sql,params):
         return conn.execute(sql,params).fetchall()
 
 
-def run(sheets,rate,learned,connect):
+def run(sheets,rate,learned,connect,*,verified=None):
     start=time.monotonic()
     counts=Counter()
     targets=target_rows(sheets)
@@ -191,12 +197,21 @@ def run(sheets,rate,learned,connect):
     counts['review_limit']=int(len(reviews)>MAX_REVIEWS)
     counts['active_rules']=len(rules)
     best={}
+    independent=Counter()
+    from . import fact_procurement as fp
     priority={'strict_verified':0,'manufacturer_verified':1,'color_rule_verified':2,'reviewed_quote':3,'manufacturer_review':4,'rule_review':5}
     def add(k,t,offer,**proof):
         counts['offers_checked']+=1
-        status,result=evaluate(t,offer,rate,learned,facts=facts,**proof)
+        fields=[]
+        status,result=evaluate(t,offer,rate,learned,facts=facts,conflict_fields=fields,**proof)
         counts[status]+=1
+        independent.update(fields)
         if not result:return
+        q=result.pop('_quote',None)
+        if q is not None and verified is not None:
+            item=verified.setdefault(k,dict(quote=q,suppliers=set()))
+            item['suppliers'].add(q['supplier_id'])
+            if fp.quote_rank(q)<fp.quote_rank(item['quote']):item['quote']=q
         old=best.get(k)
         rank=lambda r:(priority[r['kind']],Decimal(r['cost_byn']),r['days'],str(r['supplier_id']),r['name'])
         if old is None or rank(result)<rank(old):best[k]=result
@@ -280,5 +295,5 @@ def run(sheets,rate,learned,connect):
     counts['manufacturer_selector_limit']=int(len(fact_groups)>24)
     totals=Counter(v['kind'] for v in best.values())
     result=sorted(best.values(),key=lambda x:(priority[x['kind']],Decimal(x['cost_byn']),x['product_id']))
-    return dict(targets=len(targets),counts=dict(counts),cards=dict(totals),examples=result[:20],
+    return dict(targets=len(targets),counts=dict(counts),independent_conflicts=dict(independent),cards=dict(totals),examples=result[:20],
                 examples_total=len(result),seconds=round(time.monotonic()-start,2))

@@ -1,0 +1,81 @@
+import copy
+import json
+import unittest
+from decimal import Decimal
+from unittest.mock import patch,MagicMock
+from manufacturer_facts import Facts,validate,SEED_FILE
+from onliner import fact_procurement as fp, procurement_shadow as sh, pricing, publication, store
+
+
+def registry():
+    return Facts([dict(validate(r['data']),id=i+1) for i,r in enumerate(json.loads(SEED_FILE.read_text()))])
+
+
+def target(model='Apple iPhone 16 nano-SIM 128GB',color='розовый',category='Мобильные телефоны',pid='4622270',title='iPhone 16 128GB (розовый)'):
+    return dict(model=model,color=color,category=category,
+                lookup=dict(status='exact',product_id=pid,section_id='181',manufacturer_id='2',manufacturer_name='Apple',title=title),
+                legacy_stage='variant')
+
+
+def offer(name='APPLE GSM Смартфон APPLE iPhone 16 128GB Pink, А3286'):
+    return dict(original_name=name,supplier_id=1,supplier_name='Supplier',price=100,currency='USD',
+                tax_status='with_vat',condition_tags=[],delivery_workdays=1)
+
+
+class FactProcurementTests(unittest.TestCase):
+    def test_real_verified_iphone_and_wrong_color(self):
+        t=target();facts=registry()
+        proof=fp.verify(t,offer(),facts)
+        self.assertEqual([x['field'] for x in proof],['sim'])
+        for name in ('iPhone 16 128GB Black A3286','iPhone 16 256GB Pink A3286','iPhone 16 128GB Pink A3286 eSIM',
+                     'iPhone 16 Plus 128GB Pink A3286','Case iPhone 16 128GB Pink A3286'):
+            self.assertEqual(fp.verify(t,offer(name),facts),[],name)
+
+    def test_real_watch_and_airpods(self):
+        t=target('OnePlus Watch Lite','черный','Умные часы','5034110','OnePlus Watch Lite (черный)')
+        self.assertTrue(fp.verify(t,offer('OnePlus Watch Lite OPWWE262 Black 🇪🇺'),registry()))
+        t=target('Apple AirPods Max (с разъёмом USB Type-C)','фиолетовый','Наушники','4622546','AirPods Max (с разъёмом USB Type-C, фиолетовый)')
+        self.assertTrue(fp.verify(t,offer('Airpods Max (2024) Purple'),registry()))
+        self.assertFalse(fp.verify(t,offer('Airpods Max (2024) Purple Lightning'),registry()))
+
+    def test_independent_conflicts_bare_capacity_and_color(self):
+        t=target('Apple iPad Pro 11" 2025 512GB','серебристый','Планшеты','1','iPad Pro 11" 2025 512GB (Wi-Fi, серебристый)')
+        fields=fp.conflicts(t,'Apple iPad Pro 11 M5 256 Space Black Cellular',registry())
+        self.assertIn('storage',fields)
+        self.assertIn('connectivity',fields)
+        t=target('Apple iPhone 16 nano-SIM 128GB','ультрамарин')
+        self.assertIn('color',fp.conflicts(t,'iPhone 16 128Gb Black A3286',registry()))
+
+    def test_apply_only_verified_no_offer_and_no_review_group_promotion(self):
+        t=target();q=pricing.quote(pricing.purchase(offer(),3),181,3)
+        q.update(manufacturer_proof=fp.verify(t,offer(),registry()),verification='manufacturer_facts')
+        h=['category','model','color','price','reason','Результат поиска в каталоге','Актуальных поставщиков','Рекомендация цены']
+        row=[t['category'],t['model'],t['color'],1000,'test',t['lookup'],0,{'status':'no_offer','supplier_counts':{}}]
+        k=sh.key(t['category'],t['model'],t['color'],sh.scope(t['lookup']))
+        quotes={k:dict(quote=q,suppliers={1})}
+        for title,expected in [('Можно добавить','candidate_group'),('Проверить','review_group')]:
+            report=[(title,[h[:],copy.deepcopy(row)])]
+            stats=fp.apply_verified(report,quotes,{})
+            self.assertEqual(stats,{'priced':1,expected:1})
+            self.assertEqual(report[0][1][1][-1]['status'],'ok')
+            self.assertEqual(report[0][1][1][-2],1)
+        report=[('Можно добавить',[h[:],copy.deepcopy(row),copy.deepcopy(row)])]
+        self.assertEqual(fp.apply_verified(report,quotes,{}),{'duplicate_product_id':1})
+        self.assertEqual(report[0][1][1][-1]['status'],'no_offer')
+
+    def test_publication_rechecks_and_revoked_fact_blocks(self):
+        t=target();o=offer();q=pricing.quote(pricing.purchase(o,3),181,3)
+        q.update(manufacturer_proof=fp.verify(t,o,registry()),verification='manufacturer_facts')
+        self.assertTrue(q['manufacturer_proof'])
+        item=dict(model=t['model'],category=t['category'],color=t['color'],catalog_lookup=t['lookup'],pricing=q)
+        conn=MagicMock()
+        conn.return_value.__enter__.return_value.execute.return_value.fetchall.return_value=[o]
+        import manufacturer_facts as mf
+        all_rows=[dict(validate(r['data']),id=i+1) for i,r in enumerate(json.loads(SEED_FILE.read_text()))]
+        with patch.object(store,'connect',conn),patch.object(store,'learned_colors',return_value=[]), \
+             patch('price_history.get_bsb_usd_sale_rate',return_value=3),patch.object(mf,'load',return_value=all_rows):
+            publication.verify_purchase(item)
+            with patch.object(mf,'load',return_value=[]):
+                with self.assertRaises(ValueError):publication.verify_purchase(item)
+            conn.return_value.__enter__.return_value.execute.return_value.fetchall.return_value=[dict(o,price=101)]
+            with self.assertRaises(ValueError):publication.verify_purchase(item)
