@@ -201,3 +201,25 @@ class SupplierIndexPostgresTests(unittest.TestCase):
         self.assertFalse(bulk.dashboard(connect=self.connect)['current'])
         with self.assertRaises(ValueError):
             bulk.approve_batch(1,[item],42,connect=self.connect)
+
+
+    def test_manufacturer_research_cache_and_prefill(self):
+        from manufacturer_research import run,cached,public_result
+        p=dict(id='a'*64,draft=dict(model='QCY H3',source_model='qcy h3',field='model_code',
+                                  value='BH23H3A',selectors=['BH23H3A']))
+        with patch.dict('os.environ',{'BRAVE_SEARCH_API_KEY':'test-only','MANUFACTURER_RESEARCH_ENABLED':'1'}), \
+             patch('manufacturer_research.search',return_value=['https://qcy.com/products/h3']) as search, \
+             patch('manufacturer_research.fetch_html',return_value=('https://qcy.com/products/h3','QCY H3','Model number BH23H3A')):
+            first=run([p],connect=self.connect)
+            second=run([p],connect=self.connect)
+            self.assertEqual(first['found'],1)
+            self.assertEqual(second['cached'],1)
+            search.assert_called_once()
+            self.assertNotIn('test-only',str(search.call_args.args[2]))
+        with self.connect() as conn:
+            row=cached(conn,[p])[p['id']]
+        result=public_result(p,row)
+        self.assertEqual(result['state'],'found')
+        self.assertIn('bh23h3a',result['evidence'].lower())
+        self.assertEqual(result['source_url'],'https://qcy.com/products/h3')
+        self.assertIsNone(public_result(dict(p,draft=dict(p['draft'],value='another')),row))

@@ -41,6 +41,7 @@ on:
       - "catalog_fact_candidates.py"
       - "onliner/bulk_procurement.py"
       - "manufacturer_research.py"
+      - "manufacturer_pdf_extract.py"
       - "onliner/technical_hypotheses.py"
       - "tests/test_manufacturer_research.py"
       - "onliner/test_bulk_procurement.py"
@@ -95,6 +96,7 @@ on:
       - "catalog_fact_candidates.py"
       - "onliner/bulk_procurement.py"
       - "manufacturer_research.py"
+      - "manufacturer_pdf_extract.py"
       - "onliner/technical_hypotheses.py"
       - "tests/test_manufacturer_research.py"
       - "onliner/test_bulk_procurement.py"
@@ -149,7 +151,7 @@ jobs:
           pip install -r requirements.txt
       - name: Compile changed Python modules
         run: |
-          python -m py_compile manufacturer_research.py onliner/technical_hypotheses.py onliner/bulk_procurement.py catalog_fact_candidates.py manufacturer_facts.py onliner/fact_procurement.py onliner/publication.py onliner/supplier_prefilter.py onliner/procurement_shadow.py onliner/supplier_index.py review_quality.py learning_analytics.py learning_webapp.py catalog_knowledge.py supplier_recognition.py canonical_catalog.py catalog_profiles.py catalog_ui.py reference_catalog.py product_matching.py onliner/matching_shadow.py bot.py price_anomaly.py price_history_webapp.py product_parser.py price_history.py database.py a1_supplier_worker.py web_supplier_snapshot.py excel_importer.py mts_full_store.py mts_full_store_worker.py scrapers/mts_store_catalog_v4.py scrapers/mts_modern.py scrapers/mts_adaptive.py onliner/parser.py onliner/mobistore_api.py onliner/worker.py onliner/comparison.py onliner/availability.py onliner/catalog_lookup.py onliner/pricing.py onliner/sim_types.py onliner/store.py onliner/telegram_ui.py
+          python -m py_compile manufacturer_pdf_extract.py manufacturer_research.py onliner/technical_hypotheses.py onliner/bulk_procurement.py catalog_fact_candidates.py manufacturer_facts.py onliner/fact_procurement.py onliner/publication.py onliner/supplier_prefilter.py onliner/procurement_shadow.py onliner/supplier_index.py review_quality.py learning_analytics.py learning_webapp.py catalog_knowledge.py supplier_recognition.py canonical_catalog.py catalog_profiles.py catalog_ui.py reference_catalog.py product_matching.py onliner/matching_shadow.py bot.py price_anomaly.py price_history_webapp.py product_parser.py price_history.py database.py a1_supplier_worker.py web_supplier_snapshot.py excel_importer.py mts_full_store.py mts_full_store_worker.py scrapers/mts_store_catalog_v4.py scrapers/mts_modern.py scrapers/mts_adaptive.py onliner/parser.py onliner/mobistore_api.py onliner/worker.py onliner/comparison.py onliner/availability.py onliner/catalog_lookup.py onliner/pricing.py onliner/sim_types.py onliner/store.py onliner/telegram_ui.py
       - name: Run MTS and parser regression tests
         run: |
           python -m unittest -v \

@@ -23,7 +23,7 @@ def drafts(t,offer):
         anchors.append(base.split(' ',1)[1])
     anchor=next((x for x in anchors if mf.pattern(x).search(norm)),None)
     def row(field,value,mode,selector,replacement='',source_model=None):
-        return dict(kind=kind,model=t['model'],source_model=source_model or anchor,
+        return dict(kind=kind,model=base,source_model=source_model or anchor,
                     selectors=[selector],field=field,value=value,mode=mode,replacement=replacement)
     expected=fp.explicit(t['model'],t['category'])
     official=fp.explicit(t['lookup'].get('title') or '',t['category'])

@@ -10,6 +10,8 @@ import logging
 import os
 import re
 import socket
+import subprocess
+import sys
 import time
 from urllib.parse import urlsplit,urljoin,urlunsplit
 import requests
@@ -19,6 +21,7 @@ import catalog_knowledge as knowledge
 log=logging.getLogger(__name__)
 SEARCH_URL='https://api.search.brave.com/res/v1/web/search'
 MAX_BODY=1_000_000
+MAX_PDF=2_000_000
 MAX_QUERIES=6
 MAX_DOWNLOADS=12
 SOFT_SECONDS=30
@@ -87,16 +90,31 @@ def read_limited(response,limit):
     return b''.join(chunks)
 
 
+def extract_pdf(body):
+    # Separate process with no inherited application secrets, memory/CPU
+    # limits and a wall-clock timeout. No OCR or execution of PDF content.
+    result=subprocess.run([sys.executable,'-m','manufacturer_pdf_extract'],input=body,
+                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=6,check=True,
+                          env={'PATH':os.defpath,'PYTHONIOENCODING':'utf-8'})
+    return result.stdout.decode('utf-8',errors='replace')[:180000]
+
+
 def fetch_html(session,url,domains):
     for _ in range(3):
         if not allowed_url(url,domains) or not public_host(urlsplit(url).hostname):raise ValueError('source_not_allowed')
         with session.get(url,timeout=(3,5),allow_redirects=False,stream=True,
-                         headers={'Accept':'text/html,application/xhtml+xml','User-Agent':'PriceFinder technical reference research/1.0'}) as r:
+                         headers={'Accept':'text/html,application/xhtml+xml,application/pdf','User-Agent':'PriceFinder technical reference research/1.0'}) as r:
             if r.status_code in (301,302,303,307,308):
                 url=urljoin(url,r.headers.get('Location',''))
                 continue
             if r.status_code!=200:raise ValueError('source_http_'+str(r.status_code))
-            if 'html' not in r.headers.get('Content-Type','').lower():raise ValueError('unsupported_document')
+            content_type=r.headers.get('Content-Type','').lower()
+            if 'application/pdf' in content_type:
+                text=extract_pdf(read_limited(r,MAX_PDF))
+                # PDF file names are not model proof; require both anchors
+                # in the actual extracted document body.
+                return url,'PDF · техническая документация',text
+            if 'html' not in content_type:raise ValueError('unsupported_document')
             body=read_limited(r,MAX_BODY)
             soup=BeautifulSoup(body,'html.parser')
             for n in soup(['script','style','noscript','nav','footer','header','aside']):n.decompose()
@@ -211,7 +229,10 @@ def run(proposals,*,connect=None):
             if not domains or not parts:stats['unsupported_brand']+=1;continue
             if stats['queries']>=MAX_QUERIES or stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:
                 stats['limited']=1;break
-            query=' '.join('"'+str(x).replace('"','')+'"' for x in parts[:2])+' '+str(parts[2])+' site:'+domains[0]
+            # Alternate allowed domains on retry, without an untrusted
+            # broad web fallback. Search only model/selector/feature terms.
+            domain=domains[0] if not r else domains[int(r['checked_at'].timestamp())%len(domains)]
+            query=' '.join('"'+str(x).replace('"','')+'"' for x in parts[:2])+' '+str(parts[2])+' site:'+domain
             stats['queries']+=1
             try:urls=search(session,key,query[:350])
             except Exception as exc:
@@ -220,10 +241,11 @@ def run(proposals,*,connect=None):
                 stats['state']='provider_error'
                 log.warning('MANUFACTURER_RESEARCH search failed: %s',type(exc).__name__)
                 break
-            found=None;attempted=0
+            found=None;attempted=0;exhausted=False
             for url in dict.fromkeys(urls):
                 if not allowed_url(url,domains):continue
-                if stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:break
+                if stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:
+                    exhausted=True;stats['limited']=1;break
                 stats['downloads']+=1;attempted+=1
                 try:
                     final,title,text=fetch_html(session,url,domains)
@@ -233,6 +255,8 @@ def run(proposals,*,connect=None):
                 if attempted>=3:break
             if found:
                 save(connect,p,'found',found);stats['found']+=1
+            elif exhausted:
+                break
             else:
                 save(connect,p,'unresolved');stats['unresolved']+=1
     stats['seconds']=round(time.monotonic()-start,2)

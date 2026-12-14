@@ -40,3 +40,14 @@ class ResearchTests(unittest.TestCase):
         ds=list(drafts(t,{'original_name':'Apple iPhone 16 128GB Pink A3286'}))
         self.assertTrue(any(x['field']=='sim' and x['selectors']==['A3286'] for x in ds))
         self.assertFalse(any(x['field']=='sim' for x in drafts(t,{'original_name':'Apple iPhone 16 128GB Pink A3286 eSIM'})))
+
+
+    def test_pdf_text_extraction_isolated(self):
+        import io
+        from pypdf import PdfWriter
+        from manufacturer_research import extract_pdf
+        writer=PdfWriter()
+        writer.add_blank_page(width=200,height=200)
+        buf=io.BytesIO()
+        writer.write(buf)
+        self.assertEqual(extract_pdf(buf.getvalue()).strip(),'')
