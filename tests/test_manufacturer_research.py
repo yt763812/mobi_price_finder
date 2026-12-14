@@ -1,0 +1,42 @@
+import unittest
+from unittest.mock import patch,MagicMock
+from manufacturer_research import allowed_url,domains_for,excerpt,run,public_host
+from onliner.technical_hypotheses import drafts
+
+
+class ResearchTests(unittest.TestCase):
+    def test_domain_allowlist_no_lookalikes_or_credentials(self):
+        for url in ('http://apple.com/x','https://apple.com.evil.example/x','https://apple.com@evil.example/x',
+                    'https://support.apple.com:444/x','https://127.0.0.1/x'):
+            self.assertFalse(allowed_url(url,['apple.com']),url)
+        self.assertTrue(allowed_url('https://support.apple.com/en-us/123',['apple.com']))
+        with patch('manufacturer_research.socket.getaddrinfo',return_value=[(0,0,0,'',('127.0.0.1',443))]):
+            self.assertFalse(public_host('support.apple.com'))
+
+    def test_literal_source_excerpt_not_snippet(self):
+        d=dict(model='QCY H3',source_model='qcy h3',field='model_code',value='BH23H3A',selectors=['BH23H3A'])
+        self.assertIsNone(excerpt(d,'Other product','BH23H3A model number'))
+        self.assertIsNotNone(excerpt(d,'QCY H3 technical specifications','Model number BH23H3A'))
+        self.assertIsNone(excerpt(d,'QCY H3','Model number BH23H3AB'))
+
+    def test_sim_needs_both_model_code_and_feature(self):
+        d=dict(model='Apple iPhone 16',source_model='iPhone 16',field='sim',value='physical',selectors=['A3286'])
+        self.assertIsNone(excerpt(d,'iPhone 16','A3286 model number'))
+        self.assertIsNotNone(excerpt(d,'iPhone 16','A3286 with nano SIM tray'))
+
+    def test_no_key_no_network(self):
+        with patch.dict('os.environ',{'BRAVE_SEARCH_API_KEY':''}),patch('manufacturer_research.requests.Session') as s:
+            self.assertEqual(run([{'id':'x','draft':{}}])['state'],'no_api_key')
+            s.assert_not_called()
+
+    def test_generation_and_sim_hypotheses_do_not_change_capacity_or_color(self):
+        t=dict(category='Планшеты',model='Apple iPad Pro 11" 2025 256GB',color='серебристый',
+               lookup={'title':'iPad Pro 11" 2025 256GB (серебристый)'})
+        ds=list(drafts(t,{'original_name':'Apple iPad Pro 11 M5 256GB Silver Wi-Fi'}))
+        self.assertTrue(any(x['field']=='generation' and x['selectors']==['M5'] for x in ds))
+        self.assertFalse(any(x['field'] in ('storage','color') for x in ds))
+        t=dict(category='Мобильные телефоны',model='Apple iPhone 16 nano-SIM 128GB',color='розовый',
+               lookup={'title':'iPhone 16 128GB (розовый)'})
+        ds=list(drafts(t,{'original_name':'Apple iPhone 16 128GB Pink A3286'}))
+        self.assertTrue(any(x['field']=='sim' and x['selectors']==['A3286'] for x in ds))
+        self.assertFalse(any(x['field']=='sim' for x in drafts(t,{'original_name':'Apple iPhone 16 128GB Pink A3286 eSIM'})))

@@ -1,0 +1,239 @@
+"""Bounded manufacturer-document research; cached hints, never auto approval.
+
+Only trusted manufacturer host suffixes, public HTTPS, bounded HTML downloads.
+Search results and excerpts are hypotheses. No supplier data leaves the DB.
+"""
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import re
+import socket
+import time
+from urllib.parse import urlsplit,urljoin,urlunsplit
+import requests
+from bs4 import BeautifulSoup
+import catalog_knowledge as knowledge
+
+log=logging.getLogger(__name__)
+SEARCH_URL='https://api.search.brave.com/res/v1/web/search'
+MAX_BODY=1_000_000
+MAX_QUERIES=6
+MAX_DOWNLOADS=12
+SOFT_SECONDS=30
+# Domains are data and configurable for future categories. No model exceptions.
+DOMAINS={'apple':['apple.com'],'samsung':['samsung.com'],'qcy':['qcy.com','qcy.com.tw'],
+         'jbl':['jbl.com','jbl.com.au','harmanaudio.com'],'oneplus':['oneplus.com'],
+         'realme':['realme.com'],'xiaomi':['mi.com'],'redmi':['mi.com'],'poco':['po.co','mi.com'],
+         'honor':['honor.com'],'huawei':['huawei.com'],'lenovo':['lenovo.com'],
+         'asus':['asus.com'],'acer':['acer.com'],'hp':['hp.com'],'dell':['dell.com'],
+         'sony':['sony.com'],'lg':['lg.com'],'bosch':['bosch-home.com'],'philips':['philips.com'],
+         'electrolux':['electrolux.com'],'haier':['haier.com'],'motorola':['motorola.com'],
+         'garmin':['garmin.com'],'nothing':['nothing.tech'],'tecno':['tecno-mobile.com'],
+         'infinix':['infinixmobility.com'],'oppo':['oppo.com'],'vivo':['vivo.com']}
+
+
+def domains_for(model):
+    # First word is only a routing hint. A configured allowlist is not
+    # evidence that every page on that site describes the intended SKU.
+    brand=str(model or '').strip().casefold().split(' ',1)[0]
+    table=dict(DOMAINS)
+    raw=os.getenv('MANUFACTURER_RESEARCH_DOMAINS','')
+    if raw:
+        try:
+            extra=json.loads(raw)
+            if isinstance(extra,dict):
+                for k,v in extra.items():
+                    if isinstance(k,str) and isinstance(v,list):
+                        table[k.casefold()]=[x.lower() for x in v if isinstance(x,str) and re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+',x.lower())][:8]
+        except ValueError:log.warning('Invalid MANUFACTURER_RESEARCH_DOMAINS')
+    return table.get(brand,[])
+
+
+def allowed_url(url,domains):
+    try:
+        p=urlsplit(url)
+        host=p.hostname or ''
+        if p.scheme!='https' or p.username or p.password or p.port not in (None,443) or len(url)>500:return False
+        return any(host==d or host.endswith('.'+d) for d in domains)
+    except ValueError:return False
+
+
+def public_host(host):
+    try:
+        addresses=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+        return bool(addresses) and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses)
+    except (OSError,ValueError):return False
+
+
+def search(session,key,query):
+    # No redirect may forward the search credential to another origin.
+    with session.get(SEARCH_URL,params={'q':query,'count':5},
+                     headers={'X-Subscription-Token':key,'Accept':'application/json'},
+                     timeout=(3,6),allow_redirects=False,stream=True) as response:
+        if response.status_code!=200:raise ValueError('search_http_'+str(response.status_code))
+        data=json.loads(read_limited(response,250000))
+        return [r.get('url','') for r in data.get('web',{}).get('results',[])[:5] if isinstance(r,dict)]
+
+
+def read_limited(response,limit):
+    chunks=[];size=0;started=time.monotonic()
+    for chunk in response.iter_content(chunk_size=16384):
+        if time.monotonic()-started>8:raise ValueError('body_timeout')
+        size+=len(chunk)
+        if size>limit:raise ValueError('body_limit')
+        chunks.append(chunk)
+    return b''.join(chunks)
+
+
+def fetch_html(session,url,domains):
+    for _ in range(3):
+        if not allowed_url(url,domains) or not public_host(urlsplit(url).hostname):raise ValueError('source_not_allowed')
+        with session.get(url,timeout=(3,5),allow_redirects=False,stream=True,
+                         headers={'Accept':'text/html,application/xhtml+xml','User-Agent':'PriceFinder technical reference research/1.0'}) as r:
+            if r.status_code in (301,302,303,307,308):
+                url=urljoin(url,r.headers.get('Location',''))
+                continue
+            if r.status_code!=200:raise ValueError('source_http_'+str(r.status_code))
+            if 'html' not in r.headers.get('Content-Type','').lower():raise ValueError('unsupported_document')
+            body=read_limited(r,MAX_BODY)
+            soup=BeautifulSoup(body,'html.parser')
+            for n in soup(['script','style','noscript','nav','footer','header','aside']):n.decompose()
+            title=soup.title.get_text(' ',strip=True)[:200] if soup.title else ''
+            text=' '.join(soup.stripped_strings)
+            return url,title,text[:180000]
+    raise ValueError('redirect_limit')
+
+
+def terms(draft):
+    field=draft['field'];value=str(draft['value'])
+    model=draft['source_model']
+    if field=='model_code':return model,str(value),'model number'
+    if field=='sim':
+        return model,draft['selectors'][0],('nano SIM' if value=='physical' else 'eSIM')
+    if field=='radio':return model,'5G','specifications'
+    if field=='generation':return model,draft['selectors'][0],value
+    if field=='connector':return model,'USB-C',draft['selectors'][0]
+    return None
+
+
+def excerpt(draft,title,text):
+    """Literal co-occurrence in a local window, not semantic proof."""
+    from onliner.comparison import nrm
+    from manufacturer_facts import pattern
+    vals=terms(draft)
+    if not vals:return None
+    model,term,qualifier=vals
+    # For generation/connector, extract the year or chip from a longer
+    # literal selector; never invent it.
+    if draft['field']=='connector':
+        m=re.search(r'\b20[0-4]\d\b',qualifier)
+        if not m:return None
+        qualifier=m.group()
+    if draft['field']=='model_code':qualifier=None
+    if draft['field']=='radio':qualifier=None
+    normalized=nrm(text)
+    anchor=pattern(nrm(model))
+    target=pattern(nrm(term))
+    check=pattern(nrm(qualifier)) if qualifier else None
+    title_ok=bool(anchor.search(nrm(title)))
+    for m in target.finditer(normalized):
+        lo=max(0,m.start()-250);hi=min(len(normalized),m.end()+250)
+        window=normalized[lo:hi]
+        if not (title_ok or anchor.search(window)):continue
+        if check and not check.search(window):continue
+        # The excerpt is normalized text, clearly marked as a search hint.
+        # Negation, comparisons and other models still need human review.
+        return window[:600]
+    return None
+
+
+def init(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS manufacturer_research_cache (
+      proposal_id text PRIMARY KEY, draft_hash text NOT NULL, state text NOT NULL,
+      source_url text, source_title text, excerpt text, checked_at timestamptz NOT NULL DEFAULT now(),
+      retry_at timestamptz NOT NULL, error text)""")
+
+
+def draft_hash(draft):
+    return hashlib.sha256(json.dumps(draft,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def cached(conn,proposals):
+    if not proposals or not knowledge.exists(conn,'manufacturer_research_cache'):return {}
+    ids=[p['id'] for p in proposals]
+    rows=conn.execute("""SELECT proposal_id,draft_hash,state,source_url,source_title,excerpt,checked_at,retry_at,
+        retry_at>now() AS fresh,error FROM manufacturer_research_cache WHERE proposal_id=ANY(%s)""",(ids,)).fetchall()
+    return {r['proposal_id']:r for r in rows}
+
+
+def public_result(p,row):
+    if not row or row['draft_hash']!=draft_hash(p['draft']):return None
+    if row['state']!='found' or not row['fresh']:return {'state':row['state'] if row['fresh'] else 'expired'}
+    if not allowed_url(row['source_url'],domains_for(p['draft']['model'])):return {'state':'expired'}
+    return dict(state='found',source_url=row['source_url'],title=row['source_title'],
+                excerpt=row['excerpt'],checked_at=row['checked_at'].isoformat(),
+                evidence=('Предлагаемая связь '+p['draft']['field']+' = '+str(p['draft']['value'])+
+                          '. Фрагмент документа (нормализован): '+row['excerpt'])[:700])
+
+
+def save(connect,p,state,source=None,error=None):
+    url,title,part=source or (None,None,None)
+    with knowledge.connection(connect) as conn:
+        knowledge.prepare(conn,True);init(conn)
+        conn.execute("""INSERT INTO manufacturer_research_cache
+            (proposal_id,draft_hash,state,source_url,source_title,excerpt,retry_at,error)
+            VALUES (%s,%s,%s,%s,%s,%s,now()+%s*interval '1 day',%s)
+            ON CONFLICT(proposal_id) DO UPDATE SET draft_hash=EXCLUDED.draft_hash,state=EXCLUDED.state,
+            source_url=EXCLUDED.source_url,source_title=EXCLUDED.source_title,excerpt=EXCLUDED.excerpt,
+            checked_at=now(),retry_at=EXCLUDED.retry_at,error=EXCLUDED.error""",
+            (p['id'],draft_hash(p['draft']),state,url,title,part,30 if state=='found' else 3,error))
+
+
+def run(proposals,*,connect=None):
+    start=time.monotonic()
+    key=os.getenv('BRAVE_SEARCH_API_KEY','').strip()
+    if os.getenv('MANUFACTURER_RESEARCH_ENABLED','1')!='1':return {'state':'disabled'}
+    if not proposals:return {'state':'no_proposals','queries':0}
+    if not key:return {'state':'no_api_key','queries':0}
+    with knowledge.connection(connect) as conn:
+        knowledge.prepare(conn)
+        old=cached(conn,proposals)
+    stats={'state':'ok','queries':0,'downloads':0,'found':0,'cached':0,'unresolved':0,'unsupported_brand':0}
+    with requests.Session() as session:
+        session.trust_env=False
+        for p in proposals:
+            r=old.get(p['id'])
+            if r and r['draft_hash']==draft_hash(p['draft']) and r['fresh']:
+                stats['cached']+=1;continue
+            d=p['draft'];domains=domains_for(d['model']);parts=terms(d)
+            if not domains or not parts:stats['unsupported_brand']+=1;continue
+            if stats['queries']>=MAX_QUERIES or stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:
+                stats['limited']=1;break
+            query=' '.join('"'+str(x).replace('"','')+'"' for x in parts[:2])+' '+str(parts[2])+' site:'+domains[0]
+            stats['queries']+=1
+            try:urls=search(session,key,query[:350])
+            except Exception as exc:
+                # Do not cache authentication/rate/provider errors as a
+                # negative finding and never log secret or URL with key.
+                stats['state']='provider_error'
+                log.warning('MANUFACTURER_RESEARCH search failed: %s',type(exc).__name__)
+                break
+            found=None;attempted=0
+            for url in dict.fromkeys(urls):
+                if not allowed_url(url,domains):continue
+                if stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:break
+                stats['downloads']+=1;attempted+=1
+                try:
+                    final,title,text=fetch_html(session,url,domains)
+                    part=excerpt(d,title,text)
+                    if part:found=(final,title,part);break
+                except Exception:continue
+                if attempted>=3:break
+            if found:
+                save(connect,p,'found',found);stats['found']+=1
+            else:
+                save(connect,p,'unresolved');stats['unresolved']+=1
+    stats['seconds']=round(time.monotonic()-start,2)
+    return stats

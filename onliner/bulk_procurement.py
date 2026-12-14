@@ -211,8 +211,11 @@ def analyze(targets,refs,index,facts,rate):
             status='explicit_conflict' if contradictions else 'needs_evidence'
             if not contradictions and not fp.condition_ok(t,offer):status='condition_or_ambiguity'
             if status=='needs_evidence' and pricing.purchase(offer,rate):
-                for code in codes[:8]:
-                    result=hypothesis(t,offer,code,ref,index,facts)
+                from .technical_hypotheses import proposals as technical_proposals
+                # Code hypotheses first, then bounded local feature trials.
+                trials=(hypothesis(t,offer,code,ref,index,facts) for code in codes[:8])
+                from itertools import chain
+                for result in chain(trials,technical_proposals(t,offer,facts)):
                     if not result:continue
                     draft,evidence,model_count=result
                     pid=proposal_key(draft)
@@ -224,7 +227,8 @@ def analyze(targets,refs,index,facts,rate):
                             supplier=offer['supplier_name'],name=name,reason=reason,
                             target_data={k:t[k] for k in ('category','model','color','lookup','legacy_stage')},
                             offer_data=offer))
-                    status='code_hypothesis';counts['trial_verified_pairs']+=1
+                    status='code_hypothesis' if draft['field']=='model_code' else 'technical_hypothesis'
+                    counts['trial_verified_pairs']+=1
                     break
             counts[status]+=1
             gkey=(t['category'],reason,status)
@@ -259,6 +263,11 @@ def run(job_id,sheets,by_row,rate,connect):
     else:
         summary,groups,proposals={'targets':0,'cards_analyzed':0,'proposals':0},[],[]
     summary['seconds']=round(time.monotonic()-start,2)
+    from manufacturer_research import run as research
+    try:summary['research']=research(proposals,connect=connect)
+    except Exception as exc:
+        log.warning('MANUFACTURER_RESEARCH failed: %s',type(exc).__name__)
+        summary['research']={'state':'error'}
     with connect() as conn:
         knowledge.prepare(conn,True)
         # Fact tables are initialized by mf.load on the usual path.
@@ -289,8 +298,11 @@ def dashboard(offset=0,group_offset=0,*,connect=None):
         pending=[p for p in row['proposals'] if p['id'] not in decided]
         # Never expose raw quote/test internals to the client.
         visible=[]
-        for p in pending[offset:8+offset]:
-            visible.append(dict(p,examples=[{k:v for k,v in e.items() if k not in ('target_data','offer_data')} for e in p['examples']]))
+        from manufacturer_research import cached,public_result
+        page=pending[offset:8+offset]
+        research=cached(conn,page)
+        for p in page:
+            visible.append(dict(p,research=public_result(p,research.get(p['id'])),examples=[{k:v for k,v in e.items() if k not in ('target_data','offer_data')} for e in p['examples']]))
         return dict(job_id=row['job_id'],current=current,summary=row['summary'],groups=row['groups'][group_offset:group_offset+10],
                     proposals=visible,total=len(pending),groups_total=len(row['groups']))
 
@@ -331,7 +343,7 @@ def approve_batch(job_id,items,actor,*,connect=None):
             # when a different spelling was submitted through another UI.
             for e in p['examples']:
                 t=e['target_data']
-                if any(f['field']=='model_code' and
+                if any(f['field']==data['field'] and
                        {literal(x) for x in f['selectors']} & {literal(x) for x in data['selectors']}
                        for f in facts.scoped(t)):
                     raise ValueError('Связь уже существует. Обнови аналитику.')
