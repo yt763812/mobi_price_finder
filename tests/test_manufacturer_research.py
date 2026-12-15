@@ -79,3 +79,19 @@ class ResearchTests(unittest.TestCase):
                                       'MANUFACTURER_EXA_MONTHLY_LIMIT':'999999','MANUFACTURER_TAVILY_MONTHLY_LIMIT':'bad',
                                       'MANUFACTURER_SEARCH_PROVIDERS':'exa,tavily,brave,exa'}):
             self.assertEqual(configured(),[('exa','a',2000),('brave','c',800)])
+
+
+    def test_branded_source_can_omit_brand_and_counterevidence(self):
+        from manufacturer_research import contradiction
+        d=dict(model='JBL Tune 110',source_model='jbl tune 110',field='model_code',value='JBLT110BLK',selectors=['JBLT110BLK'])
+        self.assertIsNotNone(excerpt(d,'Tune 110 wired headphones','Product SKU JBLT110BLK'))
+        self.assertIsNone(excerpt(d,'Tune 110 BT','Unrelated code JBLT110BLKX'))
+        d=dict(model='Xiaomi Redmi Note 15',source_model='Xiaomi Redmi Note 15',field='radio',value='5g',selectors=['AB12345'])
+        self.assertIsNotNone(contradiction(d,'Redmi Note 15 4G','Model AB12345'))
+        self.assertIsNone(contradiction(d,'Redmi Note 15 5G','Model AB12345 supports 4G bands'))
+        self.assertIsNone(contradiction(d,'Redmi Note 15 4G','Model AB99999'))
+
+    def test_no_radio_hypothesis_from_family_name(self):
+        for name in ('Xiaomi Redmi Note 15','Xiaomi Redmi Note 15 Pro'):
+            t=dict(category='Мобильные телефоны',model=name+' 5G 8/256GB',color='черный',lookup={'title':name+' 5G 8/256GB'})
+            self.assertFalse(any(d['field']=='radio' for d in drafts(t,{'original_name':name+' 8/256 Black EU'})))

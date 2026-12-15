@@ -121,8 +121,37 @@ def verify(t,offer,facts):
     """Used by diagnostic pricing, approval and final live publication check."""
     raw=offer['original_name']
     if not condition_ok(t,offer) or conflicts(t,raw,facts):return []
-    changed,used,_=facts.transform(t,raw)
-    if not changed or not used:return []
+    changed,used,matched=facts.transform(t,raw)
+    if not changed:changed=raw;used=[]
+    # Only a verified generation relation can disambiguate a single bare
+    # tablet capacity immediately after its exact literal selector.
+    if any(f['field']=='generation' for f in used) and 'storage' not in explicit(raw,t['category']):
+        from manufacturer_facts import pattern
+        bare=bare_storage(t,raw,facts)
+        # Reconstruct the local span from the actual replacement, never
+        # borrow capacity from the target; require one explicit Wi-Fi/cellular.
+        if bare and explicit(raw,t['category']).get('connectivity'):
+            replacements={f['replacement'] for f in used if f['field']=='generation' and f['replacement']}
+            hits=[]
+            for replacement in replacements:
+                for m in pattern(replacement).finditer(changed):
+                    cap=BARE_CAPACITY.match(changed[m.end():])
+                    if cap and int(cap[1])==bare:
+                        hits.append(m.end()+cap.end(1))
+            if len(set(hits))==1:
+                at=hits[0];changed=changed[:at]+'GB'+changed[at:]
+    if any(f['field']=='connector' and f['value']=='usb-c' for f in used):
+        # Deduplicate only a matching explicit connector added by the
+        # verified year transformation; never strip Lightning or other text.
+        hits=list(CONNECTORS['usb-c'].finditer(changed))
+        if len(hits)==2 and len(list(CONNECTORS['usb-c'].finditer(raw)))==1:
+            last=hits[-1]
+            changed=(changed[:last.start()]+changed[last.end():]).strip()
+    # A palette can complement one model rewrite, not replace independent
+    # variant/region/SIM/storage checks. Proof records both facts.
+    changed,palette=facts.palette_rewrite(t,changed)
+    used=[*used,*palette]
+    if changed==raw or not used:return []
     probe=dict(offer,original_name=changed)
     if not condition_ok(t,probe) or conflicts(t,changed,facts):return []
     # No learned color rewrite for this new pathway. Preserve all ordinary

@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from urllib.parse import urlsplit,urljoin,urlunsplit
 import requests
 from bs4 import BeautifulSoup
@@ -107,9 +108,24 @@ def fetch_html(session,url,domains):
             if 'html' not in content_type:raise ValueError('unsupported_document')
             body=read_limited(r,MAX_BODY)
             soup=BeautifulSoup(body,'html.parser')
+            structured=[]
+            # Product JSON-LD is page data, not executable code. Bind SKU to
+            # its own Product.name, never concatenate unrelated script text.
+            for script in soup.find_all('script',type='application/ld+json',limit=20):
+                try:
+                    data=json.loads(script.string or '')
+                    nodes=data if isinstance(data,list) else [data]
+                    for node in list(nodes):
+                        if isinstance(node,dict) and isinstance(node.get('@graph'),list):nodes.extend(node['@graph'][:30])
+                    for node in nodes[:60]:
+                        if not isinstance(node,dict) or 'Product' not in ([node.get('@type')] if isinstance(node.get('@type'),str) else node.get('@type') or []):continue
+                        if not isinstance(node.get('name'),str):continue
+                        fields=[node[k][:100] for k in ('sku','mpn','model','productID') if isinstance(node.get(k),str)]
+                        if fields:structured.append(node['name'][:180]+' '+ ' '.join(fields))
+                except (ValueError,TypeError):continue
             for n in soup(['script','style','noscript','nav','footer','header','aside']):n.decompose()
             title=soup.title.get_text(' ',strip=True)[:200] if soup.title else ''
-            text=' '.join(soup.stripped_strings)
+            text=' '.join(structured)+' '+ ' '.join(soup.stripped_strings)
             return url,title,text[:180000]
     raise ValueError('redirect_limit')
 
@@ -142,18 +158,41 @@ def excerpt(draft,title,text):
     if draft['field']=='model_code':qualifier=None
     if draft['field']=='radio':qualifier=None
     normalized=nrm(text)
-    anchor=pattern(nrm(model))
+    anchors=[pattern(nrm(model))]
+    # Manufacturer domain already constrains brand; brand may be omitted
+    # in the actual page title. Still require the complete remaining model.
+    words=nrm(model).split()
+    if len(words)>=3 and words[0] in DOMAINS:anchors.append(pattern(' '.join(words[1:])))
     target=pattern(nrm(term))
     check=pattern(nrm(qualifier)) if qualifier else None
-    title_ok=bool(anchor.search(nrm(title)))
+    title_ok=any(anchor.search(nrm(title)) for anchor in anchors)
     for m in target.finditer(normalized):
         lo=max(0,m.start()-250);hi=min(len(normalized),m.end()+250)
         window=normalized[lo:hi]
-        if not (title_ok or anchor.search(window)):continue
+        if not (title_ok or any(anchor.search(window) for anchor in anchors)):continue
         if check and not check.search(window):continue
         # The excerpt is normalized text, clearly marked as a search hint.
         # Negation, comparisons and other models still need human review.
         return window[:600]
+    return None
+
+
+def contradiction(draft,title,text):
+    """Conservative counterevidence: same exact code in alternate variant title.
+    4G bands on a 5G device are not evidence of a separate 4G SKU.
+    """
+    from manufacturer_facts import pattern
+    from onliner.comparison import nrm
+    if draft['field']!='radio':return None
+    other='4g' if draft['value']=='5g' else '5g'
+    s=nrm(title)
+    if not pattern(other).search(s) or pattern(str(draft['value'])).search(s):return None
+    model=nrm(draft['source_model'])
+    if not (pattern(model).search(s) or (len(model.split())>=3 and pattern(model.split(' ',1)[1]).search(s))):return None
+    normalized=nrm(text)
+    for selector in draft['selectors']:
+        m=pattern(nrm(selector)).search(normalized)
+        if m:return (s+' · '+normalized[max(0,m.start()-120):m.end()+120])[:600]
     return None
 
 
@@ -165,7 +204,8 @@ def init(conn):
 
 
 def draft_hash(draft):
-    return hashlib.sha256(json.dumps(draft,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    # Invalidate old negative search cache after extractor improvement.
+    return hashlib.sha256(('v2:'+json.dumps(draft,sort_keys=True,ensure_ascii=False)).encode()).hexdigest()
 
 
 def cached(conn,proposals):
@@ -177,8 +217,10 @@ def cached(conn,proposals):
 
 
 def public_result(p,row):
-    if not row or row['draft_hash']!=draft_hash(p['draft']):return None
-    if row['state']!='found' or not row['fresh']:return {'state':row['state'] if row['fresh'] else 'expired'}
+    if not row:return None
+    if row['state']=='contradicted':return {'state':'contradicted','source_url':row['source_url'],'excerpt':row['excerpt']}
+    if row['draft_hash']!=draft_hash(p['draft']):return None
+    if row['state']!='found' or not row['fresh']:return {'state':row['state'] if row['fresh'] else 'expired','reason':row.get('error')}
     if not allowed_url(row['source_url'],domains_for(p['draft']['model'])):return {'state':'expired'}
     return dict(state='found',source_url=row['source_url'],title=row['source_title'],
                 excerpt=row['excerpt'],checked_at=row['checked_at'].isoformat(),
@@ -211,13 +253,14 @@ def run(proposals,*,connect=None):
     stats={'state':'ok','queries':0,'downloads':0,'found':0,'cached':0,'unresolved':0,
            'unsupported_brand':0,'providers':{},'monthly_usage':{}}
     unavailable=set()
+    rejected=Counter()
     def limited():
         return stats['queries']>=MAX_QUERIES or stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS
     with requests.Session() as session:
         session.trust_env=False
         for p in proposals:
             r=old.get(p['id'])
-            if r and r['draft_hash']==draft_hash(p['draft']) and r['fresh']:
+            if r and (r['state']=='contradicted' or (r['draft_hash']==draft_hash(p['draft']) and r['fresh'])):
                 stats['cached']+=1;continue
             d=p['draft'];domains=domains_for(d['model']);parts=terms(d)
             if not domains or not parts:stats['unsupported_brand']+=1;continue
@@ -227,8 +270,13 @@ def run(proposals,*,connect=None):
             query=' '.join('"'+str(x).replace('"','')+'"' for x in parts[:2])+' '+str(parts[2])
             domain=domains[0] if not r else domains[int(r['checked_at'].timestamp())%len(domains)]
             ordered_domains=[domain]+[x for x in domains if x!=domain]
-            found=None;complete=True;successful=False;seen=set()
-            for provider,key,limit in providers:
+            found=None;counter=None;complete=True;successful=False;seen=set();local=Counter()
+            # Search the literal code alone as an alternative to quoted
+            # family syntax; for radio also search for an alternate version.
+            alternative=str(parts[1])+' '+str(parts[0])
+            if d['field']=='radio':alternative=str(d['selectors'][0])+' '+str(parts[0])+' 4G LTE 5G model'
+            queries=[query,alternative] if alternative!=query else [query]
+            for provider,key,limit,search_query in [(n,k,l,q) for q in queries for n,k,l in providers]:
                 if provider in unavailable:complete=False;continue
                 if limited():complete=False;stats['limited']=1;break
                 # A DB failure must stop requests rather than bypass the cap.
@@ -239,7 +287,7 @@ def run(proposals,*,connect=None):
                 stats['monthly_usage'][provider]=used
                 stats['queries']+=1
                 stats['providers'][provider]=stats['providers'].get(provider,0)+1
-                try:urls=search(session,provider,key,query[:300],ordered_domains)
+                try:urls=search(session,provider,key,search_query[:300],ordered_domains)
                 except Exception as exc:
                     unavailable.add(provider);complete=False
                     stats.setdefault('provider_errors',[]).append(provider)
@@ -247,25 +295,38 @@ def run(proposals,*,connect=None):
                     continue
                 successful=True;attempted=0
                 for url in dict.fromkeys(urls):
-                    if url in seen or not allowed_url(url,domains):continue
+                    if url in seen:continue
+                    if not allowed_url(url,domains):local['domain_rejected']+=1;continue
                     if stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:
                         complete=False;stats['limited']=1;break
                     seen.add(url);stats['downloads']+=1;attempted+=1
                     try:
                         final,title,text=fetch_html(session,url,domains)
+                        contrary=contradiction(d,title,text)
+                        if contrary:counter=(final,title,contrary);break
                         part=excerpt(d,title,text)
-                        if part:found=(final,title,part);break
-                    except Exception:continue
+                        if part:
+                            found=(final,title,part)
+                            if d['field']!='radio':break
+                        else:local['no_literal_evidence']+=1
+                    except ValueError as exc:
+                        reason=str(exc)
+                        local[reason if re.fullmatch(r'(?:source_http_\d{3}|source_not_allowed|unsupported_document|body_limit|body_timeout|redirect_limit)',reason) else 'parse_error']+=1
+                    except Exception as exc:local[type(exc).__name__]+=1
                     if attempted>=3:break
-                if found:break
-            if found:
+                if counter or (found and d['field']!='radio'):break
+            rejected.update(local)
+            if counter:
+                save(connect,p,'contradicted',counter);stats['contradicted']=stats.get('contradicted',0)+1
+            elif found and (d['field']!='radio' or complete):
                 save(connect,p,'found',found);stats['found']+=1
             elif complete and successful:
-                save(connect,p,'unresolved');stats['unresolved']+=1
+                save(connect,p,'unresolved',error=json.dumps(dict(local),ensure_ascii=False));stats['unresolved']+=1
             else:
                 stats['deferred']=stats.get('deferred',0)+1
             if len(unavailable)==len(providers):
                 stats['state']='provider_error' if stats.get('provider_errors') else 'quota_exhausted'
                 break
+    stats['document_rejections']=dict(rejected)
     stats['seconds']=round(time.monotonic()-start,2)
     return stats

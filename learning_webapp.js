@@ -167,7 +167,7 @@ async function loadBulk(){
  text('bulkScope',r.job_id?'Сверка #'+r.job_id+(r.current?'':' · устаревший результат, подтверждение недоступно'):'Запусти новую сверку Onliner для массовой диагностики.');
  const s=r.summary||{},counts=$('bulkCounts');counts.replaceChildren();
  for(const [k,v] of [['targets','Карточек с быстрыми поставщиками'],['cards_analyzed','Проанализировано карточек'],['cards_with_samples','Карточек с выборкой'],['without_samples','Без подходящей выборки'],['pairs_checked','Проверено пар'],['pairs_with_observed_code','Пар с кодом из каталога'],['pairs_with_linked_code','Пар с кодом из связанной группы'],['explicit_conflict','Пар с явными противоречиями'],['proposal_cards','Карточек с гипотезами'],['proposals_saved','Предложений сохранено'],['seconds','Секунд']])counts.append(make('p',v+': '+(s[k]??0)));
- if(s.research){const rs=s.research;counts.append(make('p','Поиск документации: '+({ok:'выполнен',no_api_key:'нужен ключ Exa, Tavily или Brave',quota_exhausted:'месячный лимит исчерпан',no_proposals:'нет гипотез',disabled:'отключён',provider_error:'ошибка поискового сервиса',error:'ошибка'}[rs.state]||rs.state)+' · запросов: '+(rs.queries||0)+' · найдено: '+(rs.found||0)+' · из кеша: '+(rs.cached||0),'muted'));if(rs.providers)counts.append(make('p','Запросы по сервисам: '+JSON.stringify(rs.providers)+'; за месяц: '+JSON.stringify(rs.monthly_usage||{}),'muted'));}
+ if(s.research){const rs=s.research;counts.append(make('p','Поиск документации: '+({ok:'выполнен',no_api_key:'нужен ключ Exa, Tavily или Brave',quota_exhausted:'месячный лимит исчерпан',no_proposals:'нет гипотез',disabled:'отключён',provider_error:'ошибка поискового сервиса',error:'ошибка'}[rs.state]||rs.state)+' · запросов: '+(rs.queries||0)+' · найдено: '+(rs.found||0)+' · из кеша: '+(rs.cached||0),'muted'));if(rs.providers)counts.append(make('p','Запросы по сервисам: '+JSON.stringify(rs.providers)+'; за месяц: '+JSON.stringify(rs.monthly_usage||{}),'muted'));if(rs.document_rejections)counts.append(make('p','Отказы документов: '+JSON.stringify(rs.document_rejections),'muted'));}
  if(s.time_limit||s.target_limit)counts.append(make('p','Достигнут лимит диагностики; результат частичный.','note'));
  const groups=$('bulkGroups');groups.replaceChildren();
  for(const g of r.groups||[]){
@@ -189,7 +189,10 @@ async function loadBulk(){
   node.append(make('p','Записей из связанного каталога: '+p.evidence.length+'; черновых групп с этим кодом: '+p.catalog_model_count,'muted'));
   for(const e of p.evidence)listRecord(node,e.title,[e.source+' '+e.scope+'/'+e.external_id]);
   for(const e of p.examples)listRecord(node,e.target+' · '+e.color,[e.supplier+': '+e.name,'ID '+e.pid+' · '+e.reason]);
-  if(state.owner&&r.current){
+  if(p.blocked)node.append(make('p','Подтверждение заблокировано: недостаточный идентификатор модификации или найдено противоречие.','note'));
+  if(p.research?.state==='contradicted')node.append(make('p',p.research.excerpt||'Противоречащий документ','note'));
+  if(p.research?.reason)node.append(make('p','Причины отказа поиска: '+p.research.reason,'muted'));
+  if(state.owner&&r.current&&!p.blocked){
    const label=make('label','');const cb=document.createElement('input');cb.type='checkbox';cb.style.width='auto';cb.dataset.proposal=p.id;label.append(cb,document.createTextNode(' Проверил связь по данным производителя'));
    const url=make('input','');url.type='url';url.maxLength=500;url.placeholder='HTTPS-ссылка производителя';url.dataset.source=p.id;if(p.research?.state==='found')url.value=p.research.source_url;
    const note=make('textarea','');note.maxLength=700;note.placeholder='Какая модель и код подтверждены в источнике';note.dataset.evidence=p.id;if(p.research?.state==='found')note.value=p.research.evidence;

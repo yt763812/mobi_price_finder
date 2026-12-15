@@ -79,3 +79,35 @@ class FactProcurementTests(unittest.TestCase):
                 with self.assertRaises(ValueError):publication.verify_purchase(item)
             conn.return_value.__enter__.return_value.execute.return_value.fetchall.return_value=[dict(o,price=101)]
             with self.assertRaises(ValueError):publication.verify_purchase(item)
+
+
+    def test_radio_family_only_fact_cannot_enrich_offer(self):
+        from manufacturer_facts import safe_variant_fact
+        d=dict(kind='smartphone',model='Xiaomi Redmi Note 15',source_model='Xiaomi Redmi Note 15',
+               selectors=['Xiaomi Redmi Note 15'],field='radio',value='5g',mode='append',replacement='',
+               source_url='https://www.mi.com/global/product/redmi-note-15-5g/specs/',evidence='5G variant exists.')
+        self.assertFalse(safe_variant_fact(d))
+        self.assertTrue(safe_variant_fact(dict(d,selectors=['AB12345'])))
+        t=target('Xiaomi Redmi Note 15 5G 6/128GB','черный','Мобильные телефоны','1','Redmi Note 15 5G 6/128GB (черный)')
+        self.assertFalse(fp.verify(t,offer('Xiaomi Redmi Note 15 6/128 Black EU'),Facts([dict(validate(d),id=100)])))
+
+    def test_palette_literal_rewrite_and_conflict(self):
+        t=target('Apple AirPods Max (с разъёмом USB Type-C)','полуночный','Наушники','1','AirPods Max (с разъёмом USB Type-C, полуночный)')
+        facts=registry()
+        changed,used=facts.palette_rewrite(t,'AirPods Max (2024) Midnight')
+        self.assertIn('полуночный',changed)
+        self.assertEqual([x['field'] for x in used],['color'])
+        for name in ('AirPods Max (2024) Blue','AirPods Max (2024) Midnight Black','AirPods Max (2024) Midnight Orange'):
+            self.assertEqual(facts.palette_rewrite(t,name),(name,[]))
+        self.assertFalse(fp.verify(t,offer('AirPods Max (2024) Midnight Lightning'),facts))
+
+    def test_code_removal_preserves_other_tokens(self):
+        t=target('JBL Tune 110','белый','Наушники','1','JBL Tune 110 (белый)')
+        d=dict(kind='headphones',model='JBL Tune 110',source_model='JBL Tune 110',selectors=['JBLT110WHT'],
+               field='model_code',value='JBLT110WHT',mode='replace',replacement='',
+               source_url='https://jbl.com/test',evidence='Factory code for white model.')
+        facts=Facts([dict(validate(d),id=100)])
+        changed,used,_=facts.transform(t,'Наушники JBL Tune 110 / JBLT110WHT (белый)')
+        self.assertNotIn('/',changed)
+        self.assertIn('белый',changed)
+        self.assertFalse(fp.verify(t,offer('JBL Tune 110 / JBLT110WHT (черный)'),facts))

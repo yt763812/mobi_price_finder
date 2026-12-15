@@ -126,6 +126,7 @@ def load(*,connect=None):
 
 def accept(data,actor_id,*,connect=None):
     data=validate(data)
+    if not safe_variant_fact(data):raise ValueError('Нужен отдельный заводской код модификации, а не название семейства.')
     with knowledge.connection(connect) as conn:
         prepare(conn)
         n=conn.execute("SELECT count(*) AS n FROM manufacturer_facts WHERE active").fetchone()['n']
@@ -159,6 +160,24 @@ def overview(offset=0,*,connect=None):
 
 def pattern(phrase):
     return re.compile(r'(?<!\w)'+r'\s+'.join(re.escape(x) for x in phrase.split())+r'(?!\w)',re.I)
+
+
+def variant_selector(selector,source_model):
+    """A distinct literal alphanumeric factory identifier, never family name."""
+    from onliner.comparison import nrm
+    s=str(selector).strip()
+    return bool(re.fullmatch(r'(?i)[a-zа-я0-9][a-zа-я0-9-]{4,29}',s)
+                and re.search(r'[a-zа-я]',s,re.I) and re.search(r'\d{3,}',s)
+                and not pattern(nrm(s)).search(nrm(source_model))
+                and not re.fullmatch(r'(?i)\d+(?:gb|tb|mah|hz|mm)',s))
+
+
+def safe_variant_fact(r):
+    # A model-family-only statement cannot identify the supplier's radio/SIM
+    # variant. Existing facts remain in the audit registry, not executable.
+    if r['mode']=='append' and r['field'] in ('radio','sim'):
+        return bool(r['selectors']) and all(variant_selector(s,r['source_model']) for s in r['selectors'])
+    return True
 
 
 class Facts:
@@ -204,6 +223,37 @@ class Facts:
             if found and found!={expected}:return True
         return False
 
+    def palette_rewrite(self,t,name):
+        """One literal matching factory shade; no broad color substitutions."""
+        from onliner.comparison import nrm
+        from onliner.learning import supplier_color, obvious_conflict
+        import unicodedata
+        if self.palette_conflict(t,name):return name,[]
+        candidates={}
+        for r in self.scoped(t):
+            if r['mode']!='palette' or not isinstance(r['value'],dict):continue
+            if not pattern(nrm(r['source_model'])).search(nrm(name)):continue
+            terms={alias:k for k,aliases in r['value'].items() for alias in aliases}
+            expected=terms.get(nrm(t['color']))
+            if not expected:continue
+            spans=[]
+            for alias in sorted(terms,key=lambda a:(-len(a),a)):
+                pat=r'(?<!\w)'+r'[\s-]+'.join(re.escape(x).replace('е','[её]') for x in alias.split())+r'(?!\w)'
+                for m in re.finditer(pat,name,re.I):
+                    if not any(m.start()<b and m.end()>a for a,b,_ in spans):
+                        spans.append((m.start(),m.end(),terms[alias]))
+            if len(spans)!=1 or spans[0][2]!=expected:continue
+            a,b,_=spans[0]
+            detected=supplier_color(name)
+            # If another known color is present outside the exact shade,
+            # abstain even if the palette does not include that other color.
+            if supplier_color(name[:a]+' '+name[b:]) or (detected and obvious_conflict(t['color'],detected)):continue
+            if nrm(name[a:b])==nrm(t['color']):continue
+            changed=name[:a]+t['color']+name[b:]
+            candidates.setdefault(changed,[]).append(r)
+        if len(candidates)!=1:return name,[]
+        return next(iter(candidates.items()))
+
     def matched(self,t,name):
         from onliner import comparison as cmp
         normalized=cmp.nrm(name)
@@ -219,6 +269,7 @@ class Facts:
         candidates={}
         facts=self.matched(t,name)
         for r in facts:
+            if not safe_variant_fact(r):continue
             if r['mode']=='append':
                 if r['field']=='sim':
                     # Reject any explicit SIM or other ambiguous SIM marker.
@@ -230,7 +281,27 @@ class Facts:
                 hits={(m.start(),m.end()) for s in r['selectors'] for m in pattern(s).finditer(name)}
                 if len(hits)!=1:continue
                 a,b=next(iter(hits))
-                changed=(name[:a]+r['replacement']+name[b:]).strip()
+                left,right=name[:a],name[b:]
+                # Remove only punctuation immediately surrounding a proven
+                # removable code. Keep slash-separated memory and other codes.
+                if r['field']=='model_code' and not r['replacement']:
+                    if left.rstrip().endswith('(') and right.lstrip().startswith(')'):
+                        left=left.rstrip()[:-1];right=right.lstrip()[1:]
+                    elif left.rstrip().endswith('/') and re.search(r'\s/\s*
+            else:continue
+            if changed!=name:candidates.setdefault(changed,[]).append(r)
+        if len(candidates)!=1:return None,[],facts
+        changed,used=next(iter(candidates.items()))
+        return changed,used,facts
+,left):
+                        left=re.sub(r'\s/\s*
+            else:continue
+            if changed!=name:candidates.setdefault(changed,[]).append(r)
+        if len(candidates)!=1:return None,[],facts
+        changed,used=next(iter(candidates.items()))
+        return changed,used,facts
+,' ',left)
+                changed=(left+r['replacement']+right).strip()
             else:continue
             if changed!=name:candidates.setdefault(changed,[]).append(r)
         if len(candidates)!=1:return None,[],facts

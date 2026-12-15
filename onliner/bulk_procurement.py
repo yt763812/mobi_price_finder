@@ -230,6 +230,8 @@ def analyze(targets,refs,index,facts,rate):
                     status='code_hypothesis' if draft['field']=='model_code' else 'technical_hypothesis'
                     counts['trial_verified_pairs']+=1
                     break
+            if status=='needs_evidence' and reason in ('4G/5G','SIM') and not codes:
+                counts['variant_identifier_missing']+=1
             counts[status]+=1
             gkey=(t['category'],reason,status)
             g=groups.setdefault(gkey,dict(category=t['category'],reason=reason,status=status,pairs=0,_cards=set(),examples=[]))
@@ -302,7 +304,7 @@ def dashboard(offset=0,group_offset=0,*,connect=None):
         page=pending[offset:8+offset]
         research=cached(conn,page)
         for p in page:
-            visible.append(dict(p,research=public_result(p,research.get(p['id'])),examples=[{k:v for k,v in e.items() if k not in ('target_data','offer_data')} for e in p['examples']]))
+            visible.append(dict(p,blocked=not mf.safe_variant_fact(p['draft']) or (research.get(p['id']) or {}).get('state')=='contradicted',research=public_result(p,research.get(p['id'])),examples=[{k:v for k,v in e.items() if k not in ('target_data','offer_data')} for e in p['examples']]))
         return dict(job_id=row['job_id'],current=current,summary=row['summary'],groups=row['groups'][group_offset:group_offset+10],
                     proposals=visible,total=len(pending),groups_total=len(row['groups']))
 
@@ -337,6 +339,10 @@ def approve_batch(job_id,items,actor,*,connect=None):
             if not p or conn.execute("SELECT 1 FROM procurement_bulk_decisions WHERE proposal_id=%s",(item['id'],)).fetchone():
                 raise ValueError('Предложение уже подтверждено или изменилось.')
             data=mf.validate(dict(p['draft'],source_url=item['source_url'],evidence=item['evidence']))
+            if not mf.safe_variant_fact(data):raise ValueError('Нельзя определить SIM/4G/5G только по названию семейства. Нужен отдельный заводской код.')
+            from manufacturer_research import cached
+            evidence_row=cached(conn,[p]).get(p['id'])
+            if evidence_row and evidence_row['state']=='contradicted':raise ValueError('Найдено противоречащее техническое свидетельство. Подтверждение заблокировано.')
             if not data['source_url'].startswith('https://'):raise ValueError('Нужна ссылка производителя.')
             facts=mf.Facts(active)
             # Refuse overlapping code facts in the same model scope, even

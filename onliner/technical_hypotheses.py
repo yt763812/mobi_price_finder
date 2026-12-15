@@ -35,11 +35,9 @@ def drafts(t,offer):
             for code in list(dict.fromkeys(CODE.findall(raw)))[:4]:
                 yield row('sim',wanted['sim'],'append',code)
         if wanted.get('radio')=='5g' and 'radio' not in actual:
-            # Require the literal full source model (including suffix) in
-            # raw spelling; punctuation mismatch leaves this for review.
-            matches=list(mf.pattern(anchor).finditer(raw))
-            if len(matches)==1:
-                yield row('radio','5g','append',matches[0].group())
+            for code in list(dict.fromkeys(CODE.findall(raw)))[:4]:
+                if mf.variant_selector(code,anchor):
+                    yield row('radio','5g','append',code)
     # One explicit year in the expected model, one different chip marker
     # immediately after the common model prefix in the supplier name.
     years=list(YEAR.finditer(base))
@@ -78,7 +76,7 @@ def drafts(t,offer):
 def proposals(t,offer,facts):
     """Each candidate must independently fix the rejection, with active facts."""
     for draft in list(drafts(t,offer))[:6]:
-        if not draft.get('source_model'):continue
+        if not draft.get('source_model') or not mf.safe_variant_fact(draft):continue
         if any(f['field']==draft['field'] and
                any(mf.pattern(s).search(offer['original_name']) for s in f['selectors'])
                for f in facts.scoped(t)):continue
