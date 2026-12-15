@@ -207,7 +207,7 @@ class SupplierIndexPostgresTests(unittest.TestCase):
         from manufacturer_research import run,cached,public_result
         p=dict(id='a'*64,draft=dict(model='QCY H3',source_model='qcy h3',field='model_code',
                                   value='BH23H3A',selectors=['BH23H3A']))
-        with patch.dict('os.environ',{'BRAVE_SEARCH_API_KEY':'test-only','MANUFACTURER_RESEARCH_ENABLED':'1'}), \
+        with patch.dict('os.environ',{'EXA_API_KEY':'test-only','TAVILY_API_KEY':'','BRAVE_SEARCH_API_KEY':'','MANUFACTURER_SEARCH_PROVIDERS':'exa','MANUFACTURER_RESEARCH_ENABLED':'1'}), \
              patch('manufacturer_research.search',return_value=['https://qcy.com/products/h3']) as search, \
              patch('manufacturer_research.fetch_html',return_value=('https://qcy.com/products/h3','QCY H3','Model number BH23H3A')):
             first=run([p],connect=self.connect)
@@ -215,7 +215,9 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             self.assertEqual(first['found'],1)
             self.assertEqual(second['cached'],1)
             search.assert_called_once()
-            self.assertNotIn('test-only',str(search.call_args.args[2]))
+            self.assertNotIn('test-only',str(search.call_args.args[3:]))
+            self.assertEqual(first['providers'],{'exa':1})
+            self.assertEqual(first['monthly_usage'],{'exa':1})
         with self.connect() as conn:
             row=cached(conn,[p])[p['id']]
         result=public_result(p,row)
@@ -223,3 +225,42 @@ class SupplierIndexPostgresTests(unittest.TestCase):
         self.assertIn('bh23h3a',result['evidence'].lower())
         self.assertEqual(result['source_url'],'https://qcy.com/products/h3')
         self.assertIsNone(public_result(dict(p,draft=dict(p['draft'],value='another')),row))
+
+
+    def test_search_usage_persistent_hard_cap_and_fallback(self):
+        from manufacturer_search import reserve
+        from manufacturer_research import run
+        self.assertEqual(reserve(self.connect,'exa',2),1)
+        self.assertEqual(reserve(self.connect,'exa',2),2)
+        self.assertIsNone(reserve(self.connect,'exa',2))
+        p=dict(id='b'*64,draft=dict(model='QCY H3',source_model='qcy h3',field='model_code',
+                                  value='BH23H3A',selectors=['BH23H3A']))
+        with patch.dict('os.environ',{'EXA_API_KEY':'test-exa','TAVILY_API_KEY':'test-tavily','BRAVE_SEARCH_API_KEY':'',
+            'MANUFACTURER_SEARCH_PROVIDERS':'exa,tavily','MANUFACTURER_EXA_MONTHLY_LIMIT':'2',
+            'MANUFACTURER_TAVILY_MONTHLY_LIMIT':'1','MANUFACTURER_RESEARCH_ENABLED':'1'}), \
+             patch('manufacturer_research.search',return_value=['https://qcy.com/products/h3']) as search, \
+             patch('manufacturer_research.fetch_html',return_value=('https://qcy.com/products/h3','QCY H3','Model number BH23H3A')):
+            result=run([p],connect=self.connect)
+            self.assertEqual(result['quota_exhausted'],['exa'])
+            self.assertEqual(result['providers'],{'tavily':1})
+            self.assertEqual(result['found'],1)
+            self.assertEqual(search.call_args.args[1],'tavily')
+            other=run([dict(p,id='c'*64)],connect=self.connect)
+            self.assertEqual(other['state'],'quota_exhausted')
+            self.assertEqual(other['queries'],0)
+            search.assert_called_once()
+
+    def test_search_provider_error_falls_back_without_caching_failure(self):
+        from manufacturer_research import run,cached
+        p=dict(id='d'*64,draft=dict(model='QCY H3',source_model='qcy h3',field='model_code',
+                                  value='BH23H3A',selectors=['BH23H3A']))
+        with patch.dict('os.environ',{'EXA_API_KEY':'a','TAVILY_API_KEY':'b','BRAVE_SEARCH_API_KEY':'',
+             'MANUFACTURER_SEARCH_PROVIDERS':'exa,tavily','MANUFACTURER_EXA_MONTHLY_LIMIT':'10',
+             'MANUFACTURER_TAVILY_MONTHLY_LIMIT':'10','MANUFACTURER_RESEARCH_ENABLED':'1'}), \
+             patch('manufacturer_research.search',side_effect=[ValueError('bad'),[]]):
+            result=run([p],connect=self.connect)
+            self.assertEqual(result['provider_errors'],['exa'])
+            self.assertEqual(result['providers'],{'exa':1,'tavily':1})
+            self.assertEqual(result['deferred'],1)
+        with self.connect() as conn:
+            self.assertEqual(cached(conn,[p]),{})

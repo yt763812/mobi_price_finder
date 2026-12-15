@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 import catalog_knowledge as knowledge
 
 log=logging.getLogger(__name__)
-SEARCH_URL='https://api.search.brave.com/res/v1/web/search'
+from manufacturer_search import configured, reserve, search
 MAX_BODY=1_000_000
 MAX_PDF=2_000_000
 MAX_QUERIES=6
@@ -68,16 +68,6 @@ def public_host(host):
         addresses=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
         return bool(addresses) and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses)
     except (OSError,ValueError):return False
-
-
-def search(session,key,query):
-    # No redirect may forward the search credential to another origin.
-    with session.get(SEARCH_URL,params={'q':query,'count':5},
-                     headers={'X-Subscription-Token':key,'Accept':'application/json'},
-                     timeout=(3,6),allow_redirects=False,stream=True) as response:
-        if response.status_code!=200:raise ValueError('search_http_'+str(response.status_code))
-        data=json.loads(read_limited(response,250000))
-        return [r.get('url','') for r in data.get('web',{}).get('results',[])[:5] if isinstance(r,dict)]
 
 
 def read_limited(response,limit):
@@ -211,14 +201,18 @@ def save(connect,p,state,source=None,error=None):
 
 def run(proposals,*,connect=None):
     start=time.monotonic()
-    key=os.getenv('BRAVE_SEARCH_API_KEY','').strip()
     if os.getenv('MANUFACTURER_RESEARCH_ENABLED','1')!='1':return {'state':'disabled'}
     if not proposals:return {'state':'no_proposals','queries':0}
-    if not key:return {'state':'no_api_key','queries':0}
+    providers=configured()
+    if not providers:return {'state':'no_api_key','queries':0}
     with knowledge.connection(connect) as conn:
         knowledge.prepare(conn)
         old=cached(conn,proposals)
-    stats={'state':'ok','queries':0,'downloads':0,'found':0,'cached':0,'unresolved':0,'unsupported_brand':0}
+    stats={'state':'ok','queries':0,'downloads':0,'found':0,'cached':0,'unresolved':0,
+           'unsupported_brand':0,'providers':{},'monthly_usage':{}}
+    unavailable=set()
+    def limited():
+        return stats['queries']>=MAX_QUERIES or stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS
     with requests.Session() as session:
         session.trust_env=False
         for p in proposals:
@@ -227,37 +221,51 @@ def run(proposals,*,connect=None):
                 stats['cached']+=1;continue
             d=p['draft'];domains=domains_for(d['model']);parts=terms(d)
             if not domains or not parts:stats['unsupported_brand']+=1;continue
-            if stats['queries']>=MAX_QUERIES or stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:
+            if limited():
                 stats['limited']=1;break
-            # Alternate allowed domains on retry, without an untrusted
-            # broad web fallback. Search only model/selector/feature terms.
+            # Query contains only the technical model and feature terms.
+            query=' '.join('"'+str(x).replace('"','')+'"' for x in parts[:2])+' '+str(parts[2])
             domain=domains[0] if not r else domains[int(r['checked_at'].timestamp())%len(domains)]
-            query=' '.join('"'+str(x).replace('"','')+'"' for x in parts[:2])+' '+str(parts[2])+' site:'+domain
-            stats['queries']+=1
-            try:urls=search(session,key,query[:350])
-            except Exception as exc:
-                # Do not cache authentication/rate/provider errors as a
-                # negative finding and never log secret or URL with key.
-                stats['state']='provider_error'
-                log.warning('MANUFACTURER_RESEARCH search failed: %s',type(exc).__name__)
-                break
-            found=None;attempted=0;exhausted=False
-            for url in dict.fromkeys(urls):
-                if not allowed_url(url,domains):continue
-                if stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:
-                    exhausted=True;stats['limited']=1;break
-                stats['downloads']+=1;attempted+=1
-                try:
-                    final,title,text=fetch_html(session,url,domains)
-                    part=excerpt(d,title,text)
-                    if part:found=(final,title,part);break
-                except Exception:continue
-                if attempted>=3:break
+            ordered_domains=[domain]+[x for x in domains if x!=domain]
+            found=None;complete=True;successful=False;seen=set()
+            for provider,key,limit in providers:
+                if provider in unavailable:complete=False;continue
+                if limited():complete=False;stats['limited']=1;break
+                # A DB failure must stop requests rather than bypass the cap.
+                used=reserve(connect,provider,limit)
+                if used is None:
+                    unavailable.add(provider);complete=False
+                    stats.setdefault('quota_exhausted',[]).append(provider);continue
+                stats['monthly_usage'][provider]=used
+                stats['queries']+=1
+                stats['providers'][provider]=stats['providers'].get(provider,0)+1
+                try:urls=search(session,provider,key,query[:300],ordered_domains)
+                except Exception as exc:
+                    unavailable.add(provider);complete=False
+                    stats.setdefault('provider_errors',[]).append(provider)
+                    log.warning('MANUFACTURER_RESEARCH %s failed: %s',provider,type(exc).__name__)
+                    continue
+                successful=True;attempted=0
+                for url in dict.fromkeys(urls):
+                    if url in seen or not allowed_url(url,domains):continue
+                    if stats['downloads']>=MAX_DOWNLOADS or time.monotonic()-start>=SOFT_SECONDS:
+                        complete=False;stats['limited']=1;break
+                    seen.add(url);stats['downloads']+=1;attempted+=1
+                    try:
+                        final,title,text=fetch_html(session,url,domains)
+                        part=excerpt(d,title,text)
+                        if part:found=(final,title,part);break
+                    except Exception:continue
+                    if attempted>=3:break
+                if found:break
             if found:
                 save(connect,p,'found',found);stats['found']+=1
-            elif exhausted:
-                break
-            else:
+            elif complete and successful:
                 save(connect,p,'unresolved');stats['unresolved']+=1
+            else:
+                stats['deferred']=stats.get('deferred',0)+1
+            if len(unavailable)==len(providers):
+                stats['state']='provider_error' if stats.get('provider_errors') else 'quota_exhausted'
+                break
     stats['seconds']=round(time.monotonic()-start,2)
     return stats

@@ -25,7 +25,7 @@ class ResearchTests(unittest.TestCase):
         self.assertIsNotNone(excerpt(d,'iPhone 16','A3286 with nano SIM tray'))
 
     def test_no_key_no_network(self):
-        with patch.dict('os.environ',{'BRAVE_SEARCH_API_KEY':''}),patch('manufacturer_research.requests.Session') as s:
+        with patch.dict('os.environ',{'BRAVE_SEARCH_API_KEY':'','EXA_API_KEY':'','TAVILY_API_KEY':''}),patch('manufacturer_research.requests.Session') as s:
             self.assertEqual(run([{'id':'x','draft':{}}])['state'],'no_api_key')
             s.assert_not_called()
 
@@ -51,3 +51,31 @@ class ResearchTests(unittest.TestCase):
         buf=io.BytesIO()
         writer.write(buf)
         self.assertEqual(extract_pdf(buf.getvalue()).strip(),'')
+
+
+    def test_search_provider_payloads_and_no_redirects(self):
+        import json
+        from manufacturer_search import search
+        for name in ('exa','tavily','brave'):
+            session=MagicMock()
+            method=session.get if name=='brave' else session.post
+            response=method.return_value.__enter__.return_value
+            response.status_code=200
+            rows={'results':[{'url':'https://apple.com/model'}]}
+            response.iter_content.return_value=[json.dumps({'web':rows} if name=='brave' else rows).encode()]
+            self.assertEqual(search(session,name,'secret','iPhone A3286',['apple.com']),['https://apple.com/model'])
+            kwargs=method.call_args.kwargs
+            self.assertFalse(kwargs['allow_redirects'])
+            if name=='exa':
+                self.assertEqual(kwargs['json'],{'query':'iPhone A3286','type':'lite','numResults':5,'includeDomains':['apple.com']})
+            elif name=='tavily':
+                self.assertEqual(kwargs['json']['search_depth'],'basic')
+                self.assertFalse(kwargs['json']['include_answer'])
+            self.assertNotIn('secret',str(kwargs.get('json') or kwargs.get('params')))
+
+    def test_provider_order_and_hard_limits(self):
+        from manufacturer_search import configured
+        with patch.dict('os.environ',{'EXA_API_KEY':'a','TAVILY_API_KEY':'b','BRAVE_SEARCH_API_KEY':'c',
+                                      'MANUFACTURER_EXA_MONTHLY_LIMIT':'999999','MANUFACTURER_TAVILY_MONTHLY_LIMIT':'bad',
+                                      'MANUFACTURER_SEARCH_PROVIDERS':'exa,tavily,brave,exa'}):
+            self.assertEqual(configured(),[('exa','a',2000),('brave','c',800)])
