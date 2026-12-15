@@ -111,3 +111,16 @@ class FactProcurementTests(unittest.TestCase):
         self.assertNotIn('/',changed)
         self.assertIn('белый',changed)
         self.assertFalse(fp.verify(t,offer('JBL Tune 110 / JBLT110WHT (черный)'),facts))
+
+
+    def test_scoped_palette_and_generation_full_verifier(self):
+        facts=registry()
+        t=target('Apple AirPods Max (с разъёмом USB Type-C)','полуночный','Наушники','1','AirPods Max (с разъёмом USB Type-C, полуночный)')
+        proof=fp.verify(t,offer('AirPods Max (2024) Midnight'),facts)
+        self.assertEqual({p['field'] for p in proof},{'connector','color'})
+        for name in ('AirPods Max (2024) Blue','AirPods Max (2024) Midnight Orange','AirPods Max (2024) Midnight Lightning'):
+            self.assertFalse(fp.verify(t,offer(name),facts),name)
+        t=target('Apple iPad Pro 11" 2025 512GB','серебристый','Планшеты','2','iPad Pro 11" 2025 512GB (Wi-Fi, серебристый)')
+        self.assertTrue(fp.verify(t,offer('iPad Pro 11 M5 512 silver Wi Fi'),facts))
+        for name in ('iPad Pro 11 M5 256 silver Wi Fi','iPad Pro 11 M5 512 silver Cellular','iPad Pro 11 M5 512 black Wi Fi','iPad Pro 11 M5 512 silver'):
+            self.assertFalse(fp.verify(t,offer(name),facts),name)

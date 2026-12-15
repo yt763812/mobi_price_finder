@@ -227,7 +227,6 @@ class Facts:
         """One literal matching factory shade; no broad color substitutions."""
         from onliner.comparison import nrm
         from onliner.learning import supplier_color, obvious_conflict
-        import unicodedata
         if self.palette_conflict(t,name):return name,[]
         candidates={}
         for r in self.scoped(t):
@@ -287,20 +286,8 @@ class Facts:
                 if r['field']=='model_code' and not r['replacement']:
                     if left.rstrip().endswith('(') and right.lstrip().startswith(')'):
                         left=left.rstrip()[:-1];right=right.lstrip()[1:]
-                    elif left.rstrip().endswith('/') and re.search(r'\s/\s*
-            else:continue
-            if changed!=name:candidates.setdefault(changed,[]).append(r)
-        if len(candidates)!=1:return None,[],facts
-        changed,used=next(iter(candidates.items()))
-        return changed,used,facts
-,left):
-                        left=re.sub(r'\s/\s*
-            else:continue
-            if changed!=name:candidates.setdefault(changed,[]).append(r)
-        if len(candidates)!=1:return None,[],facts
-        changed,used=next(iter(candidates.items()))
-        return changed,used,facts
-,' ',left)
+                    elif left.rstrip().endswith('/') and re.search(r'\s/\s*$',left):
+                        left=re.sub(r'\s/\s*$',' ',left)
                 changed=(left+r['replacement']+right).strip()
             else:continue
             if changed!=name:candidates.setdefault(changed,[]).append(r)

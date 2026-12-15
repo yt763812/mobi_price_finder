@@ -257,10 +257,10 @@ class SupplierIndexPostgresTests(unittest.TestCase):
         with patch.dict('os.environ',{'EXA_API_KEY':'a','TAVILY_API_KEY':'b','BRAVE_SEARCH_API_KEY':'',
              'MANUFACTURER_SEARCH_PROVIDERS':'exa,tavily','MANUFACTURER_EXA_MONTHLY_LIMIT':'10',
              'MANUFACTURER_TAVILY_MONTHLY_LIMIT':'10','MANUFACTURER_RESEARCH_ENABLED':'1'}), \
-             patch('manufacturer_research.search',side_effect=[ValueError('bad'),[]]):
+             patch('manufacturer_research.search',side_effect=[ValueError('bad'),[],[]]):
             result=run([p],connect=self.connect)
             self.assertEqual(result['provider_errors'],['exa'])
-            self.assertEqual(result['providers'],{'exa':1,'tavily':1})
+            self.assertEqual(result['providers'],{'exa':1,'tavily':2})
             self.assertEqual(result['deferred'],1)
         with self.connect() as conn:
             self.assertEqual(cached(conn,[p]),{})
