@@ -299,3 +299,28 @@ class SupplierIndexPostgresTests(unittest.TestCase):
                 conn.execute("UPDATE onliner_candidates SET pricing=pricing||%s WHERE id=%s",(Jsonb({'cost_byn':'1001.00'}),rows[1]['id']))
             with self.assertRaises(ValueError):web.confirm(1,token)
             self.assertEqual(sum(web.journal(1)['states'].values()),2)
+
+
+    def test_publication_web_mass_approval_current_ready_only(self):
+        from onliner import publication_webapp as web,store
+        from onliner.test_publication_webapp import item
+        from psycopg.types.json import Jsonb
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1}),patch.object(store,'launch_ids',return_value={1}):
+            store.init()
+            with self.connect() as conn:
+                job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
+                for x,state,kind in ((item(1,'123'),'pending','candidate'),(item(2,'124'),'needs_review','uncertain')):
+                    conn.execute("""INSERT INTO onliner_candidates(fingerprint,last_job_id,category,model,color,review_kind,status,catalog_lookup,pricing)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(str(x['id']),job,x['category'],x['model'],x['color'],kind,state,Jsonb(x['catalog_lookup']),Jsonb(x['pricing'])))
+            rows=web.snapshot(1)['pending_items']
+            self.assertEqual(len(rows),2)
+            self.assertIsNone(rows[1]['approval_digest'])
+            entries=[dict(id=rows[0]['id'],digest=rows[0]['approval_digest'])]
+            with self.assertRaises(ValueError):web.approve_selected(1,job+1,entries)
+            with self.assertRaises(ValueError):web.approve_selected(1,job,entries+[dict(id=rows[1]['id'],digest='0'*64)])
+            self.assertEqual(web.snapshot(1)['pending'],2)
+            self.assertEqual(web.approve_selected(1,job,entries)['count'],1)
+            self.assertEqual(len(web.snapshot(1)['eligible']),1)
+            self.assertEqual(web.journal(1)['states'],{})
+            with self.connect() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) AS n FROM onliner_decisions WHERE actor_id=1").fetchone()['n'],1)

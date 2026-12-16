@@ -1,5 +1,7 @@
 """Authenticated iPhone publication Mini App; writes only to the existing queue."""
 import secrets
+import hashlib
+import json
 import threading
 import time
 from collections import OrderedDict,Counter
@@ -64,12 +66,73 @@ def item_view(item,discounts,reason=None):
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
                 competitor=competitor_view(item))
 
+def approval_check(item,discounts):
+    """Mass approval is for ready candidates only, not the uncertain group."""
+    if item.get('status')!='pending' or item.get('review_kind')!='candidate':
+        raise ValueError('Требуется индивидуальная проверка в Telegram.')
+    if item.get('publication_state') not in (None,'blocked'):
+        raise ValueError('Для товара уже есть отправка.')
+    approved=dict(item,status='approved')
+    payload=pub.build_payload(approved,discounts)
+    if not margin_ok(approved,payload):
+        raise ValueError('Цена не проходит проверку себестоимости и комиссий.')
+    # Bind approval to the actual visible quote, model, reason, and lookup.
+    # Competitor observations are display-only and do not invalidate it.
+    basis=[pub.batch_digest([approved],discounts),item.get('reason'),item.get('catalog_lookup')]
+    digest=hashlib.sha256(json.dumps(basis,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return digest,payload
+
+
+def pending_view(item,discounts):
+    v=item_view(item,discounts)
+    v['review_reason']=item.get('reason')
+    try:
+        v['approval_digest'],_=approval_check(item,discounts)
+    except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
+        v['approval_digest']=None;v['reason']=str(exc)[:300]
+    return v
+
+
+def approve_selected(actor,job_id,entries):
+    """Explicit approval only; atomic current-job decisions, no publication."""
+    require(actor);job_id=integer(job_id,1,2**53-1)
+    if not isinstance(entries,list) or not 1<=len(entries)<=MAX_BATCH:raise ValueError('Выбери от 1 до 200 товаров.')
+    if any(not isinstance(x,dict) or set(x)!={'id','digest'} or not isinstance(x['digest'],str) or len(x['digest'])!=64 for x in entries):
+        raise ValueError('Некорректное согласование.')
+    cids=ids([x['id'] for x in entries]);digests={x['id']:x['digest'] for x in entries}
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        job=conn.execute('SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
+        if not job or job['state']!='completed' or job['id']!=job_id:raise ValueError('Сверка обновилась. Обнови список.')
+        rows=conn.execute('SELECT * FROM onliner_candidates WHERE id=ANY(%s) ORDER BY id FOR UPDATE',(cids,)).fetchall()
+        if len(rows)!=len(cids) or any(x['last_job_id']!=job_id for x in rows):raise ValueError('Список изменился. Обнови товары.')
+        discounts=promo.get_settings(conn);seen=set()
+        for row in rows:
+            digest,payload=approval_check(row,discounts)
+            if digest!=digests[row['id']]:raise ValueError('Данные или цены изменились. Обнови список.')
+            pid=str(payload['productId'])
+            if pid in seen:raise ValueError('Повтор productId. Проверь товары вручную.')
+            seen.add(pid)
+            if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
+                (state IN ('queued','checking','sending','accepted','uncertain') OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job_id)).fetchone():
+                raise ValueError('Для productId '+pid+' уже есть отправка.')
+            # Keep the original approval gate for fact-backed purchases.
+            pricing=row.get('pricing') or {}
+            if pricing.get('manufacturer_proof') or pricing.get('verification')=='manufacturer_facts':
+                try:pub.verify_purchase(row,payload)
+                except Exception:raise ValueError('Закупка изменилась: '+row['model']+'. Нужна проверка.') from None
+        for row in rows:
+            conn.execute("UPDATE onliner_candidates SET status='approved',decision_by=%s,decided_at=now() WHERE id=%s",(actor,row['id']))
+            conn.execute("INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status) VALUES (%s,%s,%s,'approved')",(row['id'],actor,row['status']))
+    return dict(count=len(rows))
+
+
 def snapshot(actor):
     require(actor);s=pub.publication_snapshot();discounts=promo.get_settings();job=s['job']
     return dict(job=dict(id=job['id'],state=job['state']) if job else None,
                 eligible=[item_view(x,discounts) for x in s['eligible']],
                 excluded=[item_view(x,discounts,reason) for x,reason in s['excluded']],
-                pending=s['pending'],approved=s['approved'],other_approved=s['other_approved'],max_batch=MAX_BATCH)
+                pending=s['pending'],pending_items=[pending_view(x,discounts) for x in s.get('pending_items',[])],approved=s['approved'],other_approved=s['other_approved'],max_batch=MAX_BATCH)
 
 def competitor_page(actor,job_id,cids):
     """Reuse the chat's bounded shared public API lookup and sync-scoped cache."""
@@ -80,6 +143,7 @@ def competitor_page(actor,job_id,cids):
         raise ValueError('Сверка обновилась. Обнови список.')
     lookup={x['id']:x for x in s['eligible']}
     lookup.update({x['id']:x for x,_ in s['excluded']})
+    lookup.update({x['id']:x for x in s.get('pending_items',[])})
     if any(cid not in lookup for cid in cids):raise ValueError('Состав предложений изменился. Обнови список.')
     items=[lookup[cid] for cid in cids]
     competitor.page_prices(items,max_seconds=15)
@@ -89,6 +153,7 @@ def competitor_page(actor,job_id,cids):
         raise ValueError('Сверка обновилась. Обнови список.')
     refreshed={x['id']:x for x in current['eligible']}
     refreshed.update({x['id']:x for x,_ in current['excluded']})
+    refreshed.update({x['id']:x for x in current.get('pending_items',[])})
     return dict(job_id=job_id,rows=[dict(id=cid,competitor=competitor_view(refreshed[cid])) for cid in cids if cid in refreshed])
 
 
@@ -178,6 +243,7 @@ def cancel(actor,batch):
 def dispatch(path,data,uid):
     actor=int(uid);require(actor)
     if path=='/api/publication/list':return snapshot(actor)
+    if path=='/api/publication/approve':return approve_selected(actor,data.get('job_id'),data.get('entries'))
     if path=='/api/publication/competitor':return competitor_page(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/preview':return preview(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/confirm':return confirm(actor,data.get('token'))

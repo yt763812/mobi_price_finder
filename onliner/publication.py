@@ -80,7 +80,7 @@ def publication_snapshot():
     from . import store
     with store.connect() as conn:
         job=conn.execute('SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
-        result={'job':job,'eligible':[],'excluded':[],'pending':0,'approved':0,'other_approved':0}
+        result={'job':job,'eligible':[],'excluded':[],'pending':0,'pending_items':[],'approved':0,'other_approved':0}
         if not job or job['state']!='completed':return result
         rows=conn.execute("""SELECT c.*, a.state AS publication_state,
             a.import_id AS publication_import_id, a.detail AS publication_detail
@@ -99,6 +99,7 @@ def publication_snapshot():
                 continue
             if item['status'] in ('pending','needs_review'):
                 result['pending']+=1
+                result['pending_items'].append(item)
                 continue
             if item['status']!='approved':continue
             result['approved']+=1

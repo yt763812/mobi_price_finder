@@ -87,3 +87,12 @@ class PublicationWebTests(unittest.TestCase):
             prices.assert_not_called()
             self.assertEqual(web.competitor_page(1,10,[1])['rows'][0]['competitor']['price'],'1800.00')
             prices.assert_called_once()
+
+
+    def test_pending_ready_only_and_digest(self):
+        x=dict(item(),status='pending',review_kind='candidate')
+        v=web.pending_view(x,(0,0,0,0))
+        self.assertTrue(v['approval_digest'])
+        for bad in (dict(x,status='needs_review'),dict(x,review_kind='uncertain'),dict(x,pricing=dict(x['pricing'],status='no_offer'))):
+            self.assertIsNone(web.pending_view(bad,(0,0,0,0))['approval_digest'])
+        self.assertNotEqual(v['approval_digest'],web.pending_view(dict(x,manager_price_byn='2100'),(0,0,0,0))['approval_digest'])
