@@ -12,6 +12,7 @@ function controls(){
  $('prev').disabled=busy||page===0;$('next').disabled=busy||(page+1)*PAGE>=filtered.length;
  $('preview').disabled=busy||!selected.size||snapshot?.job?.state!=='completed';
  $('selectAll').disabled=busy||$('status').value!=='eligible'||!filtered.length;
+ $('checkCompetitor').disabled=busy||snapshot?.job?.state!=='completed'||!filtered.length;
  $('confirm').disabled=busy||!preview?.token||!$('agree').checked||Date.now()>expires;
  $('logPrev').disabled=busy||offset===0;$('logNext').disabled=busy||!journal||offset+journal.page>=Object.values(journal.states).reduce((a,b)=>a+b,0);
  $('cancel').disabled=busy||!journal?.can_cancel;
@@ -25,6 +26,25 @@ async function api(action,data={}){
 async function work(fn){if(busy)return;busy=true;controls();notify('');try{await fn()}catch(e){notify(e.message,true)}finally{busy=false;controls()}}
 function stat(root,value,label){const n=el('div',null,'stat');n.append(el('strong',value),el('span',label));root.append(n)}
 function money(root,fields){const n=el('div',null,'money');for(const [k,v] of fields){const cell=el('div',k);cell.append(el('strong',v==null?'—':v+' BYN'));n.append(cell)}root.append(n)}
+function competitorNote(root,item){
+ const c=item.competitor||{},status=c.status;
+ const when=c.checked_at?new Date(c.checked_at):null;
+ const date=when&&!Number.isNaN(when.getTime())?' · '+when.toLocaleString('ru-RU'):'';
+ const note=el('div',null,'compare');
+ if(status==='found'&&c.price!=null){
+  const recommended=Number(item.recommended),price=Number(c.price);
+  if(item.recommended!=null&&Number.isFinite(recommended)&&Number.isFinite(price)&&price>0){
+   const diff=recommended-price;
+   note.append(el('div',Math.abs(diff)<.005?'Рекомендованная цена совпадает с НВ Техно':'Рекомендованная '+(diff>0?'выше':'ниже')+' на '+Math.abs(diff).toFixed(2)+' BYN',diff>0.005?'higher':diff<-.005?'lower':'muted'));
+  }
+  if(c.promo!=null)note.append(el('div','НВ Техно по промокоду: '+c.promo+' BYN'));
+  note.append(el('div',(c.complete?'Цена проверена':'Найденное предложение; ответ API неполный')+date,'muted'))
+ }else{
+  const labels={not_found:'Предложение не найдено в полном ответе API',key_unverified:'Карточка не подтверждена',not_checked:'Цена ещё не проверена',api_error:'API недоступен',unverified:'Предложение не подтверждено'};
+  note.append(el('div','НВ Техно: '+(labels[status]||'Цена не проверена')+date,'muted'))
+ }
+ root.append(note)
+}
 function modelFamily(name){return String(name||'').replace(/\s+\d+\s*(?:GB|TB|ГБ|ТБ).*$/i,'').replace(/\s+(?:nano-SIM|eSIM|SIM\+eSIM).*$/i,'').trim()}
 function setTab(name){tab=name;for(const id of ['list','previewPanel','journal'])$(id).hidden=id!==name;$('tabList').setAttribute('aria-selected',String(name!=='journal'));$('tabJournal').setAttribute('aria-selected',String(name==='journal'));controls()}
 function selection(){const limit=snapshot?.max_batch||200;$('selection').textContent='Выбрано '+selected.size+' / '+limit+' · найдено '+filtered.length;$('preview').textContent='Проверить выбранные ('+selected.size+')';controls()}
@@ -41,7 +61,8 @@ function renderList(){
   const row=el('div',null,'record'),main=el('div',null,'record-main'),content=el('div',null,'record-content');
   if(!excluded){const cb=el('input');cb.type='checkbox';cb.checked=selected.has(item.id);cb.setAttribute('aria-label','Выбрать '+item.model+' '+item.color);cb.onchange=()=>{if(cb.checked){if(selected.size>=snapshot.max_batch){cb.checked=false;notify('Достигнут лимит партии.',true);return}selected.add(item.id)}else selected.delete(item.id);selection()};main.append(cb)}
   content.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(item.supplier||'—')+' · доставка '+(item.delivery??'—')+' дн.','muted'));
-  money(content,[['Закупка',item.cost],['Рекомендовано',item.recommended],['Согласовано',item.price],['Промо',item.promo]]);
+  money(content,[['Закупка',item.cost],['Рекомендовано',item.recommended],['НВ Техно',item.competitor?.price],['Согласовано',item.price],['Промо',item.promo]]);
+  competitorNote(content,item);
   if(item.reason)content.append(el('p',item.reason,'error'));main.append(content);row.append(main);root.append(row)
  }
  $('page').textContent=(filtered.length?page+1:0)+' / '+Math.ceil(filtered.length/PAGE);selection()
@@ -60,7 +81,8 @@ function renderPreview(){
  if(preview.profile)for(const [k,v] of Object.entries(preview.profile))$('profileFields').append(el('p',({producer:'Изготовитель',importer:'Импортёр',serviceCenters:'Сервисные центры',warranty:'Гарантия (мес.)',deliveryTownTime:'Минск (дн.)',deliveryCountryTime:'РБ (дн.)',termHalva:'Халва (мес.)',comment:'Комментарий',currency:'Валюта',isCashless:'Безналичный расчёт',hasOnlinerPrime:'Onliner Prime',inStock:'В наличии',pricePromo:'Промо по умолчанию'}[k]||k)+': '+v,'muted'));
  for(const item of preview.rows){
   const n=el('div',null,'record');n.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(modes[item.mode]||item.mode),'tag'));
-  money(n,[['Закупка',item.cost],['Старая цена',item.old_price],['Новая цена',item.price],['Старое промо',item.old_promo],['Новое промо',item.promo]]);
+  money(n,[['Рекомендовано',item.recommended],['НВ Техно',item.competitor?.price],['Закупка',item.cost],['Старая цена',item.old_price],['Новая цена',item.price],['Старое промо',item.old_promo],['Новое промо',item.promo]]);
+  competitorNote(n,item);
   if(item.reason)n.append(el('p',item.reason,'error'));$('previewRows').append(n)
  }
  $('agree').checked=false;$('confirm').textContent='Поставить в очередь ('+preview.count+')';setTab('previewPanel')
@@ -77,6 +99,18 @@ async function loadJournal(){
 }
 $('search').oninput=()=>filter();$('model').onchange=()=>filter();$('status').onchange=()=>filter();
 $('selectAll').onclick=()=>{for(const x of filtered){if(selected.size>=snapshot.max_batch)break;selected.add(x.id)}renderList();if(filtered.some(x=>!selected.has(x.id)))notify('Выбраны первые '+snapshot.max_batch+' подходящих с учётом прежнего выбора. Остальные можно отправить следующей партией.')};
+$('checkCompetitor').onclick=()=>work(async()=>{
+ const items=filtered.slice(page*PAGE,(page+1)*PAGE);
+ if(!items.length)return;
+ notify('Проверяю предложения НВ Техно…');
+ const r=await api('competitor',{job_id:snapshot.job.id,ids:items.map(x=>x.id)});
+ const byId=new Map(r.rows.map(x=>[x.id,x.competitor]));
+ for(const item of [...snapshot.eligible,...snapshot.excluded])if(byId.has(item.id))item.competitor=byId.get(item.id);
+ filter(false);
+ const found=r.rows.filter(x=>x.competitor.status==='found').length;
+ const pending=r.rows.filter(x=>x.competitor.status==='not_checked').length;
+ notify('Найдено цен: '+found+' из '+items.length+(pending?'; ещё не проверено: '+pending+'. Можно повторить проверку.':'.'))
+});
 $('clear').onclick=()=>{selected.clear();renderList()};$('prev').onclick=()=>{page=Math.max(0,page-1);renderList()};$('next').onclick=()=>{page++;renderList()};
 $('preview').onclick=()=>work(async()=>{notify('Читаю текущий прайс Onlíner…');preview=await api('preview',{job_id:snapshot.job.id,ids:[...selected]});expires=Date.now()+preview.ttl*1000;renderPreview();notify('Предпросмотр готов. Отправки не было.')});
 $('agree').onchange=controls;$('back').onclick=()=>{preview=null;setTab('list')};

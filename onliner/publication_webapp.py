@@ -6,7 +6,7 @@ from collections import OrderedDict,Counter
 from decimal import Decimal
 from uuid import UUID,uuid4
 import requests
-from . import store,publication as pub,promo
+from . import store,publication as pub,promo,competitor
 from .publication_draft import final_price
 
 MAX_BATCH=200
@@ -36,6 +36,24 @@ def batch_uuid(value):
 
 def number(x):return str(x) if x is not None else None
 
+def competitor_view(item):
+    c=(item.get('pricing') or {}).get('competitor') or {}
+    if not isinstance(c,dict) or str(c.get('shop_id'))!=competitor.SHOP_ID:
+        return dict(status='not_checked',price=None,promo=None,checked_at=None)
+    def positive(value):
+        try:
+            n=Decimal(str(value))
+            return str(n.quantize(Decimal('.01'))) if n.is_finite() and n>0 else None
+        except (ValueError,TypeError,ArithmeticError):return None
+    status=c.get('status') or 'not_checked'
+    price=positive(c.get('price')) if status=='found' else None
+    promo_price=positive(c.get('promo')) if price else None
+    if promo_price and Decimal(promo_price)>=Decimal(price):promo_price=None
+    if status=='found' and not price:status='unverified'
+    return dict(status=status,price=price,promo=promo_price,checked_at=c.get('checked_at'),
+                complete=c.get('complete') is True)
+
+
 def item_view(item,discounts,reason=None):
     p=item.get('pricing') or {};lookup=item.get('catalog_lookup') or {}
     try:price=str(final_price(item))
@@ -43,7 +61,8 @@ def item_view(item,discounts,reason=None):
     q=promo.promo_quote(item,discounts) if p.get('status')=='ok' else {}
     return dict(id=item['id'],model=item['model'],color=item.get('color'),pid=str(lookup.get('product_id') or ''),
                 title=lookup.get('title'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
-                price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason)
+                price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
+                competitor=competitor_view(item))
 
 def snapshot(actor):
     require(actor);s=pub.publication_snapshot();discounts=promo.get_settings();job=s['job']
@@ -51,6 +70,27 @@ def snapshot(actor):
                 eligible=[item_view(x,discounts) for x in s['eligible']],
                 excluded=[item_view(x,discounts,reason) for x,reason in s['excluded']],
                 pending=s['pending'],approved=s['approved'],other_approved=s['other_approved'],max_batch=MAX_BATCH)
+
+def competitor_page(actor,job_id,cids):
+    """Reuse the chat's bounded shared public API lookup and sync-scoped cache."""
+    require(actor);job_id=integer(job_id,1,2**53-1);cids=ids(cids)
+    if len(cids)>30:raise ValueError('Не более 30 позиций за проверку.')
+    s=pub.publication_snapshot();job=s['job']
+    if not job or job['state']!='completed' or job['id']!=job_id:
+        raise ValueError('Сверка обновилась. Обнови список.')
+    lookup={x['id']:x for x in s['eligible']}
+    lookup.update({x['id']:x for x,_ in s['excluded']})
+    if any(cid not in lookup for cid in cids):raise ValueError('Состав предложений изменился. Обнови список.')
+    items=[lookup[cid] for cid in cids]
+    competitor.page_prices(items,max_seconds=15)
+    # Re-read DB: a parallel chat lookup may have populated the cache.
+    current=pub.publication_snapshot()
+    if not current['job'] or current['job']['state']!='completed' or current['job']['id']!=job_id:
+        raise ValueError('Сверка обновилась. Обнови список.')
+    refreshed={x['id']:x for x in current['eligible']}
+    refreshed.update({x['id']:x for x,_ in current['excluded']})
+    return dict(job_id=job_id,rows=[dict(id=cid,competitor=competitor_view(refreshed[cid])) for cid in cids if cid in refreshed])
+
 
 def remember(actor,job,cids,digest,plans):
     key=secrets.token_urlsafe(32);now=time.monotonic()
@@ -138,6 +178,7 @@ def cancel(actor,batch):
 def dispatch(path,data,uid):
     actor=int(uid);require(actor)
     if path=='/api/publication/list':return snapshot(actor)
+    if path=='/api/publication/competitor':return competitor_page(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/preview':return preview(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/confirm':return confirm(actor,data.get('token'))
     if path=='/api/publication/journal':return journal(actor,data.get('batch_id'),data.get('offset',0))

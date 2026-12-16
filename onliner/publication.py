@@ -129,7 +129,7 @@ def snapshot_text(snapshot):
             f"Согласовано других позиций (не iPhone или не подтверждён раздел 181): {snapshot['other_approved']}")
 
 def batch_digest(items, discounts=None, plans=None):
-    data=[(str(x['id']),x.get('last_job_id'),x.get('model'),x.get('color'),x.get('category'),x.get('pricing'),build_payload(x,discounts),None if plans is None else plans[str(x['id'])]) for x in sorted(items,key=lambda x:x['id'])]
+    data=[(str(x['id']),x.get('last_job_id'),x.get('model'),x.get('color'),x.get('category'),{k:v for k,v in (x.get('pricing') or {}).items() if k!='competitor'},build_payload(x,discounts),None if plans is None else plans[str(x['id'])]) for x in sorted(items,key=lambda x:x['id'])]
     return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
 
 def enqueue_many(cids,actor,expected_digest=None,plans=None,*,batch_id=None):

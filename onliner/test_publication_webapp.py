@@ -58,3 +58,32 @@ class PublicationWebTests(unittest.TestCase):
         token=web.remember(1,10,[1],'digest',{})
         with patch('onliner.publication_webapp.time.monotonic',return_value=web._previews[token]['expires']+1):
             with self.assertRaises(ValueError):web.consume(1,token)
+
+
+    def test_competitor_view_only_verified_shop_and_price(self):
+        x=item()
+        self.assertEqual(web.competitor_view(x)['status'],'not_checked')
+        x['pricing']['competitor']=dict(shop_id='19936',status='found',price='1800',promo='1750',checked_at='2026-12-16T10:00:00+00:00',complete=False)
+        v=web.item_view(x,(0,0,0,0))
+        self.assertEqual(v['competitor']['price'],'1800.00')
+        self.assertEqual(v['competitor']['promo'],'1750.00')
+        self.assertFalse(v['competitor']['complete'])
+        self.assertEqual(v['price'],'2000.00')
+        digest=pub.batch_digest([x])
+        x['pricing']['competitor']['price']='1850'
+        self.assertEqual(pub.batch_digest([x]),digest)
+        x['pricing']['competitor']['shop_id']='123'
+        self.assertIsNone(web.competitor_view(x)['price'])
+
+    def test_competitor_page_uses_existing_cache_only_for_current_eligible_rows(self):
+        x=item()
+        s=dict(job={'id':10,'state':'completed'},eligible=[x],excluded=[])
+        def fill(items,max_seconds):
+            self.assertEqual(max_seconds,15)
+            items[0]['pricing']['competitor']=dict(shop_id='19936',status='found',price='1800')
+        with patch.object(pub,'publication_snapshot',return_value=s),patch.object(web.competitor,'page_prices',side_effect=fill) as prices:
+            with self.assertRaises(ValueError):web.competitor_page(1,9,[1])
+            with self.assertRaises(ValueError):web.competitor_page(1,10,[2])
+            prices.assert_not_called()
+            self.assertEqual(web.competitor_page(1,10,[1])['rows'][0]['competitor']['price'],'1800.00')
+            prices.assert_called_once()
