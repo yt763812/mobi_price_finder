@@ -1,0 +1,60 @@
+import unittest
+from unittest.mock import patch
+from onliner import publication_webapp as web,publication as pub
+
+def item(cid=1,pid='123',price='2000.00'):
+    return dict(id=cid,last_job_id=10,status='approved',model='Apple iPhone 17',category='Мобильные телефоны',color='черный',
+        catalog_lookup=dict(status='exact',product_id=pid,title='iPhone 17 (black)',manufacturer_name='Apple',section_id='181'),
+        pricing=dict(status='ok',recommended_byn=price,cost_byn='1000.00',commission_percent='10',supplier_name='S',delivery_workdays=1))
+
+class PublicationWebTests(unittest.TestCase):
+    def setUp(self):
+        web._previews.clear()
+        a=patch('onliner.store.approval_ids',return_value={1,2});a.start();self.addCleanup(a.stop)
+        b=patch('onliner.store.launch_ids',return_value={1,2});b.start();self.addCleanup(b.stop)
+
+    def test_require_and_bounds(self):
+        with self.assertRaises(PermissionError):web.dispatch('/api/publication/list',{},'3')
+        for v in ([],[1,1],[True],[0],list(range(1,202))):
+            with self.assertRaises(ValueError):web.ids(v)
+
+    def test_preview_selects_only_changed_and_excludes_blocked(self):
+        good=item();same=item(2,'124');bad=item(3,'125','500.00')
+        old=pub.build_payload(same)
+        with patch.object(pub,'publication_snapshot',return_value=dict(job={'id':10,'state':'completed'},eligible=[good,same,bad])), \
+             patch('onliner.promo.get_settings',return_value=(0,0,0,0)),patch.object(pub,'authorize'), \
+             patch.object(pub,'read_positions',side_effect=[[old],[old]]) as read,patch.object(pub,'enqueue_many',return_value=[12]) as enqueue:
+            result=web.preview(1,10,[1,2,3])
+            self.assertEqual(read.call_count,2)
+            self.assertEqual([x['mode'] for x in result['rows']],['new','same','blocked'])
+            self.assertEqual(result['count'],1)
+            enqueue.assert_not_called()
+            with self.assertRaises(ValueError):web.confirm(2,result['token'])
+            ok=web.confirm(1,result['token'])
+            self.assertEqual(ok['count'],1)
+            self.assertEqual(enqueue.call_args.args[0],[1])
+            self.assertEqual(enqueue.call_args.kwargs['batch_id'],ok['batch_id'])
+            with self.assertRaises(ValueError):web.confirm(1,result['token'])
+            enqueue.assert_called_once()
+
+    def test_stale_selection_and_duplicate_product_ids(self):
+        with patch.object(pub,'publication_snapshot',return_value=dict(job={'id':10,'state':'completed'},eligible=[item(),item(2)])), \
+             patch('onliner.promo.get_settings',return_value=(0,0,0,0)),patch.object(pub,'authorize'), \
+             patch.object(pub,'read_positions',side_effect=[[{'productId':999}],[{'productId':999}]]) as read:
+            with self.assertRaises(ValueError):web.preview(1,9,[1])
+            with self.assertRaises(ValueError):web.preview(1,10,[9])
+            self.assertEqual(read.call_count,0)
+            r=web.preview(1,10,[1,2])
+            self.assertEqual(r['count'],0)
+            self.assertIsNone(r['token'])
+
+    def test_digest_binds_purchase_and_job(self):
+        x=item()
+        digest=pub.batch_digest([x])
+        self.assertNotEqual(digest,pub.batch_digest([dict(x,pricing=dict(x['pricing'],cost_byn='1001.00'))]))
+        self.assertNotEqual(digest,pub.batch_digest([dict(x,last_job_id=11)]))
+
+    def test_expired_preview(self):
+        token=web.remember(1,10,[1],'digest',{})
+        with patch('onliner.publication_webapp.time.monotonic',return_value=web._previews[token]['expires']+1):
+            with self.assertRaises(ValueError):web.consume(1,token)

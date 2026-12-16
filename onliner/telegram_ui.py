@@ -4,7 +4,7 @@ import logging
 import io
 from functools import wraps
 from .publication_draft import parse_price, final_price, draft_workbook
-from telegram import InlineKeyboardButton,InlineKeyboardMarkup
+from telegram import InlineKeyboardButton,InlineKeyboardMarkup,WebAppInfo
 from telegram.ext import CommandHandler,CallbackQueryHandler
 from . import store, promo, competitor
 
@@ -29,7 +29,8 @@ def panel_keyboard(counts=None):
          InlineKeyboardButton('📦 Все',callback_data='onl:list:0')],
         [InlineKeyboardButton(label('🍏 Apple — готовые предложения','ready'),callback_data='onl:list:0:ready')],
         [InlineKeyboardButton('📥 Скачать согласованный черновик Apple',callback_data='onl:export')],
-        [InlineKeyboardButton('🚀 Публикация iPhone',callback_data='onl:publishlist')],
+        [InlineKeyboardButton('🚀 Массовая публикация iPhone (Web App)',callback_data='onl:publishweb')],
+        [InlineKeyboardButton('Публикация iPhone в чате',callback_data='onl:publishlist')],
         [InlineKeyboardButton('🎟 Настройки промокодов',callback_data='onl:promo')],
         [InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],
         [InlineKeyboardButton(label('📋 Все рассчитанные предложения','ready_all'),callback_data='onl:list:0:ready_all')],
@@ -352,6 +353,18 @@ async def callback(update,context):
             return
         await query.answer()
         await query.message.reply_text('Отправь четыре процента одной командой, например /onlpromo 5 4 3 2. Порядок: до 200; >200–400; >400–<800; от 800 USD. Ноль — без скидки. Пример не является рекомендацией.')
+    elif action[1]=='publishweb':
+        if not can_approve(update):
+            await query.answer('Нет доступа',show_alert=True)
+            return
+        from price_history_webapp import public_url
+        url=public_url()
+        if not update.effective_chat or update.effective_chat.type!='private' or not url:
+            await query.answer('Открой личный чат с ботом. Нужен настроенный HTTPS Web App.',show_alert=True)
+            return
+        await query.answer()
+        await query.message.reply_text('Массовая публикация согласованных iPhone. Сначала проверка, затем явное подтверждение партии.',
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть массовую публикацию',web_app=WebAppInfo(url=url+'/publication'))]]))
     elif action[1] in ('publishlist','publishlog','publishpreview','publishconfirm','publishbatch','publishbatchconfirm','publishcancel'):
         if not can_approve(update):
             await query.answer('Нет доступа',show_alert=True)

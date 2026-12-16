@@ -1,0 +1,145 @@
+"""Authenticated iPhone publication Mini App; writes only to the existing queue."""
+import secrets
+import threading
+import time
+from collections import OrderedDict,Counter
+from decimal import Decimal
+from uuid import UUID,uuid4
+import requests
+from . import store,publication as pub,promo
+from .publication_draft import final_price
+
+MAX_BATCH=200
+TTL=300
+PAGE=50
+_previews=OrderedDict()
+_lock=threading.Lock()
+_slots=threading.BoundedSemaphore(2)
+
+def require(actor):
+    if type(actor) is not int or actor not in store.approval_ids() or actor not in store.launch_ids():
+        raise PermissionError('Доступ только согласующим администраторам Onlíner.')
+
+def integer(x,lo,hi):
+    if type(x) is not int or not lo<=x<=hi:raise ValueError('Некорректный параметр.')
+    return x
+
+def ids(value):
+    if not isinstance(value,list) or not 1<=len(value)<=MAX_BATCH:raise ValueError(f'Выбери от 1 до {MAX_BATCH} позиций.')
+    out=[integer(x,1,2**53-1) for x in value]
+    if len(set(out))!=len(out):raise ValueError('Повтор позиции.')
+    return sorted(out)
+
+def batch_uuid(value):
+    try:return str(UUID(str(value)))
+    except (ValueError,TypeError,AttributeError):raise ValueError('Некорректный номер партии.') from None
+
+def number(x):return str(x) if x is not None else None
+
+def item_view(item,discounts,reason=None):
+    p=item.get('pricing') or {};lookup=item.get('catalog_lookup') or {}
+    try:price=str(final_price(item))
+    except (ValueError,KeyError,TypeError,ArithmeticError):price=None
+    q=promo.promo_quote(item,discounts) if p.get('status')=='ok' else {}
+    return dict(id=item['id'],model=item['model'],color=item.get('color'),pid=str(lookup.get('product_id') or ''),
+                title=lookup.get('title'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
+                price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason)
+
+def snapshot(actor):
+    require(actor);s=pub.publication_snapshot();discounts=promo.get_settings();job=s['job']
+    return dict(job=dict(id=job['id'],state=job['state']) if job else None,
+                eligible=[item_view(x,discounts) for x in s['eligible']],
+                excluded=[item_view(x,discounts,reason) for x,reason in s['excluded']],
+                pending=s['pending'],approved=s['approved'],other_approved=s['other_approved'],max_batch=MAX_BATCH)
+
+def remember(actor,job,cids,digest,plans):
+    key=secrets.token_urlsafe(32);now=time.monotonic()
+    with _lock:
+        for old,v in list(_previews.items()):
+            if v['expires']<=now or v['actor']==actor:_previews.pop(old,None)
+        _previews[key]=dict(actor=actor,job=job,ids=cids,digest=digest,plans=plans,expires=now+TTL)
+        while len(_previews)>32:_previews.popitem(last=False)
+    return key
+
+def consume(actor,token):
+    if not isinstance(token,str) or len(token)>100:raise ValueError('Некорректное подтверждение.')
+    with _lock:
+        v=_previews.get(token)
+        if not v or v['actor']!=actor or v['expires']<=time.monotonic():raise ValueError('Предпросмотр устарел. Повтори проверку.')
+        _previews.pop(token)
+    return v
+
+def margin_ok(item,payload):
+    try:
+        p=item['pricing'];price=Decimal(payload['price']);discount=Decimal(payload['pricePromo'])
+        if discount>0:price=min(price,discount)
+        cost=Decimal(str(p['cost_byn']));commission=Decimal(str(p['commission_percent']))
+        return all(x.is_finite() for x in (price,cost,commission)) and price>0 and cost>0 and 0<=commission<100 and price*(1-commission/100-Decimal('.04'))>=cost
+    except (KeyError,TypeError,ValueError,ArithmeticError):return False
+
+def preview(actor,job_id,cids):
+    require(actor);job_id=integer(job_id,1,2**53-1);cids=ids(cids)
+    if not _slots.acquire(blocking=False):raise ValueError('Другая проверка уже выполняется.')
+    try:
+        s=pub.publication_snapshot();job=s['job']
+        if not job or job['state']!='completed' or job['id']!=job_id:raise ValueError('Сверка обновилась. Обнови список.')
+        lookup={x['id']:x for x in s['eligible']}
+        if any(cid not in lookup for cid in cids):raise ValueError('Состав согласованных предложений изменился. Обнови список.')
+        items=[lookup[cid] for cid in cids];discounts=promo.get_settings()
+        counts=Counter(str(x['catalog_lookup']['product_id']) for x in items)
+        plans={};send=[];rows=[]
+        with requests.Session() as session:
+            pub.authorize(session);whole=pub.read_positions(session);section=pub.read_positions(session,181)
+            for item in items:
+                v=item_view(item,discounts)
+                try:
+                    if counts[v['pid']]>1:raise ValueError('Повтор productId в партии.')
+                    payload=pub.build_payload(item,discounts);plan=pub.offer_plan(whole,section,payload);old=plan['old']
+                    v.update(mode=plan['mode'],old_price=number(old['price']) if old else None,old_promo=number(old.get('pricePromo') or '0.00') if old else None,promo=payload['pricePromo'])
+                    if plan['mode']!='same':
+                        if not margin_ok(item,payload):raise ValueError('Цена не проходит проверку себестоимости и комиссий.')
+                        plans[str(item['id'])]=plan;send.append(item)
+                except (ValueError,KeyError,TypeError,ArithmeticError) as exc:v.update(mode='blocked',reason=str(exc)[:300])
+                rows.append(v)
+        token=remember(actor,job_id,[x['id'] for x in send],pub.batch_digest(send,discounts,plans),plans) if send else None
+        return dict(job_id=job_id,rows=rows,token=token,count=len(send),ttl=TTL,profile=pub.PROFILE if any(r['mode']=='new' for r in rows) else None)
+    finally:_slots.release()
+
+def confirm(actor,token):
+    require(actor);v=consume(actor,token);batch=str(uuid4())
+    attempts=pub.enqueue_many(v['ids'],actor,v['digest'],v['plans'],batch_id=batch)
+    return dict(batch_id=batch,count=len(attempts),attempt_ids=attempts)
+
+def journal(actor,batch=None,offset=0):
+    require(actor);offset=integer(offset,0,100000)
+    if batch is not None:batch=batch_uuid(batch)
+    with store.connect() as conn:
+        batches=conn.execute("""SELECT batch_id,min(created_at) AS created_at,min(job_id) AS job_id,
+            min(actor_id) AS actor_id,count(*) AS total,count(*) FILTER(WHERE state='queued') AS queued
+            FROM onliner_publication_attempts WHERE batch_id IS NOT NULL GROUP BY batch_id ORDER BY min(created_at) DESC LIMIT 40""").fetchall()
+        where=' WHERE batch_id=%s' if batch else '';params=(batch,) if batch else ()
+        totals=conn.execute('SELECT state,count(*) AS n FROM onliner_publication_attempts'+where+' GROUP BY state',params).fetchall()
+        rows=conn.execute("""SELECT id,batch_id,product_id,job_id,actor_id,state,detail,import_id,created_at,updated_at,
+            payload->>'model' AS title,payload->>'price' AS price,payload->>'pricePromo' AS promo,previous_offer->>'price' AS old_price
+            FROM onliner_publication_attempts"""+where+' ORDER BY id DESC LIMIT %s OFFSET %s',(*params,PAGE,offset)).fetchall()
+        can_cancel=bool(batch and conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE batch_id=%s AND actor_id=%s AND state='queued' LIMIT 1",(batch,actor)).fetchone())
+    def view(row):
+        return {k:str(v) if isinstance(v,UUID) else v.isoformat() if k in ('created_at','updated_at') and v else v for k,v in row.items()}
+    return dict(batch_id=batch,batches=[view(b) for b in batches],states={r['state']:r['n'] for r in totals},rows=[view(r) for r in rows],page=PAGE,can_cancel=can_cancel)
+
+def cancel(actor,batch):
+    require(actor);batch=batch_uuid(batch)
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        n=conn.execute("""UPDATE onliner_publication_attempts SET state='blocked',detail='Партия отменена инициатором до отправки',updated_at=now()
+            WHERE batch_id=%s AND actor_id=%s AND state='queued'""",(batch,actor)).rowcount
+    return dict(cancelled=n)
+
+def dispatch(path,data,uid):
+    actor=int(uid);require(actor)
+    if path=='/api/publication/list':return snapshot(actor)
+    if path=='/api/publication/preview':return preview(actor,data.get('job_id'),data.get('ids'))
+    if path=='/api/publication/confirm':return confirm(actor,data.get('token'))
+    if path=='/api/publication/journal':return journal(actor,data.get('batch_id'),data.get('offset',0))
+    if path=='/api/publication/cancel':return cancel(actor,data.get('batch_id'))
+    raise ValueError('Неизвестное действие.')

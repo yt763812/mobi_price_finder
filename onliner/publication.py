@@ -61,6 +61,8 @@ def init_publication(conn):
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS import_report JSONB')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS previous_offer JSONB')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS sent_payload JSONB')
+    conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS batch_id UUID')
+    conn.execute('CREATE INDEX IF NOT EXISTS onliner_publication_batch_idx ON onliner_publication_attempts(batch_id,id) WHERE batch_id IS NOT NULL')
     conn.execute('ALTER TABLE onliner_publication_attempts DROP CONSTRAINT IF EXISTS onliner_publication_attempts_product_id_key')
     conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS onliner_publication_active_product
         ON onliner_publication_attempts(product_id) WHERE state IN ('queued','checking','sending','accepted','uncertain')""")
@@ -127,13 +129,14 @@ def snapshot_text(snapshot):
             f"Согласовано других позиций (не iPhone или не подтверждён раздел 181): {snapshot['other_approved']}")
 
 def batch_digest(items, discounts=None, plans=None):
-    data=[(str(x['id']),build_payload(x,discounts),None if plans is None else plans[str(x['id'])]) for x in sorted(items,key=lambda x:x['id'])]
+    data=[(str(x['id']),x.get('last_job_id'),x.get('model'),x.get('color'),x.get('category'),x.get('pricing'),build_payload(x,discounts),None if plans is None else plans[str(x['id'])]) for x in sorted(items,key=lambda x:x['id'])]
     return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
 
-def enqueue_many(cids,actor,expected_digest=None,plans=None):
+def enqueue_many(cids,actor,expected_digest=None,plans=None,*,batch_id=None):
     from . import store
     from psycopg.types.json import Jsonb
     if actor not in store.approval_ids():raise ValueError('Нет доступа.')
+    if batch_id is not None:batch_id=str(UUID(str(batch_id)))
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
         # A stale preview cannot authorize different products or prices.
@@ -159,9 +162,9 @@ def enqueue_many(cids,actor,expected_digest=None,plans=None):
                 AND (state IN ('queued','checking','sending','accepted','uncertain')
                 OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job['id'])).fetchone():
                 raise ValueError('Для productId '+pid+' уже есть активная отправка или публикация этой сверки.')
-            row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,previous_offer,detail)
-                VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                (pid,item['id'],job['id'],actor,Jsonb(payload),Jsonb(plan['old']),plan['mode'])).fetchone()
+            row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,previous_offer,detail,batch_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (pid,item['id'],job['id'],actor,Jsonb(payload),Jsonb(plan['old']),plan['mode'],batch_id)).fetchone()
             ids.append(row['id'])
         return ids
 

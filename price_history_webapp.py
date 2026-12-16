@@ -29,7 +29,7 @@ def public_url():
         value = 'https://' + domain if domain else ''
     return value.rstrip('/') if value.startswith('https://') else ''
 
-def authenticate(raw, token, now=None):
+def authenticate(raw, token, now=None, *, allowed_ids=None):
     if not raw or len(raw) > 16000:
         raise ValueError('Missing Telegram authorization')
     pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True)
@@ -48,6 +48,7 @@ def authenticate(raw, token, now=None):
     uid = str(json.loads(data['user'])['id'])
     allowed = set(re.findall(r'\d+', os.getenv('MANAGER_TELEGRAM_IDS','')))
     allowed.add(os.getenv('OWNER_TELEGRAM_ID','').strip())
+    if allowed_ids is not None:allowed={str(x) for x in allowed_ids}
     if uid not in allowed:
         raise ValueError('Access denied')
     return uid
@@ -111,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        if urlsplit(self.path).path=='/learning':
+        if urlsplit(self.path).path in ('/learning','/publication'):
             self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
@@ -127,12 +128,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ('/learning','/learning.js'):
             name,kind=('learning_webapp.html','text/html; charset=utf-8') if path=='/learning' else ('learning_webapp.js','application/javascript; charset=utf-8')
             self.send_body(200,Path(__file__).with_name(name).read_bytes(),kind)
+        elif path in ('/publication','/publication.js'):
+            name,kind=('publication_webapp.html','text/html; charset=utf-8') if path=='/publication' else ('publication_webapp.js','application/javascript; charset=utf-8')
+            self.send_body(200,Path(__file__).with_name(name).read_bytes(),kind)
         else:
             self.reply(404,{'error':'Not found'})
     def do_POST(self):
         try:
             learning=self.path in ('/api/learning/queue','/api/learning/history','/api/learning/rules','/api/learning/decide','/api/learning/rule','/api/learning/revoke','/api/learning/analytics','/api/learning/approve_proposal','/api/learning/dismiss_proposal','/api/learning/bulk','/api/learning/bulk_approve')
-            if not learning and self.path not in ('/api/session','/api/history'):
+            publication=self.path in ('/api/publication/list','/api/publication/preview','/api/publication/confirm','/api/publication/journal','/api/publication/cancel')
+            if not learning and not publication and self.path not in ('/api/session','/api/history'):
                 return self.reply(404,{'error':'Not found'})
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=32768:
@@ -140,6 +145,13 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.settimeout(15)
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict):return self.reply(400,{'error':'Invalid request'})
+            if publication:
+                from onliner import store
+                from onliner.publication_webapp import dispatch
+                uid=authenticate(data.get('initData',''),os.environ['TELEGRAM_BOT_TOKEN'],allowed_ids=store.approval_ids() & store.launch_ids())
+                try:return self.reply(200,dispatch(self.path,data,uid))
+                except PermissionError as exc:return self.reply(403,{'error':str(exc)})
+                except ValueError as exc:return self.reply(409,{'error':str(exc)[:300]})
             uid=authenticate(data.get('initData',''),os.environ['TELEGRAM_BOT_TOKEN'])
             if learning:
                 from learning_webapp import dispatch

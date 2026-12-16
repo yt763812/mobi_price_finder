@@ -264,3 +264,38 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             self.assertEqual(result['deferred'],1)
         with self.connect() as conn:
             self.assertEqual(cached(conn,[p]),{})
+
+
+    def test_publication_web_batch_persistence_and_cancellation(self):
+        from onliner import publication_webapp as web,publication as pub,store
+        from onliner.test_publication_webapp import item
+        from psycopg.types.json import Jsonb
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1,2}),patch.object(store,'launch_ids',return_value={1,2}):
+            store.init()
+            with self.connect() as conn:
+                job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
+                rows=[]
+                for x in (item(1,'123'),item(2,'124')):
+                    row=conn.execute("""INSERT INTO onliner_candidates(fingerprint,last_job_id,category,model,color,review_kind,status,catalog_lookup,pricing)
+                        VALUES (%s,%s,%s,%s,%s,'candidate','approved',%s,%s) RETURNING *""",
+                        (str(x['id']),job,x['category'],x['model'],x['color'],Jsonb(x['catalog_lookup']),Jsonb(x['pricing']))).fetchone()
+                    rows.append(row)
+            plans={str(x['id']):{'mode':'new','old':None} for x in rows}
+            token=web.remember(1,job,[x['id'] for x in rows],pub.batch_digest(rows,(0,0,0,0),plans),plans)
+            result=web.confirm(1,token)
+            batch=result['batch_id']
+            self.assertEqual(result['count'],2)
+            self.assertEqual(web.journal(1,batch)['states'],{'queued':2})
+            self.assertEqual(web.cancel(2,batch)['cancelled'],0)
+            with self.connect() as conn:
+                conn.execute("UPDATE onliner_publication_attempts SET state='accepted' WHERE id=%s",(result['attempt_ids'][0],))
+            self.assertEqual(web.cancel(1,batch)['cancelled'],1)
+            self.assertEqual(web.journal(1,batch)['states'],{'accepted':1,'blocked':1})
+            self.assertEqual(web.cancel(1,batch)['cancelled'],0)
+            self.assertEqual(web.snapshot(1)['eligible'][0]['pid'],'124')
+            # Changed job or candidate digest cannot enqueue a stale preview.
+            token=web.remember(1,job,[x['id'] for x in rows],pub.batch_digest(rows,(0,0,0,0),plans),plans)
+            with self.connect() as conn:
+                conn.execute("UPDATE onliner_candidates SET pricing=pricing||%s WHERE id=%s",(Jsonb({'cost_byn':'1001.00'}),rows[1]['id']))
+            with self.assertRaises(ValueError):web.confirm(1,token)
+            self.assertEqual(sum(web.journal(1)['states'].values()),2)

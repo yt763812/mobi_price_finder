@@ -29,3 +29,10 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(len(get_session(key,'123')),1)
         with self.assertRaises(ValueError):
             get_session(key,'456')
+
+
+    @patch.dict(os.environ, {'OWNER_TELEGRAM_ID':'123','MANAGER_TELEGRAM_IDS':''})
+    def test_publication_explicit_allowlist(self):
+        self.assertEqual(authenticate(self.signed(456),'token',now=1001,allowed_ids={456}),'456')
+        with self.assertRaises(ValueError):
+            authenticate(self.signed(123),'token',now=1001,allowed_ids={456})
