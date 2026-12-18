@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import hashlib
+import secrets
 import asyncio
 from io import BytesIO
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -478,7 +479,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/find iPhone 17 Pro 256GB Black — сравнить поставщиков\n"
         "/menu — меню и режим работы\n"
         "/catalog — база знаний о товарах\n"
-        "Просто напиши название товара — бот выполнит поиск.\n"
+        "Просто напиши название товара и выбери НДС — бот выполнит поиск.\n"
         "Прайсы с ценами бот предложит сохранить.\n"
         "Для длинного текстового прайса выбери 📚 Прайс частями.",
         reply_markup=mode_keyboard(),
@@ -855,6 +856,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await query.answer()
     action = query.data or ''
+    if action.startswith('sv:'):
+        await search_vat_callback(query, context, action)
+        return
     if action.startswith('phselect:'):
         snapshot = context.user_data.get('search_result_snapshot')
         parts = action.split(':')
@@ -1727,6 +1731,7 @@ def _screen_diagonal_keyboard(token, matches, selected=None):
     if None in counts:
         rows.append([InlineKeyboardButton(f'❔ Не определена ({counts[None]})', callback_data=f'sr:diag:{token}:unknown')])
     rows.append([InlineKeyboardButton(f'📋 Все диагонали ({len(matches)})', callback_data=f'sr:diag:{token}:any')])
+    rows.append([InlineKeyboardButton('🧾 Изменить фильтр НДС', callback_data=f'sr:vat:{token}:0')])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1736,6 +1741,42 @@ def _effective_tax_status(offer):
     if supplier in ('shop.a1.by', 'shop.mts.by'):
         return 'with_vat'
     return offer.get('tax_status') or 'unknown'
+
+
+SEARCH_VAT_LABELS = {
+    'with_vat': 'С НДС',
+    'without_vat': 'Без НДС',
+    'all': 'Все предложения',
+}
+
+
+def _vat_search_offers(matches, vat_mode):
+    """Return display rows on the selected, explicitly recorded price basis.
+
+    Keep source rows intact for price history and do not calculate tax.
+    A separate gross-price column is a valid inclusive-VAT offer, even if
+    its primary price is recorded without VAT.
+    """
+    if vat_mode not in SEARCH_VAT_LABELS:
+        raise ValueError('Invalid search VAT mode')
+    selected = []
+    for offer in matches:
+        if vat_mode == 'all':
+            selected.append(dict(offer))
+            continue
+        tax = _effective_tax_status(offer)
+        if tax == vat_mode:
+            row = dict(offer)
+        elif vat_mode == 'with_vat' and offer.get('price_with_vat') is not None:
+            row = dict(offer, price=offer['price_with_vat'], tax_status='with_vat')
+            # The wholesale amount is not a confirmed gross price.
+            row.pop('wholesale_price', None)
+        else:
+            continue
+        # In strict modes display the chosen price, not a second VAT basis.
+        row.pop('price_with_vat', None)
+        selected.append(row)
+    return selected
 
 
 def _wholesale_line(offer, rate=None):
@@ -1857,6 +1898,7 @@ def _search_nav_keyboard(token, page, pages, mode, screen=False):
     rows.append(navigation)
     if screen:
         rows.append([InlineKeyboardButton('📺 Выбрать диагональ', callback_data=f'sr:diags:{token}:0')])
+    rows.append([InlineKeyboardButton('🧾 Изменить фильтр НДС', callback_data=f'sr:vat:{token}:0')])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1952,34 +1994,68 @@ def _find_search_matches(query_text):
     return category,diagonal,matches
 
 
-async def run_search(message, query_text, context):
+async def run_search(message, query_text, context, notice=None):
+    """Offer a VAT choice for every text or /find search before querying prices."""
     query_text = query_text.strip()
     if not query_text:
         await message.reply_text('Напиши название товара для поиска.')
         return
+    token = secrets.token_hex(8)
+    context.user_data['pending_search_vat'] = {
+        'token': token, 'query': query_text, 'chat_id': message.chat_id,
+    }
+    context.user_data.pop('search_result_snapshot', None)
+    buttons = [[InlineKeyboardButton(label, callback_data=f'sv:{token}:{mode}')
+                for mode, label in SEARCH_VAT_LABELS.items() if mode != 'all'],
+               [InlineKeyboardButton(SEARCH_VAT_LABELS['all'], callback_data=f'sv:{token}:all')]]
+    await message.reply_text(
+        f'🔎 {query_text[:500]}\n' + (f'{notice}\n' if notice else '') +
+        'Какие предложения искать?',
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
+
+
+async def search_vat_callback(query, context, action):
+    parts = action.split(':')
+    pending = context.user_data.get('pending_search_vat')
+    if (len(parts) != 3 or not pending or parts[1] != pending['token']
+            or pending['chat_id'] != query.message.chat_id or parts[2] not in SEARCH_VAT_LABELS):
+        await query.message.reply_text('Выбор НДС устарел. Повтори запрос товара.')
+        return
+    context.user_data.pop('pending_search_vat', None)
+    await _execute_search(query.message, pending['query'], context, parts[2])
+
+
+async def _execute_search(message, query_text, context, vat_mode):
     category,diagonal,matches = await asyncio.to_thread(_find_search_matches, query_text)
     if not matches:
-        await message.reply_text(f'🔎 {query_text}\nПо актуальным прайсам совпадений нет.')
+        await message.reply_text(f'🔎 {query_text}\nНДС: {SEARCH_VAT_LABELS[vat_mode]}\nПо актуальным прайсам совпадений нет.')
+        return
+    vat_matches = _vat_search_offers(matches, vat_mode)
+    if not vat_matches:
+        await run_search(message, query_text, context,
+                         notice=f'НДС: {SEARCH_VAT_LABELS[vat_mode]}. Подходящих предложений нет. Можно выбрать другой фильтр.')
         return
     rate = await asyncio.to_thread(get_usd_byn_rate)
     token = int(time.time_ns() % 1000000000000)
     snapshot = {
         'token': token, 'query': query_text, 'all': matches, 'rate': rate,
+        'vat_matches': vat_matches, 'vat_mode': vat_mode,
         'history_user_id': context._user_id,
         'category': category, 'diagonal': diagonal, 'mode': 'price',
     }
     context.user_data['search_result_snapshot'] = snapshot
     if category and diagonal is None:
         await message.reply_text(
-            f'🔎 {query_text}\nНайдено предложений: {len(matches)}\nВыбери диагональ:',
-            reply_markup=_screen_diagonal_keyboard(token, matches),
+            f'🔎 {query_text}\nНДС: {SEARCH_VAT_LABELS[vat_mode]}\nНайдено предложений: {len(vat_matches)}\nВыбери диагональ:',
+            reply_markup=_screen_diagonal_keyboard(token, vat_matches),
         )
     else:
         await _show_search_page(message, snapshot, 0)
 
 
 def _filtered_search_offers(snapshot):
-    matches = snapshot['all']
+    matches = snapshot['vat_matches']
     chosen = snapshot.get('diagonal')
     if chosen == 'any' or chosen is None:
         return matches
@@ -2002,6 +2078,7 @@ async def _show_search_page(message, snapshot, page):
     diagonal_label = (f'\nДиагональ: {d}″' if isinstance(d, int) else
                       '\nДиагональ: не определена' if d == 'unknown' else '')
     header = (f"🔎 {snapshot['query']}{diagonal_label}\n"
+              f"НДС: {SEARCH_VAT_LABELS[snapshot['vat_mode']]}\n"
               f"Найдено предложений: {len(ordered)}\n"
               f"Страница {page+1}/{pages} · Сортировка: по {mode_label}\n"
               f"💱 1 USD = {rate} BYN")
@@ -2235,10 +2312,13 @@ async def search_results_callback(query, context, action):
         await query.message.reply_text('Результаты этого поиска устарели. Повтори запрос.')
         return
     mode = parts[1]
+    if mode == 'vat':
+        await run_search(query.message, snapshot['query'], context)
+        return
     if mode == 'diags' and snapshot.get('category'):
         await query.message.reply_text(
-            f"🔎 {snapshot['query']}\nВыбери диагональ:",
-            reply_markup=_screen_diagonal_keyboard(snapshot['token'], snapshot['all'], snapshot['diagonal']),
+            f"🔎 {snapshot['query']}\nНДС: {SEARCH_VAT_LABELS[snapshot['vat_mode']]}\nВыбери диагональ:",
+            reply_markup=_screen_diagonal_keyboard(snapshot['token'], snapshot['vat_matches'], snapshot['diagonal']),
         )
         return
     if mode == 'diag' and snapshot.get('category'):

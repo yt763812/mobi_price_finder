@@ -1,6 +1,8 @@
 import os
 import unittest
-from unittest.mock import MagicMock, patch
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import bot
 import database
@@ -76,3 +78,109 @@ class SearchPerformanceTests(unittest.TestCase):
         import psycopg
         with patch.object(database,'_connect',side_effect=psycopg.OperationalError('unavailable')):
             database.analyze_offers()
+
+
+class SearchVATTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.message = SimpleNamespace(chat_id=42, chat=SimpleNamespace(type='private'),
+                                       reply_text=AsyncMock())
+        self.query = SimpleNamespace(message=self.message, answer=AsyncMock())
+        self.context = SimpleNamespace(user_data={}, _user_id=7)
+        self.rows = [
+            dict(id=1, supplier_id=1, supplier_name='Net only', tax_status='without_vat', price=Decimal('90')),
+            dict(id=2, supplier_id=2, supplier_name='Both', tax_status='without_vat', price=Decimal('80'),
+                 price_with_vat=Decimal('96'), wholesale_price=Decimal('75')),
+            dict(id=3, supplier_id=3, supplier_name='Gross only', tax_status='with_vat', price=Decimal('92')),
+            dict(id=4, supplier_id=4, supplier_name='Unknown', tax_status='unknown', price=Decimal('79')),
+            dict(id=5, supplier_id=5, supplier_name='shop.a1.by', tax_status='unknown', price=Decimal('100')),
+            dict(id=6, supplier_id=6, supplier_name='shop.mts.by', tax_status='without_vat', price=Decimal('105')),
+        ]
+        for row in self.rows:
+            row.update(original_name='iPhone 17 Pro 256GB', currency='USD')
+
+    def test_explicit_vat_basis_and_dual_prices(self):
+        gross = bot._vat_search_offers(self.rows, 'with_vat')
+        net = bot._vat_search_offers(self.rows, 'without_vat')
+        self.assertEqual([r['id'] for r in gross], [2, 3, 5, 6])
+        self.assertEqual([r['id'] for r in net], [1, 2])
+        self.assertEqual(gross[0]['price'], Decimal('96'))
+        self.assertEqual(bot._effective_tax_status(gross[0]), 'with_vat')
+        self.assertNotIn('price_with_vat', gross[0])
+        self.assertNotIn('wholesale_price', gross[0])
+        self.assertEqual(net[1]['price'], Decimal('80'))
+        self.assertNotIn('price_with_vat', net[1])
+        self.assertEqual(net[1]['wholesale_price'], Decimal('75'))
+        self.assertEqual(self.rows[1]['price'], Decimal('80'))
+        self.assertEqual(self.rows[1]['price_with_vat'], Decimal('96'))
+        self.assertEqual(self.rows[1]['tax_status'], 'without_vat')
+        self.assertEqual(bot._vat_search_offers(self.rows, 'all'), self.rows)
+        # The actual selected gross price, not the primary net price, drives sorting.
+        self.assertEqual([r['id'] for r in sorted(gross, key=lambda r: bot._offer_sort_key(r, Decimal('3'), 'price'))],
+                         [3, 2, 5, 6])
+        rendered = bot.format_offer(gross[0], 1, Decimal('3'))
+        self.assertIn('96.00 USD (288.00 BYN) (с НДС)', rendered)
+        self.assertNotIn('80.00 USD', rendered)
+
+    async def test_prompt_then_callback_filters_every_page_and_keeps_source(self):
+        with patch.object(bot, '_find_search_matches', return_value=(None, None, self.rows)) as find, \
+             patch.object(bot, 'get_usd_byn_rate', return_value=Decimal('3')), \
+             patch.object(bot, '_send_search_blocks', new_callable=AsyncMock) as send, \
+             patch.object(bot, 'register_search', return_value=None):
+            await bot.run_search(self.message, 'iPhone 17 Pro', self.context)
+            find.assert_not_called()
+            keyboard = self.message.reply_text.call_args.kwargs['reply_markup']
+            buttons = [b for row in keyboard.inline_keyboard for b in row]
+            self.assertEqual([b.text for b in buttons], ['С НДС', 'Без НДС', 'Все предложения'])
+            self.query.data = buttons[0].callback_data
+            update = SimpleNamespace(callback_query=self.query)
+            with patch.object(bot, 'allowed', return_value=True):
+                await bot.callbacks(update, self.context)
+            find.assert_called_once_with('iPhone 17 Pro')
+            snapshot = self.context.user_data['search_result_snapshot']
+            self.assertEqual(snapshot['vat_mode'], 'with_vat')
+            self.assertEqual([r['id'] for r in send.call_args.args[2]], [3, 2, 5, 6])
+            self.assertIn('НДС: С НДС', send.call_args.args[1])
+            self.assertEqual(snapshot['all'][1]['price'], Decimal('80'))
+            await bot.search_results_callback(self.query, self.context, f"sr:delivery:{snapshot['token']}:0")
+            self.assertEqual(set(r['id'] for r in send.call_args.args[2]), {2, 3, 5, 6})
+            await bot.search_results_callback(self.query, self.context, f"sr:vat:{snapshot['token']}:0")
+            self.assertNotIn('search_result_snapshot', self.context.user_data)
+            self.assertEqual(self.context.user_data['pending_search_vat']['query'], 'iPhone 17 Pro')
+
+    async def test_no_matching_tax_can_select_again(self):
+        await bot.run_search(self.message, 'iPhone', self.context)
+        token = self.context.user_data['pending_search_vat']['token']
+        with patch.object(bot, '_find_search_matches', return_value=(None, None, [self.rows[3]])), \
+             patch.object(bot, 'get_usd_byn_rate') as rate:
+            await bot.search_vat_callback(self.query, self.context, f'sv:{token}:with_vat')
+            rate.assert_not_called()
+        self.assertIn('Подходящих предложений нет', self.message.reply_text.call_args.args[0])
+        self.assertNotEqual(self.context.user_data['pending_search_vat']['token'], token)
+
+    async def test_stale_and_other_chat_buttons_do_not_search(self):
+        await bot.run_search(self.message, 'old query', self.context)
+        old = self.context.user_data['pending_search_vat']['token']
+        await bot.run_search(self.message, 'new query', self.context)
+        new = self.context.user_data['pending_search_vat']['token']
+        with patch.object(bot, '_execute_search', new_callable=AsyncMock) as execute:
+            await bot.search_vat_callback(self.query, self.context, f'sv:{old}:all')
+            self.message.chat_id = 99
+            await bot.search_vat_callback(self.query, self.context, f'sv:{new}:all')
+            self.message.chat_id = 42
+            await bot.search_vat_callback(self.query, self.context, f'sv:{new}:all')
+            await bot.search_vat_callback(self.query, self.context, f'sv:{new}:all')
+            execute.assert_awaited_once_with(self.message, 'new query', self.context, 'all')
+
+    async def test_diagonal_choices_only_include_selected_tax(self):
+        rows = [dict(self.rows[0], original_name='Телевизор Samsung 65"'),
+                dict(self.rows[2], original_name='Телевизор Samsung 55"')]
+        with patch.object(bot, '_find_search_matches', return_value=('tv', None, rows)), \
+             patch.object(bot, 'get_usd_byn_rate', return_value=Decimal('3')):
+            await bot._execute_search(self.message, 'телевизор Samsung', self.context, 'with_vat')
+        snapshot = self.context.user_data['search_result_snapshot']
+        keyboard = self.message.reply_text.call_args.kwargs['reply_markup']
+        labels = [b.text for row in keyboard.inline_keyboard for b in row]
+        self.assertTrue(any('55″' in label for label in labels))
+        self.assertFalse(any('65″' in label for label in labels))
+        snapshot['diagonal'] = 55
+        self.assertEqual([r['id'] for r in bot._filtered_search_offers(snapshot)], [3])
