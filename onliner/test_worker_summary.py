@@ -16,6 +16,7 @@ class WorkerSummaryTests(unittest.IsolatedAsyncioTestCase):
                  'products_processed':1,'problems':0}
         online=[{'productId':'1','model':'test'}]
         with patch.object(worker,'fetch_positions',return_value=online), \
+             patch.object(worker.autopilot,'sync_settings',return_value={'enabled':False}), \
              patch.object(worker.mobistore_api,'collect_catalog',return_value=catalog), \
              patch.object(worker.comparison,'build',return_value=([],[],[])), \
              patch.object(worker.comparison,'make_report',return_value=([],counts,[])), \

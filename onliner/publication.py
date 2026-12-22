@@ -62,6 +62,7 @@ def init_publication(conn):
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS previous_offer JSONB')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS sent_payload JSONB')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS batch_id UUID')
+    conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS autopilot_revision BIGINT')
     conn.execute('CREATE INDEX IF NOT EXISTS onliner_publication_batch_idx ON onliner_publication_attempts(batch_id,id) WHERE batch_id IS NOT NULL')
     conn.execute('ALTER TABLE onliner_publication_attempts DROP CONSTRAINT IF EXISTS onliner_publication_attempts_product_id_key')
     conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS onliner_publication_active_product
@@ -189,18 +190,35 @@ def recent():
 def finish(rid,state,detail,import_id=None):
     from .store import connect
     with connect() as conn:
+        if state=='uncertain':
+            conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
         conn.execute('UPDATE onliner_publication_attempts SET state=%s,detail=%s,import_id=%s,updated_at=now() WHERE id=%s',
                      (state,str(detail)[:500],import_id,rid))
+        if state=='uncertain':
+            # Unknown outcome must not permit more unattended submissions.
+            conn.execute("""UPDATE onliner_publication_attempts SET state='blocked',
+                detail='Автопилот остановлен: неопределённый результат отправки',updated_at=now()
+                WHERE state='queued' AND autopilot_revision IS NOT NULL""")
 
 def recover_interrupted():
     from .store import connect
     with connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
         conn.execute("UPDATE onliner_publication_attempts SET state='blocked',detail='Worker restarted before PATCH' WHERE state='checking'")
         conn.execute("""UPDATE onliner_publication_attempts SET state='uncertain',
             detail='Worker restarted during attempt; verify manually, no retry',updated_at=now()
             WHERE state='sending'""")
+        if conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE state='uncertain' LIMIT 1").fetchone():
+            conn.execute("""UPDATE onliner_publication_attempts SET state='blocked',
+                detail='Автопилот остановлен: неопределённый результат предыдущей отправки',updated_at=now()
+                WHERE state='queued' AND autopilot_revision IS NOT NULL""")
 
-def verify_purchase(item, payload=None):
+def explicit_purchase_tax(offer):
+    return (str(offer.get('tax_status') or '').strip().lower() in ('with_vat','without_vat')
+            or str(offer.get('supplier_name') or '').strip().casefold() in ('shop.a1.by','shop.mts.by')
+            or pricing.positive(offer.get('price_with_vat')) is not None)
+
+def verify_purchase(item, payload=None, *, strict_tax=False):
     from .store import connect
     from .learning import load_rules
     from .store import learned_colors
@@ -224,6 +242,7 @@ def verify_purchase(item, payload=None):
             AND o.updated_at >= now()-s.validity_hours*INTERVAL '1 hour'""",
             (p['supplier_id'],p['original_name'])).fetchall()
     for offer in rows:
+        if strict_tax and not explicit_purchase_tax(offer):continue
         if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
         if fact_registry is not None:
             target=dict(model=item['model'],color=item['color'],category=item['category'],lookup=lookup)
@@ -444,7 +463,14 @@ def process_one():
         if not job or job['state']!='completed' or job['id']!=row['job_id'] or not payload_matches(item,payload):
             raise ValueError('Сверка или согласованные данные изменились.')
         stage='Проверка закупки и курса БСБ'
-        verify_purchase(item,payload)
+        automatic=row.get('autopilot_revision') is not None
+        if automatic:
+            from .autopilot import check_consent
+            with store.connect() as conn:
+                check_consent(conn,row,item)
+            verify_purchase(item,payload,strict_tax=True)
+        else:
+            verify_purchase(item,payload)
         with requests.Session() as session:
             stage='OAuth Onlíner'
             authorize(session)
@@ -472,10 +498,18 @@ def process_one():
                 payload=dict(plan['old'],price=payload['price'],pricePromo=payload['pricePromo'])
             with store.connect() as conn:
                 from psycopg.types.json import Jsonb
-                conn.execute('UPDATE onliner_publication_attempts SET sent_payload=%s WHERE id=%s',(Jsonb(payload),rid))
-            # Durable state before network call: no automatic retry after ambiguity.
+                if automatic:
+                    # Linearize revocation against the final send boundary;
+                    # an already-sending request cannot be recalled.
+                    conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+                    fresh=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(row['candidate_id'],)).fetchone()
+                    check_consent(conn,row,fresh)
+                    if not fresh or not payload_matches(fresh,row['payload']):
+                        raise ValueError('Согласованные данные изменились')
+                # Durable state before network call: never replay ambiguous PATCH.
+                conn.execute("""UPDATE onliner_publication_attempts SET sent_payload=%s,state='sending',
+                    detail='PATCH starting; no automatic retry',updated_at=now() WHERE id=%s""",(Jsonb(payload),rid))
             stage='PATCH /pricelists'
-            finish(rid,'sending','PATCH starting; no automatic retry')
             sending=True
             response=session.patch(exporter.API_BASE+'/pricelists',json=[payload],headers={'Content-Type':'application/json'},timeout=(10,60))
             if response.status_code!=202:

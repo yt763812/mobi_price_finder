@@ -324,3 +324,60 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             self.assertEqual(web.journal(1)['states'],{})
             with self.connect() as conn:
                 self.assertEqual(conn.execute("SELECT count(*) AS n FROM onliner_decisions WHERE actor_id=1").fetchone()['n'],1)
+
+
+    def test_autopilot_atomic_queue_reprice_disable_and_report(self):
+        from onliner import autopilot as auto,publication as pub,store
+        from onliner.test_autopilot import candidate
+        from psycopg.types.json import Jsonb
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1}), \
+             patch.object(store,'launch_ids',return_value={1}),patch.object(pub,'publication_mode',return_value='iphone'):
+            store.init()
+            self.assertFalse(auto.get_settings()['enabled'])
+            with self.assertRaises(PermissionError):
+                auto.set_enabled(2,True,0)
+            config,_=auto.set_enabled(1,True,0)
+            with self.assertRaises(ValueError):
+                auto.set_enabled(1,False,0)
+            new=candidate(1,'123')
+            update=candidate(2,'124','update')
+            same=candidate(3,'125','update')
+            jump=candidate(4,'126','update')
+            ambiguous=candidate(5,'127')
+            ambiguous['review_kind']='uncertain'
+            with self.connect() as conn:
+                job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
+                for x in (new,update,same,jump,ambiguous):
+                    conn.execute("""INSERT INTO onliner_candidates(fingerprint,last_job_id,category,model,color,review_kind,status,catalog_lookup,pricing)
+                        VALUES (%s,%s,%s,%s,%s,%s,'pending',%s,%s)""",
+                        (str(x['id']),job,x['category'],x['model'],x['color'],x['review_kind'],
+                         Jsonb(x['catalog_lookup']),Jsonb(x['pricing'])))
+            old=[dict(pub.build_payload(dict(update,status='approved')),price='2100.00'),
+                 pub.build_payload(dict(same,status='approved')),
+                 dict(pub.build_payload(dict(jump,status='approved')),price='3000.00')]
+            with patch.object(pub,'authorize'),patch.object(pub,'read_positions',side_effect=[old,old]), \
+                 patch.object(auto.requests.Session,'patch') as patch_request:
+                result=auto.run(job,config)
+                patch_request.assert_not_called()
+            self.assertEqual((result['new'],result['update'],result['same'],result['skipped']),(1,1,1,2))
+            with self.connect() as conn:
+                rows=conn.execute("SELECT * FROM onliner_publication_attempts ORDER BY id").fetchall()
+                self.assertEqual([x['product_id'] for x in rows],['123','124'])
+                self.assertEqual([x['state'] for x in rows],['queued','queued'])
+                self.assertEqual([x['autopilot_revision'] for x in rows],[config['revision']]*2)
+                self.assertEqual(rows[1]['previous_offer']['price'],'2100.00')
+                self.assertEqual(conn.execute("SELECT count(*) AS n FROM onliner_decisions").fetchone()['n'],2)
+                conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload)
+                    VALUES('999',999,%s,1,'{}')""",(job,))
+            self.assertIsNone(auto.report_one())
+            disabled,cancelled=auto.set_enabled(1,False,config['revision'])
+            self.assertFalse(disabled['enabled']);self.assertEqual(cancelled,2)
+            with self.connect() as conn:
+                states=conn.execute("SELECT product_id,state FROM onliner_publication_attempts ORDER BY id").fetchall()
+                self.assertEqual([x['state'] for x in states],['blocked','blocked','queued'])
+                with self.assertRaises(ValueError):
+                    auto.check_consent(conn,rows[0])
+            self.assertEqual(auto.report_one()[2],{'blocked':2})
+            self.assertIsNone(auto.report_one())
+            with self.assertRaises(ValueError):
+                auto.run(job,config)

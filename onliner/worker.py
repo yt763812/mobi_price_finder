@@ -1,4 +1,4 @@
-"""Railway worker: read-only catalog sync + administrator review queue. NO publication."""
+"""Railway worker: catalog sync, administrator review, gated publication queue."""
 import asyncio
 import logging
 import os
@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import requests
 
 from . import comparison, mobistore_api, exporter, store, availability, catalog_lookup, pricing
-from . import review_pipeline, publication, public_catalog
+from . import review_pipeline, publication, public_catalog, autopilot
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
 log = logging.getLogger(__name__)
@@ -60,6 +60,7 @@ def notify(message):
 
 
 async def process(job_id):
+    consent=await asyncio.to_thread(autopilot.sync_settings)
     store.stage(job_id,'fetch_onliner')
     online = await asyncio.to_thread(fetch_positions)
     log.info('Job %s: Onliner offers %s',job_id,len(online))
@@ -162,7 +163,8 @@ async def process(job_id):
     except Exception as exc:
         log.warning('Public catalog fallback failed: %s',type(exc).__name__)
         stats['public_catalog']={'error':type(exc).__name__}
-    stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')})
+    stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')},
+        autopilot=consent['enabled'])
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     store.stage(job_id,'supplier_scan')
     log.info('Job %s starting combined supplier availability and pricing scan',job_id)
@@ -205,6 +207,15 @@ async def process(job_id):
     summary = store.complete(job_id,sheets,stats,{
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
     log.info('Job %s completed: %s',job_id,summary)
+    if consent['enabled']:
+        try:
+            auto_summary=await asyncio.to_thread(autopilot.run,job_id,consent)
+        except Exception as exc:
+            log.warning('Autopilot job %s stopped: %s',job_id,type(exc).__name__)
+            reason=str(exc)[:300] if type(exc) is ValueError else type(exc).__name__
+            notify(f'⚠️ Автопилот iPhone #{job_id}: очередь не создана. {reason}. Проверь /onliner.')
+        else:
+            notify(autopilot.summary_text(job_id,auto_summary))
     parser_summary = summary.get('parser', {})
     notify(f'✅ Сверка Onlíner #{job_id} завершена.\n'
            f'Позиций в прайс-листе Onlíner: {summary["onliner_positions_total"]}.\n'
@@ -224,9 +235,10 @@ async def process(job_id):
            f'диагностика: {summary.get("procurement_shadow",{}).get("counts",{})}; '
            f'{summary.get("procurement_shadow",{}).get("seconds",0)} сек.\n'
            f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'
-           'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. Публикации не было.')
+           'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. '
+           + ('Результат автопилота — отдельным сообщением.' if consent['enabled'] else 'Публикации не было.'))
     if summary.get('bulk_procurement'):
-        notify(f'🔬 Массовая диагностика #{job_id}: {summary["bulk_procurement"]}.\n/catalog → Центр обучения → Массовая диагностика. Публикации нет.')
+        notify(f'🔬 Массовая диагностика #{job_id}: {summary["bulk_procurement"]}.\n/catalog → Центр обучения → Массовая диагностика.')
 
 
 def reap_stale_jobs():
@@ -246,8 +258,19 @@ def main():
         raise RuntimeError('Set ONLINER_LAUNCH_ADMIN_IDS and ONLINER_APPROVAL_ADMIN_IDS')
     reap_stale_jobs()
     publication.recover_interrupted()
-    log.info('Onliner worker started. Publication only via explicit gated iPhone approval.')
+    log.info('Onliner worker started. Explicit approvals or opt-in gated iPhone autopilot.')
     while True:
+        try:
+            report=autopilot.report_one()
+            if report:
+                job_id,summary,states=report
+                notify(f'🤖 Автопилот iPhone #{job_id}: обработка завершена.\n'
+                       f'Подтверждено в API: {states.get("verified",0)}. '
+                       f'Заблокировано до отправки: {states.get("blocked",0)}. '
+                       f'Требуют проверки: {sum(states.get(s,0) for s in ("uncertain","review_required","import_error"))}.\n'
+                       'Подробности: /onliner → Журнал отправок.')
+        except Exception as exc:
+            log.warning('Autopilot report failed: %s',type(exc).__name__)
         job = store.claim()
         if not job:
             if not publication.poll_one() and not publication.process_one():time.sleep(5)

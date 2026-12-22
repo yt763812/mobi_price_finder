@@ -2,6 +2,21 @@ import unittest
 from onliner.review_pipeline import reconcile, finalize
 
 class ReviewPipelineTests(unittest.TestCase):
+    def test_autopilot_reprices_only_exact_current_iphones_and_preserves_uncertain(self):
+        header=['category','model','color','price','reason','Результат поиска в каталоге']
+        def row(pid,model='Apple iPhone 17',brand='Apple',section='181'):
+            return ['phones',model,'black',100,'legacy',dict(status='exact',product_id=pid,
+                    manufacturer_name=brand,section_id=section)]
+        sheets=[('Можно добавить',[header.copy(),row('1')]),
+                ('Проверить',[header.copy(),row('2')]),
+                ('Уже на Onliner',[header.copy(),row('3'),row('4','Samsung S25','Samsung'),
+                                   row('5','Apple iPhone 13'),row('6','Apple iPad','Apple','140')])]
+        reconcile(sheets,{'2','3','4','5','6'},autopilot=True)
+        self.assertEqual([(r[-1]['product_id'],r[-1]['autopilot_intent']) for r in sheets[0][1][1:]],
+                         [('1','new'),('3','update')])
+        self.assertEqual(sheets[1][1][1][-1]['autopilot_intent'],'update')
+        self.assertEqual([r[-1]['product_id'] for r in sheets[2][1][1:]],['4','5','6'])
+
     def test_exact_id_overrides_name_and_unresolved_retained(self):
         header=['category','model','color','price','reason','Результат поиска в каталоге']
         def row(pid,status='exact'):

@@ -30,6 +30,7 @@ def panel_keyboard(counts=None):
         [InlineKeyboardButton(label('🍏 Apple — готовые предложения','ready'),callback_data='onl:list:0:ready')],
         [InlineKeyboardButton('📥 Скачать согласованный черновик Apple',callback_data='onl:export')],
         [InlineKeyboardButton('🚀 Массовая публикация iPhone (Web App)',callback_data='onl:publishweb')],
+        [InlineKeyboardButton('🤖 Автопилот iPhone',callback_data='onl:auto')],
         [InlineKeyboardButton('Публикация iPhone в чате',callback_data='onl:publishlist')],
         [InlineKeyboardButton('🎟 Настройки промокодов',callback_data='onl:promo')],
         [InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],
@@ -197,7 +198,45 @@ async def callback(update,context):
     if len(action)<2:
         await query.answer('Некорректная команда')
         return
-    if action[1]=='run':
+    if action[1]=='auto':
+        if not can_approve(update):
+            await query.answer('Только согласующий администратор',show_alert=True)
+            return
+        from . import autopilot
+        actor=update.effective_user.id
+        operation=action[2] if len(action)>2 else 'menu'
+        try:
+            if operation in ('enable','disable'):
+                if len(action)!=4 or not action[3].isdigit():
+                    raise ValueError('Некорректное подтверждение.')
+                config,cancelled=await asyncio.to_thread(autopilot.set_enabled,actor,
+                    operation=='enable',int(action[3]))
+                await query.answer('Настройки сохранены')
+                if operation=='enable':
+                    await query.message.reply_text('✅ Автопилот включён. Запусти новую сверку. Старый результат автоматически не отправляется.')
+                else:
+                    await query.message.reply_text(f'⏸ Автопилот выключен. Отменено ожидающих автоотправок: {cancelled}. Уже отправленный запрос отозвать нельзя.')
+            elif operation=='menu':
+                config=await asyncio.to_thread(autopilot.get_settings)
+                await query.answer()
+            else:
+                await query.answer('Некорректная команда')
+                return
+            enabled=config['enabled']
+            text=('🤖 Автопилот iPhone: '+('ВКЛЮЧЁН' if enabled else 'ВЫКЛЮЧЕН')+'\n\n'
+                  'После каждой новой успешной сверки: новые iPhone и обновление цен существующих. '
+                  'Только точные карточки, актуальная закупка с подтверждённым НДС, доставка до 2 дней и цена без убытка.\n'
+                  'Изменение действующей обычной или эффективной цены больше 10% — вручную. '
+                  'Спорные позиции, старые модели и другие категории не отправляются.\n'
+                  'Сверку запускаешь вручную. Запросы отправляются по одному, результат — в журнале.\n'
+                  'Включение разрешает реальную автоматическую публикацию без отдельного подтверждения каждого товара.')
+            label='⏸ Выключить автопилот' if enabled else '✅ Разрешаю автоматическое добавление и обновление цен'
+            op='disable' if enabled else 'enable'
+            await query.message.reply_text(text,reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton(label,callback_data=f'onl:auto:{op}:{config["revision"]}')]]))
+        except (ValueError,PermissionError) as exc:
+            await query.answer(str(exc)[:180],show_alert=True)
+    elif action[1]=='run':
         try:
             job_id,created = await asyncio.to_thread(store.enqueue,update.effective_user.id)
         except ValueError as exc:
