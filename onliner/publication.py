@@ -1,4 +1,4 @@
-"""Single-item, explicitly authorized catalog PATCH; no full-list replacement."""
+"""Explicitly authorized catalog PATCH batches; no full-list replacement."""
 import os
 import hashlib
 import json
@@ -107,6 +107,11 @@ def payload_matches(item,payload):
         return dict(base,pricePromo=str(payload.get('pricePromo','0.00')))==payload
     except (ValueError,TypeError,ArithmeticError,KeyError):return False
 
+def profile_scope(item):
+    lookup=item.get('catalog_lookup') or {};p=item.get('pricing') or {}
+    scope=tuple(str(v or '') for v in (lookup.get('section_id'),lookup.get('manufacturer_id'),p.get('supplier_id')))
+    return scope if all(x.isdigit() and int(x)>0 for x in scope) else None
+
 def init_publication(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_locks (
         product_id TEXT PRIMARY KEY, actor_id BIGINT NOT NULL,
@@ -127,6 +132,11 @@ def init_publication(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_profiles (
         product_id TEXT PRIMARY KEY, section_id TEXT NOT NULL, manufacturer_id TEXT NOT NULL,
         profile JSONB NOT NULL, actor_id BIGINT NOT NULL)""")
+    conn.execute('ALTER TABLE onliner_publication_profiles ADD COLUMN IF NOT EXISTS supplier_id TEXT')
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_brand_profiles (
+        section_id TEXT NOT NULL, manufacturer_id TEXT NOT NULL, supplier_id TEXT NOT NULL,
+        profile JSONB NOT NULL, actor_id BIGINT NOT NULL,
+        PRIMARY KEY(section_id,manufacturer_id,supplier_id))""")
     conn.execute('CREATE INDEX IF NOT EXISTS onliner_publication_batch_idx ON onliner_publication_attempts(batch_id,id) WHERE batch_id IS NOT NULL')
     conn.execute('ALTER TABLE onliner_publication_attempts DROP CONSTRAINT IF EXISTS onliner_publication_attempts_product_id_key')
     conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS onliner_publication_active_product
@@ -149,7 +159,9 @@ def publication_snapshot():
         if not job or job['state']!='completed':return result
         rows=conn.execute("""SELECT c.*, a.state AS publication_state,
             a.import_id AS publication_import_id, a.detail AS publication_detail,
-            (l.product_id IS NOT NULL) AS publication_locked
+            (l.product_id IS NOT NULL) AS publication_locked,
+            to_jsonb(s)->>'last_price_import_at' AS supplier_last_import_at,
+            bp.profile AS brand_profile
             FROM onliner_candidates c
             LEFT JOIN LATERAL (
                 SELECT * FROM onliner_publication_attempts a
@@ -159,6 +171,9 @@ def publication_snapshot():
                 ORDER BY a.id DESC LIMIT 1
             ) a ON TRUE
             LEFT JOIN onliner_publication_locks l ON l.product_id=c.catalog_lookup->>'product_id'
+            LEFT JOIN suppliers s ON s.id::text=c.pricing->>'supplier_id'
+            LEFT JOIN onliner_publication_brand_profiles bp ON bp.section_id=c.catalog_lookup->>'section_id'
+                AND bp.manufacturer_id=c.catalog_lookup->>'manufacturer_id' AND bp.supplier_id=c.pricing->>'supplier_id'
             WHERE c.last_job_id=%s ORDER BY c.id""",(job['id'],)).fetchall()
         from collections import Counter
         counts=Counter(str(x['catalog_lookup'].get('product_id')) for x in rows if x['catalog_lookup'].get('status')=='exact')
@@ -487,50 +502,79 @@ def verify_export(session,payload,sid=181):
     if not other:return []
     return ['раздел: '+ '; '.join(differences),'весь прайс: '+ '; '.join(other)]
 
+def update_outcomes(outcomes):
+    """Commit per-product outcomes together, even though one import UUID is shared."""
+    from .store import connect
+    with connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        for rid,state,detail,iid in outcomes:
+            conn.execute("""UPDATE onliner_publication_attempts SET state=%s,detail=%s,import_id=%s,updated_at=now()
+                WHERE id=%s AND state IN ('checking','sending','accepted','review_required')""",
+                (state,str(detail)[:500],iid,rid))
+
+def claim_import_poll():
+    from .store import connect
+    with connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        row=conn.execute("""SELECT import_id FROM onliner_publication_attempts
+            WHERE state IN ('accepted','review_required') AND import_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts newer WHERE newer.product_id=onliner_publication_attempts.product_id
+                    AND newer.id>onliner_publication_attempts.id AND newer.state<>'blocked')
+              AND updated_at < now()-CASE WHEN state='review_required' THEN interval '10 minutes' ELSE interval '10 seconds' END
+            ORDER BY CASE WHEN state='accepted' THEN 0 ELSE 1 END,updated_at LIMIT 1""").fetchone()
+        if not row:return []
+        return conn.execute("""UPDATE onliner_publication_attempts SET updated_at=now()
+            WHERE import_id=%s AND state IN ('accepted','review_required')
+              AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts newer WHERE newer.product_id=onliner_publication_attempts.product_id
+                    AND newer.id>onliner_publication_attempts.id AND newer.state<>'blocked')
+            RETURNING *""",(row['import_id'],)).fetchall()
+
+def verify_many(session,rows):
+    """Check all submitted IDs using one full export and cached section fallbacks."""
+    whole=read_positions(session)
+    sections={};result={}
+    for row in rows:
+        payload=row['sent_payload'] or row['payload'];sid=row.get('section_id',181)
+        differences=position_differences(whole,payload)
+        if differences:
+            if sid not in sections:sections[sid]=read_positions(session,sid)
+            section_diff=position_differences(sections[sid],payload)
+            if not section_diff:differences=[]
+            else:differences=['весь прайс: '+'; '.join(differences),'раздел: '+'; '.join(section_diff)]
+        result[row['id']]=differences
+    return result
+
 def poll_one():
-    """Read-only follow-up for accepted imports; no retry of PATCH."""
+    """One read-only status/report request per import, with individual verification."""
     from .store import connect
     from psycopg.types.json import Jsonb
-    with connect() as conn:
-        row=conn.execute("""UPDATE onliner_publication_attempts SET updated_at=now()
-            WHERE id=(SELECT id FROM onliner_publication_attempts
-                WHERE state IN ('accepted','review_required') AND import_id IS NOT NULL
-                  AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts newer WHERE newer.product_id=onliner_publication_attempts.product_id AND newer.id>onliner_publication_attempts.id AND newer.state NOT IN ('blocked'))
-                  AND updated_at < now()-CASE WHEN state='review_required' THEN interval '10 minutes' ELSE interval '30 seconds' END
-                ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1)
-            RETURNING *""").fetchone()
-    if not row:return False
-    rid=row['id']; iid=row['import_id']
+    rows=claim_import_poll()
+    if not rows:return False
+    iid=rows[0]['import_id']
     try:
         with requests.Session() as session:
             authorize(session)
             base=exporter.API_BASE+'/pricelists/'+str(UUID(iid))
-            status=checked_json(session,'GET',base+'/status')
-            code=status_code(status)
-            if code in ('STATUS_WAITING','STATUS_PROCESSING'):
-                finish(rid,row['state'],code,iid)
-                return True
+            code=status_code(checked_json(session,'GET',base+'/status'))
             if code not in ('STATUS_OK','STATUS_PROCESS_ERROR','STATUS_ERROR','STATUS_FAILED'):
-                finish(rid,row['state'],'Неизвестный статус импорта; проверка продолжится',iid)
+                detail=code if code in ('STATUS_WAITING','STATUS_PROCESSING') else 'Неизвестный статус импорта; продолжаю проверку'
+                update_outcomes([(r['id'],r['state'],detail,iid) for r in rows])
                 return True
-            # Keep full report in PostgreSQL for inspection, not in application logs.
             report=checked_json(session,'GET',base+'/report')
             with connect() as conn:
-                conn.execute('UPDATE onliner_publication_attempts SET import_report=%s WHERE id=%s',(Jsonb(report),rid))
-            if code!='STATUS_OK':
-                finish(rid,'import_error',code+'; отчёт сохранён; повтор запрещён',iid)
-                return True
-            differences=verify_export(session,row['sent_payload'] or row['payload'],row.get('section_id',181))
-            if not differences:
-                finish(rid,'verified','STATUS_OK; предложение, цена и наличие подтверждены в API',iid)
-            else:
-                # Import is terminal, but the offer is not independently verified.
-                # Never resend this product automatically. Permit a fresh sync.
-                finish(rid,'review_required','STATUS_OK; '+ '; '.join(differences),iid)
+                # The shared report is stored once to avoid multiplying DB space.
+                conn.execute('UPDATE onliner_publication_attempts SET import_report=%s WHERE id=(SELECT min(id) FROM onliner_publication_attempts WHERE import_id=%s)',(Jsonb(report),iid))
+            differences=verify_many(session,rows)
+            outcomes=[]
+            for row in rows:
+                diff=differences[row['id']]
+                if not diff:outcomes.append((row['id'],'verified',code+'; цена и наличие подтверждены в API',iid))
+                else:outcomes.append((row['id'],'review_required' if code=='STATUS_OK' else 'import_error',code+'; '+'; '.join(diff)+'; повтор запрещён',iid))
+            update_outcomes(outcomes)
     except Exception as exc:
-        # Keep import UUID and accepted state; only retry read-only checks.
+        # Never repeat a PATCH when a status/export request was inconclusive.
         detail=str(exc) if type(exc) is ValueError else type(exc).__name__
-        finish(rid,row['state'],'Проверка импорта: '+detail,iid)
+        update_outcomes([(r['id'],r['state'],'Проверка импорта: '+detail,iid) for r in rows])
     return True
 
 def update_stage(rid,detail):
@@ -538,100 +582,119 @@ def update_stage(rid,detail):
     with connect() as conn:
         conn.execute("UPDATE onliner_publication_attempts SET detail=%s,updated_at=now() WHERE id=%s AND state='checking'",(detail,rid))
 
-def process_one():
+def batch_limit():
+    try:return max(1,min(50,int(os.getenv('ONLINER_PATCH_BATCH_SIZE','20'))))
+    except ValueError:return 20
+
+def claim_batch():
+    """Serialize PATCH imports and never merge different user-approved batches."""
     from . import store
-    # Serialize active imports. review_required means the import reached STATUS_OK;
-    # its unique product ID remains reserved, but unrelated new IDs may proceed.
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
-        row=conn.execute("""UPDATE onliner_publication_attempts SET state='checking',detail='Проверка настроек и согласованной позиции',updated_at=now()
-            WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued'
-                AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain'))
-                ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
-            RETURNING *""").fetchone()
-    if not row:return False
-    rid=row['id']; payload=row['payload']; sending=False; stage='Настройки Worker'
-    try:
-        if row.get('autopilot_revision') is not None:
-            raise ValueError('Автоматическая публикация отключена. Подтверди вручную.')
-        with store.connect() as conn:
-            ensure_unlocked(conn,row['product_id'])
-        mode=publication_mode()
-        if mode=='off':
-            raise ValueError('ONLINER_PUBLISH_ENABLED должен быть 1 в Worker.')
+        if conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain') LIMIT 1").fetchone():return []
+        first=conn.execute("SELECT * FROM onliner_publication_attempts WHERE state='queued' ORDER BY id LIMIT 1 FOR UPDATE").fetchone()
+        if not first:return []
+        limit=batch_limit() if publication_mode()=='iphone' and first.get('batch_id') and first.get('autopilot_revision') is None else 1
+        ids=[first['id']]
+        if limit>1:
+            ids=[x['id'] for x in conn.execute("""SELECT id FROM onliner_publication_attempts WHERE state='queued'
+                AND batch_id=%s AND job_id=%s AND actor_id=%s AND autopilot_revision IS NULL
+                ORDER BY id LIMIT %s FOR UPDATE""",(first['batch_id'],first['job_id'],first['actor_id'],limit)).fetchall()]
+        return sorted(conn.execute("""UPDATE onliner_publication_attempts SET state='checking',
+            detail='Проверка закупки и карточек пакета',updated_at=now() WHERE id=ANY(%s) RETURNING *""",(ids,)).fetchall(),key=lambda x:x['id'])
+
+def prepare_one(row,session,catalog,whole,sections,job):
+    from . import store
+    rid=row['id'];payload=row['payload']
+    if row.get('autopilot_revision') is not None:raise ValueError('Автоматическая публикация отключена.')
+    mode=publication_mode()
+    if mode=='off':raise ValueError('Публикация отключена в настройках Worker.')
+    with store.connect() as conn:
+        ensure_unlocked(conn,row['product_id'])
         if mode=='pilot':
             if os.getenv('ONLINER_PUBLISH_TEST_PRODUCT_ID','').strip()!=row['product_id']:
-                raise ValueError('Для всех iPhone нужен ONLINER_PUBLISH_MODE=iphone в Worker.')
-            with store.connect() as conn:
-                if conn.execute("SELECT id FROM onliner_publication_attempts WHERE id<>%s AND state IN ('verified','accepted','sending','review_required','uncertain','import_error') LIMIT 1",(rid,)).fetchone():
-                    raise ValueError('Пилот уже выполнен; включи режим iphone.')
-        stage='Проверка согласованной позиции'
-        item=store.get_candidate(row['candidate_id'])
-        job=store.current_job()
-        if not job or job['state']!='completed' or job['id']!=row['job_id'] or not payload_matches(item,payload):
-            raise ValueError('Сверка или согласованные данные изменились.')
-        stage='Проверка закупки и курса БСБ'
-        update_stage(rid,stage)
-        verify_purchase(item,payload)
-        with requests.Session() as session:
-            stage='OAuth Onlíner'
-            update_stage(rid,'Проверка карточки Onlíner')
-            authorize(session)
-            catalog=cat.Catalog(session)
-            lookup=item['catalog_lookup']
-            stage='Справочник разделов Onlíner'
-            section=catalog.get('/sections').get(str(lookup['section_id']))
-            stage='Справочник производителей Onlíner'
-            manufacturers=catalog.get('/sections/'+str(lookup['section_id'])+'/manufacturers')
-            mid=str(lookup['manufacturer_id'])
-            stage='Справочник карточек Onlíner'
-            title=catalog.get('/sections/'+str(lookup['section_id'])+'/manufacturers/'+mid+'/products').get(row['product_id'])
-            if not section or manufacturers.get(mid)!=lookup.get('manufacturer_name') or title!=payload['model']:
-                raise ValueError('Карточка официального каталога изменилась.')
-            payload=dict(payload,category=section)
-            stage='Повторная проверка действующего прайса'
-            update_stage(rid,stage)
-            plan=offer_plan(read_positions(session),read_positions(session,section_id(item)),payload)
-            ensure_intent(item,plan)
-            if plan['old']!=row['previous_offer']:
-                raise ValueError('Действующее предложение изменилось после подтверждения. Проверь заново.')
-            if plan['mode']=='same':
-                finish(rid,'verified','Цены уже совпадают; PATCH не требуется')
-                return True
-            if plan['mode']=='update':
-                # Preserve all existing writable fields, including the shop ID.
-                payload=dict(plan['old'],price=payload['price'],pricePromo=payload['pricePromo'])
-            with store.connect() as conn:
-                from psycopg.types.json import Jsonb
-                # Linearize both manual locks and autopilot consent against
-                # the durable send boundary. A sending request cannot be recalled.
-                conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+                raise ValueError('Для массовой отправки нужен ONLINER_PUBLISH_MODE=iphone.')
+            if conn.execute("SELECT id FROM onliner_publication_attempts WHERE id<>%s AND state IN ('verified','accepted','sending','review_required','uncertain','import_error') LIMIT 1",(rid,)).fetchone():
+                raise ValueError('Пилот уже выполнен.')
+    item=store.get_candidate(row['candidate_id'])
+    if not job or job['state']!='completed' or job['id']!=row['job_id'] or not payload_matches(item,payload):
+        raise ValueError('Сверка или согласованные данные изменились.')
+    update_stage(rid,'Проверка закупки и курса БСБ')
+    verify_purchase(item,payload)
+    update_stage(rid,'Проверка карточки и действующего прайса')
+    lookup=item['catalog_lookup'];sid=section_id(item);mid=str(lookup['manufacturer_id'])
+    section=catalog.get('/sections').get(str(sid))
+    brand=catalog.get(f'/sections/{sid}/manufacturers').get(mid)
+    title=catalog.get(f'/sections/{sid}/manufacturers/{mid}/products').get(row['product_id'])
+    if not section or brand!=lookup.get('manufacturer_name') or title!=payload['model']:
+        raise ValueError('Карточка официального каталога изменилась.')
+    if sid not in sections:sections[sid]=read_positions(session,sid)
+    payload=dict(payload,category=section)
+    plan=offer_plan(whole,sections[sid],payload)
+    ensure_intent(item,plan)
+    if plan['old']!=row['previous_offer']:
+        raise ValueError('Действующее предложение изменилось после подтверждения.')
+    if plan['mode']=='same':return None
+    if plan['mode']=='update':payload=dict(plan['old'],price=payload['price'],pricePromo=payload['pricePromo'])
+    return payload
+
+def mark_sending(prepared):
+    """Atomically revalidate locks and prices immediately before the single PATCH."""
+    from . import store
+    from psycopg.types.json import Jsonb
+    send=[]
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        for row,payload in prepared:
+            rid=row['id']
+            try:
                 ensure_unlocked(conn,row['product_id'])
                 current=conn.execute('SELECT state FROM onliner_publication_attempts WHERE id=%s',(rid,)).fetchone()
                 fresh=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(row['candidate_id'],)).fetchone()
                 if not current or current['state']!='checking' or not fresh or not payload_matches(fresh,row['payload']):
-                    raise ValueError('Согласованные данные или очередь изменились')
+                    raise ValueError('Согласованные данные или очередь изменились.')
                 ensure_unique(conn,row['job_id'],row['product_id'])
-                # Durable state before network call: never replay ambiguous PATCH.
-                conn.execute("""UPDATE onliner_publication_attempts SET sent_payload=%s,state='sending',
-                    detail='Отправка PATCH в Onlíner; без автоматического повтора',updated_at=now() WHERE id=%s""",(Jsonb(payload),rid))
-            stage='PATCH /pricelists'
-            sending=True
-            response=session.patch(exporter.API_BASE+'/pricelists',json=[payload],headers={'Content-Type':'application/json'},timeout=(10,60))
-            if response.status_code!=202:
-                finish(rid,'uncertain',f'PATCH HTTP {response.status_code}; verify manually before any retry')
-                return True
+            except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
+                conn.execute("UPDATE onliner_publication_attempts SET state='blocked',detail=%s,updated_at=now() WHERE id=%s AND state='checking'",(str(exc)[:500],rid))
+                continue
+            send.append((row,payload))
+        for row,payload in send:
+            conn.execute("""UPDATE onliner_publication_attempts SET sent_payload=%s,state='sending',
+                detail=%s,updated_at=now() WHERE id=%s""",(Jsonb(payload),f'Отправка пакета: {len(send)} товаров; без автоматического повтора',row['id']))
+    return send
+
+def process_one():
+    """Send only a previously confirmed batch, in chunks; no automatic retries."""
+    from . import store
+    rows=claim_batch()
+    if not rows:return False
+    prepared=[];send=[];network_started=False
+    try:
+        with requests.Session() as session:
+            authorize(session);catalog=cat.Catalog(session);whole=read_positions(session);sections={}
+            job=store.current_job()
+            for row in rows:
+                try:
+                    payload=prepare_one(row,session,catalog,whole,sections,job)
+                    if payload is None:finish(row['id'],'verified','Цены уже совпадают; PATCH не требуется')
+                    else:prepared.append((row,payload))
+                except Exception as exc:
+                    detail=str(exc) if type(exc) is ValueError else type(exc).__name__
+                    finish(row['id'],'blocked','Проверка до отправки: '+detail)
+            send=mark_sending(prepared)
+            if not send:return True
+            network_started=True
+            response=session.patch(exporter.API_BASE+'/pricelists',
+                json=[payload for _,payload in send],headers={'Content-Type':'application/json'},timeout=(10,60))
+            if response.status_code!=202:raise ValueError('PATCH HTTP '+str(response.status_code)+'; требуется ручная проверка')
             result=response.json()
             raw_id=next((result[k] for k in ('id','uuid','pricelistId','priceListId','taskId') if isinstance(result,dict) and isinstance(result.get(k),str)),None) if isinstance(result,dict) else result
-            import_id=str(UUID(str(raw_id)))
-            finish(rid,'accepted',status_code(result)+'; HTTP 202 is not publication confirmation',import_id)
+            iid=str(UUID(str(raw_id)))
+            update_outcomes([(r['id'],'accepted',f'Пакет из {len(send)} товаров принят; ожидается подтверждение импорта',iid) for r,_ in send])
+            log.info('Onliner PATCH accepted: count=%s',len(send))
     except Exception as exc:
-        # Never persist raw request headers, tokens or response bodies.
-        response=getattr(exc,'response',None)
-        http=f'; HTTP {response.status_code}' if response is not None else ''
-        detail=str(exc) if type(exc) is ValueError and not sending else type(exc).__name__
-        # RuntimeError may include raw responses or credentials, so omit its text.
-        log.warning('Publication %s failed: stage=%s type=%s%s',rid,stage,type(exc).__name__,http)
-        finish(rid,'uncertain' if sending else 'blocked',f'{stage}: {detail}{http}')
+        detail=str(exc) if type(exc) is ValueError else type(exc).__name__
+        log.warning('Publication package failed: count=%s type=%s',len(rows),type(exc).__name__)
+        if network_started:update_outcomes([(r['id'],'uncertain',detail+'; автоматический повтор запрещён',None) for r,_ in send])
+        else:update_outcomes([(r['id'],'blocked','Ошибка до отправки: '+detail,None) for r in rows])
     return True
-

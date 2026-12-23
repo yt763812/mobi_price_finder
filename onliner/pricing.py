@@ -58,7 +58,8 @@ def purchase(offer,rate):
     mult=rate if currency=='USD' else D(1)
     return dict(raw=raw,currency=currency,tax=tax,cost=gross*mult,usd=raw if currency=='USD' else raw/rate,
                 raw_byn=raw*mult,supplier_name=supplier,supplier_id=offer.get('supplier_id'),
-                original_name=offer.get('original_name',''),delivery_workdays=days)
+                original_name=offer.get('original_name',''),delivery_workdays=days,
+                offer_updated_at=offer['offer_updated_at'].isoformat() if hasattr(offer.get('offer_updated_at'),'isoformat') else offer.get('offer_updated_at'))
 
 def quote(p,section_id,rate):
     try: tariff=TARIFFS[int(section_id)]
@@ -74,7 +75,7 @@ def quote(p,section_id,rate):
     sale=(sale/D(10)).to_integral_value(rounding=ROUND_FLOOR)*D(10)
     commission=min(sale*k,cap) if cap else sale*k
     if sale<=0 or sale-commission-sale*ACQUIRING<cost:return None
-    return dict(status='ok',supplier_name=p['supplier_name'],supplier_id=p['supplier_id'],
+    result=dict(status='ok',supplier_name=p['supplier_name'],supplier_id=p['supplier_id'],
         original_name=p['original_name'],delivery_workdays=p['delivery_workdays'],
         currency=p['currency'],raw=money(p['raw']),tax=p['tax'],raw_byn=money(p['raw_byn']),
         raw_usd=money(p['usd']),cost_byn=money(cost),vat_byn=money(cost-p['raw_byn']),
@@ -82,6 +83,8 @@ def quote(p,section_id,rate):
         commission_percent=tariff[0],commission_byn=money(commission),
         acquiring_percent='4',acquiring_byn=money(sale*ACQUIRING),
         recommended_byn=money(sale),rate=str(rate))
+    if p.get('offer_updated_at'):result['offer_updated_at']=str(p['offer_updated_at'])
+    return result
 
 @lru_cache(maxsize=4096)
 def _attrs_cached(name, kind, source='shop'):
@@ -524,3 +527,4 @@ def _annotate(sheets, *, combined=False, job_id=None):
                                  'preliminary_matched_rows':preliminary_rows,
                                  'pricing_candidate_rows':pricing_rows}}
     return pricing_stats
+

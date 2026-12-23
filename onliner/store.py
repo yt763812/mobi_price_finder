@@ -236,7 +236,7 @@ def complete(job_id, sheets, stats, parser_stats):
                 if new_lookup.get('published_only'):
                     fingerprint=hashlib.sha256(json.dumps([category,model,color,'published',new_lookup.get('product_id')],ensure_ascii=False).encode()).hexdigest()
                 profile=profiles.get(str(new_lookup.get('product_id')))
-                if profile and str(new_lookup.get('section_id'))==profile['section_id'] and str(new_lookup.get('manufacturer_id'))==profile['manufacturer_id']:
+                if profile and str(new_lookup.get('section_id'))==profile['section_id'] and str(new_lookup.get('manufacturer_id'))==profile['manufacturer_id'] and str(new_pricing.get('supplier_id'))==profile['supplier_id']:
                     new_lookup=dict(new_lookup,publication_profile=profile['profile'])
                 if new_pricing.get('manufacturer_proof'):
                     # Do not silently carry an old approval to a new fact-backed

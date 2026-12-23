@@ -23,7 +23,7 @@ DEPENDENCIES=('product_parser.py','onliner/availability.py','onliner/comparison.
               'onliner/product_identity.py','onliner/sim_types.py','onliner/supplier_index.py')
 FIELDS={'model','storage','ram','color','year','sim','network'}
 BASE_SELECT="""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
-                    o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays"""
+                    o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays,o.updated_at AS offer_updated_at"""
 BASE_FROM=""" FROM offers o JOIN suppliers s ON s.id=o.supplier_id"""
 BASE_WHERE=""" WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
                       AND o.price > 0 AND o.currency IN ('USD','BYN')"""

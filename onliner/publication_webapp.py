@@ -75,11 +75,13 @@ def item_view(item,discounts,reason=None):
                 title=lookup.get('title'),category=item.get('category'),brand=lookup.get('manufacturer_name'),
                 intent=lookup.get('publication_intent'),old_price=lookup.get('existing_price'),old_promo=lookup.get('existing_promo'),
                 can_profile=bool(confirmed_pid(item) and not pub.is_iphone(item) and lookup.get('publication_intent')=='new' and item.get('publication_state') in (None,'blocked')),
-                profile=lookup.get('publication_profile'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
+                profile=lookup.get('publication_profile'),suggested_profile=item.get('brand_profile'),
+                profile_scope=pub.profile_scope(item),supplier_updated=item.get('supplier_last_import_at'),
+                offer_updated=p.get('offer_updated_at'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
                 competitor=competitor_view(item),locked=bool(item.get('publication_locked')),
                 can_lock=bool(confirmed_pid(item)),editable=price_editable(item),
-                manager_price=number(item.get('manager_price_byn')),publication_state=item.get('publication_state'))
+                manager_price=number(item.get('manager_price_byn')),publication_state=item.get('publication_state'),publication_detail=item.get('publication_detail'))
 
 def approval_check(item,discounts):
     """Mass approval is for ready candidates only, not the uncertain group."""
@@ -202,23 +204,41 @@ def set_price(actor,job_id,cid,value,expected):
     invalidate_previews(job_id,cid)
     return dict(price=payload['price'],manager_price=number(price),promo=payload['pricePromo'])
 
-def set_profile(actor,job_id,cid,value):
+def set_profile(actor,job_id,cid,value,targets=None):
+    """Save confirmed per-product profiles; brand/supplier templates only suggest data."""
     from psycopg.types.json import Jsonb
-    require(actor);profile=pub.clean_profile(value)
+    require(actor);profile=pub.clean_profile(value);cid=integer(cid,1,2**53-1)
+    cids=ids(targets) if targets is not None else [cid]
+    if cid not in cids:raise ValueError('Исходная карточка должна входить в список.')
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
-        row=current_candidate(conn,job_id,cid);pid=confirmed_pid(row);lookup=row['catalog_lookup']
-        if pub.is_iphone(row) or lookup.get('publication_intent')!='new':raise ValueError('Реквизиты нужны только для нового товара.')
-        if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
-            (state IN ('queued','checking','sending','accepted','uncertain') OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job_id)).fetchone():
-            raise ValueError('Для товара уже есть отправка.')
-        conn.execute("""INSERT INTO onliner_publication_profiles(product_id,section_id,manufacturer_id,profile,actor_id)
-            VALUES (%s,%s,%s,%s,%s) ON CONFLICT(product_id) DO UPDATE SET section_id=EXCLUDED.section_id,
-            manufacturer_id=EXCLUDED.manufacturer_id,profile=EXCLUDED.profile,actor_id=EXCLUDED.actor_id""",
-            (pid,str(lookup['section_id']),str(lookup['manufacturer_id']),Jsonb(profile),actor))
-        conn.execute('UPDATE onliner_candidates SET catalog_lookup=%s WHERE id=%s',(Jsonb(dict(lookup,publication_profile=profile)),cid))
-    invalidate_previews(job_id,cid)
-    return dict(saved=True)
+        rows=[current_candidate(conn,job_id,x) for x in cids]
+        anchor=next(x for x in rows if x['id']==cid)
+        scope=pub.profile_scope(anchor)
+        if len(rows)>1 and not scope:raise ValueError('Не подтверждены бренд, раздел и поставщик.')
+        for row in rows:
+            pid=confirmed_pid(row);lookup=row['catalog_lookup']
+            if pub.is_iphone(row) or lookup.get('publication_intent')!='new':raise ValueError('Реквизиты нужны только для нового товара.')
+            pub.ensure_unique(conn,job_id,pid)
+            if len(rows)>1 and (pub.profile_scope(row)!=scope or (row.get('pricing') or {}).get('status')!='ok'):
+                raise ValueError('Товары должны относиться к одному бренду, разделу и поставщику.')
+            if len(rows)>1:pub.ensure_unlocked(conn,pid)
+            if row['id']!=cid:
+                if lookup.get('publication_profile'):raise ValueError('Реквизиты одного товара уже заполнены. Обнови список.')
+            if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
+                (state IN ('queued','checking','sending','accepted','uncertain') OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job_id)).fetchone():
+                raise ValueError('Для товара уже есть отправка.')
+            conn.execute("""INSERT INTO onliner_publication_profiles(product_id,section_id,manufacturer_id,profile,actor_id,supplier_id)
+                VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(product_id) DO UPDATE SET section_id=EXCLUDED.section_id,
+                manufacturer_id=EXCLUDED.manufacturer_id,profile=EXCLUDED.profile,actor_id=EXCLUDED.actor_id,supplier_id=EXCLUDED.supplier_id""",
+                (pid,str(lookup['section_id']),str(lookup['manufacturer_id']),Jsonb(profile),actor,str((row.get('pricing') or {}).get('supplier_id') or '') or None))
+            conn.execute('UPDATE onliner_candidates SET catalog_lookup=%s WHERE id=%s',(Jsonb(dict(lookup,publication_profile=profile)),row['id']))
+        if scope:
+            conn.execute("""INSERT INTO onliner_publication_brand_profiles(section_id,manufacturer_id,supplier_id,profile,actor_id)
+                VALUES (%s,%s,%s,%s,%s) ON CONFLICT(section_id,manufacturer_id,supplier_id) DO UPDATE SET
+                profile=EXCLUDED.profile,actor_id=EXCLUDED.actor_id""",(*scope,Jsonb(profile),actor))
+    for target in cids:invalidate_previews(job_id,target)
+    return dict(saved=True,count=len(cids))
 
 def launch_sync(actor):
     require(actor)
@@ -320,7 +340,7 @@ def journal(actor,batch=None,offset=0):
     if batch is not None:batch=batch_uuid(batch)
     with store.connect() as conn:
         batches=conn.execute("""SELECT batch_id,min(created_at) AS created_at,min(job_id) AS job_id,
-            min(actor_id) AS actor_id,count(*) AS total,count(*) FILTER(WHERE state='queued') AS queued
+            min(actor_id) AS actor_id,count(*) AS total,count(*) FILTER(WHERE state IN ('queued','checking')) AS queued
             FROM onliner_publication_attempts WHERE batch_id IS NOT NULL GROUP BY batch_id ORDER BY min(created_at) DESC LIMIT 40""").fetchall()
         where=' WHERE batch_id=%s' if batch else '';params=(batch,) if batch else ()
         totals=conn.execute('SELECT state,count(*) AS n FROM onliner_publication_attempts'+where+' GROUP BY state',params).fetchall()
@@ -328,43 +348,47 @@ def journal(actor,batch=None,offset=0):
         rows=conn.execute("""SELECT id,batch_id,product_id,job_id,actor_id,state,detail,import_id,created_at,updated_at,
             payload->>'model' AS title,payload->>'price' AS price,payload->>'pricePromo' AS promo,previous_offer->>'price' AS old_price
             FROM onliner_publication_attempts"""+where+' ORDER BY id DESC LIMIT %s OFFSET %s',(*params,PAGE,offset)).fetchall()
-        can_cancel=bool(batch and conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE batch_id=%s AND actor_id=%s AND state='queued' LIMIT 1",(batch,actor)).fetchone())
+        can_cancel=bool(batch and conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE batch_id=%s AND actor_id=%s AND state IN ('queued','checking') LIMIT 1",(batch,actor)).fetchone())
     def view(row):
         return {k:str(v) if isinstance(v,UUID) else v.isoformat() if k in ('created_at','updated_at') and v else v for k,v in row.items()}
     return dict(batch_id=batch,batches=[view(b) for b in batches],states={r['state']:r['n'] for r in totals},rows=[view(r) for r in rows],page=PAGE,can_cancel=can_cancel,active=active)
 
 def current_progress(conn,batch=None):
-    """Report the actual active request, independent of journal paging."""
     condition=" AND batch_id=%s" if batch else ''
-    row=conn.execute("""SELECT state,detail,payload->>'model' AS title,product_id
+    row=conn.execute("""SELECT state,detail,payload->>'model' AS title,product_id,import_id
         FROM onliner_publication_attempts WHERE state IN ('queued','checking','sending','accepted','uncertain')"""+condition+
         """ ORDER BY CASE state WHEN 'uncertain' THEN 0 WHEN 'accepted' THEN 1 WHEN 'sending' THEN 2
              WHEN 'checking' THEN 3 ELSE 4 END,id LIMIT 1""",(batch,) if batch else ()).fetchone()
-    return dict(row) if row else None
+    if not row:return None
+    data=dict(row)
+    data['stage_count']=conn.execute("""SELECT count(*) AS n FROM onliner_publication_attempts
+        WHERE state=%s"""+condition,(row['state'],batch) if batch else (row['state'],)).fetchone()['n']
+    return data
 
 def progress(actor):
     require(actor)
     with store.connect() as conn:
-        # Prefer an active batch; otherwise show the newest batch's outcome.
         row=conn.execute("""SELECT batch_id FROM onliner_publication_attempts WHERE batch_id IS NOT NULL
             GROUP BY batch_id ORDER BY bool_or(state IN ('queued','checking','sending','accepted','uncertain')) DESC,
             max(id) DESC LIMIT 1""").fetchone()
-        if not row:return dict(batch_id=None,states={},active=None)
+        if not row:return dict(batch_id=None,states={},active=None,items=[])
         batch=str(row['batch_id'])
         totals=conn.execute('SELECT state,count(*) AS n FROM onliner_publication_attempts WHERE batch_id=%s GROUP BY state',(batch,)).fetchall()
-        return dict(batch_id=batch,states={x['state']:x['n'] for x in totals},active=current_progress(conn,batch))
+        items=conn.execute("""SELECT candidate_id AS id,job_id,state,detail FROM onliner_publication_attempts WHERE batch_id=%s
+            ORDER BY id DESC LIMIT 200""",(batch,)).fetchall()
+        return dict(batch_id=batch,states={x['state']:x['n'] for x in totals},active=current_progress(conn,batch),items=[dict(x) for x in items])
 
 def cancel(actor,batch):
     require(actor);batch=batch_uuid(batch)
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
         n=conn.execute("""UPDATE onliner_publication_attempts SET state='blocked',detail='Партия отменена инициатором до отправки',updated_at=now()
-            WHERE batch_id=%s AND actor_id=%s AND state='queued'""",(batch,actor)).rowcount
+            WHERE batch_id=%s AND actor_id=%s AND state IN ('queued','checking')""",(batch,actor)).rowcount
     return dict(cancelled=n)
 
 def dispatch(path,data,uid):
     actor=int(uid);require(actor)
-    if path=='/api/publication/profile':return set_profile(actor,data.get('job_id'),data.get('id'),data.get('profile'))
+    if path=='/api/publication/profile':return set_profile(actor,data.get('job_id'),data.get('id'),data.get('profile'),data.get('targets'))
     if path=='/api/publication/run':return launch_sync(actor)
     if path=='/api/publication/list':return snapshot(actor)
     if path=='/api/publication/lock':return set_lock(actor,data.get('job_id'),data.get('id'),data.get('locked'))

@@ -449,3 +449,87 @@ class SupplierIndexPostgresTests(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT count(*) AS n FROM onliner_publication_attempts").fetchone()['n'],0)
             self.assertIsNone(store.enqueue_scheduled(t))
             self.assertIsNotNone(store.enqueue_scheduled(datetime(2030,1,1,14,0,tzinfo=timezone.utc)))
+
+    def test_claim_publication_batch_limits_and_cancel_before_patch(self):
+        from onliner import store,publication as pub,publication_webapp as web
+        from psycopg.types.json import Jsonb
+        batch=str(uuid.uuid4());other=str(uuid.uuid4())
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1}), \
+             patch.object(store,'launch_ids',return_value={1}),patch.object(pub,'publication_mode',return_value='iphone'), \
+             patch.dict(os.environ,{'ONLINER_PATCH_BATCH_SIZE':'20'}):
+            store.init()
+            with self.connect() as conn:
+                job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
+                for i in range(1,24):
+                    conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,batch_id)
+                        VALUES (%s,%s,%s,1,%s,%s)""",(str(i),i,job,Jsonb({'productId':i}),batch if i<=21 else other))
+            rows=pub.claim_batch()
+            self.assertEqual(len(rows),20)
+            self.assertTrue(all(str(row['batch_id'])==batch for row in rows))
+            self.assertEqual(pub.claim_batch(),[])
+            self.assertEqual(web.journal(1,batch)['states'],{'checking':20,'queued':1})
+            self.assertEqual(web.cancel(1,batch)['cancelled'],21)
+            self.assertEqual(web.journal(1,batch)['states'],{'blocked':21})
+            self.assertEqual(len(pub.claim_batch()),2)
+
+    def test_scoped_profile_template_requires_confirmation(self):
+        from onliner import store,publication_webapp as web
+        from onliner.test_publication_webapp import item
+        from psycopg.types.json import Jsonb
+        profile={'producer':'Test producer','importer':'Test importer','serviceCenters':'Test service','warranty':24}
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1}),patch.object(store,'launch_ids',return_value={1}):
+            store.init()
+            with self.connect() as conn:
+                job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
+                ids=[]
+                for i,supplier in enumerate((1,1,1,2),1):
+                    x=item(i,str(120+i))
+                    x['catalog_lookup'].update(manufacturer_id='12',manufacturer_name='Samsung',title='Galaxy A'+str(i),publication_intent='new')
+                    x['pricing'].update(supplier_id=supplier)
+                    ids.append(conn.execute("""INSERT INTO onliner_candidates(fingerprint,last_job_id,category,model,color,review_kind,status,catalog_lookup,pricing)
+                        VALUES (%s,%s,%s,%s,%s,'candidate','pending',%s,%s) RETURNING id""",
+                        (str(i),job,x['category'],'Samsung Galaxy A'+str(i),x['color'],Jsonb(x['catalog_lookup']),Jsonb(x['pricing']))).fetchone()['id'])
+            with self.assertRaises(ValueError):web.set_profile(1,job,ids[0],profile,[ids[0],ids[3]])
+            self.assertEqual(web.set_profile(1,job,ids[0],profile,ids[:2])['count'],2)
+            v={x['id']:x for x in web.snapshot(1)['pending_items']}
+            self.assertEqual(v[ids[0]]['profile'],profile)
+            self.assertEqual(v[ids[1]]['profile'],profile)
+            self.assertIsNone(v[ids[2]]['profile'])
+            self.assertEqual(v[ids[2]]['suggested_profile'],profile)
+            self.assertIsNone(v[ids[3]]['suggested_profile'])
+            self.assertEqual(web.journal(1)['states'],{})
+
+    def test_csv_snapshot_upsert_and_atomic_rollback(self):
+        import hashlib
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from large_csv_importer import import_large_csv
+        with self.connect() as conn:
+            conn.execute('DROP TABLE offers')
+            conn.execute("ALTER TABLE suppliers ADD COLUMN currency text DEFAULT 'BYN', ADD COLUMN tax_status text DEFAULT 'with_vat', ADD COLUMN last_price_import_at timestamptz")
+            conn.execute("INSERT INTO suppliers(id,name,delivery_workdays,validity_hours) VALUES (2,'second',1,168)")
+            conn.execute("""CREATE TABLE offers(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,supplier_id bigint,signature text,
+                original_name text,brand text,model text,storage_gb integer,color text,region text,sim text,condition_tags jsonb,warnings jsonb,
+                ram_gb integer,price numeric,currency text,tax_status text,wholesale_price numeric,price_with_vat numeric,
+                updated_at timestamptz DEFAULT now(),UNIQUE(supplier_id,signature))""")
+            name='Apple iPhone 16 128GB Pink'
+            original=conn.execute("INSERT INTO offers(supplier_id,signature,original_name,price) VALUES (1,%s,%s,100) RETURNING id",
+                                  (hashlib.sha256(name.encode()).hexdigest(),name)).fetchone()['id']
+            conn.execute("INSERT INTO offers(supplier_id,signature,original_name,price) VALUES (1,'old','old',10),(2,'other','other',10)")
+        changes=[]
+        with TemporaryDirectory() as temp,patch('database._connect',self.connect),patch('database.analyze_offers'):
+            path=Path(temp)/'price.csv'
+            path.write_text('Модель;Розничная цена\n'+name+';200\n'+name+';180\nSamsung Galaxy A55;120\n',encoding='utf-8')
+            result=import_large_csv(path,1,'with_vat',progress=changes.append)
+            self.assertEqual(result,{'total':3,'saved':2,'skipped':0,'duplicates':1})
+            self.assertEqual(changes[-1]['stage'],'done')
+            with self.connect() as conn:
+                rows=conn.execute("SELECT id,original_name,price FROM offers WHERE supplier_id=1 ORDER BY original_name").fetchall()
+                self.assertEqual(len(rows),2)
+                self.assertEqual((rows[0]['id'],rows[0]['price']),(original,180))
+                self.assertIsNotNone(conn.execute('SELECT last_price_import_at FROM suppliers WHERE id=1').fetchone()['last_price_import_at'])
+                self.assertEqual(conn.execute('SELECT count(*) AS n FROM offers WHERE supplier_id=2').fetchone()['n'],1)
+            path.write_text('Модель;Розничная цена\nBad;invalid\n',encoding='utf-8')
+            with self.assertRaises(ValueError):import_large_csv(path,1,'with_vat')
+            with self.connect() as conn:
+                self.assertEqual(conn.execute('SELECT id,original_name,price FROM offers WHERE supplier_id=1 ORDER BY original_name').fetchall(),rows)

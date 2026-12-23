@@ -48,12 +48,36 @@ function competitorNote(root,item){
 }
 function modelFamily(name){return String(name||'').replace(/\s+\d+\s*(?:GB|TB|ГБ|ТБ).*$/i,'').replace(/\s+(?:nano-SIM|eSIM|SIM\+eSIM).*$/i,'').trim()}
 function setTab(name){tab=name;for(const id of ['list','previewPanel','journal'])$(id).hidden=id!==name;$('tabList').setAttribute('aria-selected',String(name!=='journal'));$('tabJournal').setAttribute('aria-selected',String(name==='journal'));controls()}
-function selectable(x){return !x.locked&&($('status').value==='eligible'||($('status').value==='pending'&&!!x.approval_digest))}
+function selectable(x){return !x.locked&&(!x.publication_state||x.publication_state==='blocked')&&($('status').value==='eligible'||($('status').value==='pending'&&!!x.approval_digest))}
 function selection(){const limit=snapshot?.max_batch||200,pending=$('status').value==='pending';$('selection').textContent='Выбрано '+selected.size+' / '+limit+' · найдено '+filtered.length+' · доступно к выбору '+filtered.filter(selectable).length;$('preview').textContent=(pending?'Согласовать выбранные (':'Проверить выбранные (')+selected.size+')';$('actionHint').textContent=pending?'Согласование не публикует товары. Спорные позиции проверяются индивидуально.':'Проверка не отправляет товары в Onlíner.';controls()}
+function allItems(){return [...(snapshot?.eligible||[]),...(snapshot?.excluded||[]),...(snapshot?.pending_items||[])]}
+function formatMinsk(value){
+ if(!value)return 'нет данных';const t=new Date(value);
+ if(Number.isNaN(t.getTime()))return 'нет данных';
+ return new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Minsk',dateStyle:'short',timeStyle:'short'}).format(t);
+}
+function supplierInfo(root,item){
+ if(!item.supplier)return;
+ root.append(el('p','Поставщик: '+item.supplier+' · доставка '+(item.delivery??'—')+' дн.','muted'));
+ root.append(el('p','Последний прайс: '+formatMinsk(item.supplier_updated)+' (Минск)','muted'));
+ if(item.offer_updated)root.append(el('p','Дата закупочной цены: '+formatMinsk(item.offer_updated)+' (Минск)','muted'));
+}
+function cardStatus(root,item){
+ const n=el('p',null,'muted');n.dataset.publicationId=String(item.id);root.append(n);updateCardStatus(n,item.publication_state,item.publication_detail)
+}
+function updateCardStatus(n,state,detail){
+ n.hidden=!state;n.textContent=state?'Отправка: '+(states[state]||state)+(detail?' · '+detail:''):'';
+}
+function refreshModels(){
+ const model=$('model').value,brand=$('brand').value;
+ const models=[...new Set(allItems().filter(x=>!brand||x.brand===brand).map(x=>modelFamily(x.model)))].sort((a,b)=>a.localeCompare(b,'ru'));
+ $('model').replaceChildren(new Option('Все модели',''),...models.map(x=>new Option(x,x)));
+ if(models.includes(model))$('model').value=model;
+}
 function filter(reset=true){
  if(reset)page=0;const q=$('search').value.toLocaleLowerCase().trim(),model=$('model').value,excluded=$('status').value==='excluded';
- const rows=$('status').value==='locked'?[...(snapshot?.excluded||[]),...(snapshot?.pending_items||[])].filter(x=>x.locked):excluded?snapshot?.excluded||[]:$('status').value==='pending'?snapshot?.pending_items||[]:snapshot?.eligible||[];
- filtered=rows.filter(x=>(!$('kind').value||x.intent===$('kind').value)&&(!model||modelFamily(x.model)===model)&&(!q||[x.model,x.color,x.pid,x.title,x.supplier,x.brand,x.category].join(' ').toLocaleLowerCase().includes(q)));
+ const rows=$('status').value==='profiles'?allItems().filter(x=>x.can_profile&&!x.profile):$('status').value==='locked'?[...(snapshot?.excluded||[]),...(snapshot?.pending_items||[])].filter(x=>x.locked):excluded?snapshot?.excluded||[]:$('status').value==='pending'?snapshot?.pending_items||[]:snapshot?.eligible||[];
+ filtered=rows.filter(x=>(!$('brand').value||x.brand===$('brand').value)&&(!$('kind').value||x.intent===$('kind').value)&&(!model||modelFamily(x.model)===model)&&(!q||[x.model,x.color,x.pid,x.title,x.supplier,x.brand,x.category].join(' ').toLocaleLowerCase().includes(q)));
  renderList()
 }
 function itemActions(root,item){
@@ -71,18 +95,31 @@ function itemActions(root,item){
  if(item.can_profile){
   const details=el('details'),summary=el('summary',item.profile?'Изменить реквизиты':'Указать реквизиты нового товара');
   details.append(summary);const inputs={};
+  if(!item.profile&&item.suggested_profile)details.append(el('p','Подставлен сохранённый шаблон этого бренда, раздела и поставщика. Проверь реквизиты перед подтверждением.','muted'));
   for(const [key,label] of Object.entries({producer:'Изготовитель и адрес',importer:'Импортёр и адрес',serviceCenters:'Сервисные центры',warranty:'Гарантия (месяцев)'})){
    const wrap=el('label',label,'muted'),input=el(key==='warranty'?'input':'textarea');
-   input.style.width='100%';input.value=item.profile?.[key]??'';if(key==='warranty'){input.type='number';input.min='0';input.max='120'}
+   input.style.width='100%';input.value=(item.profile||item.suggested_profile)?.[key]??'';if(key==='warranty'){input.type='number';input.min='0';input.max='120'}
    wrap.append(input);details.append(wrap);inputs[key]=input;
   }
   const save=el('button','Подтвердить реквизиты');save.type='button';
-  save.onclick=()=>work(async()=>{
+  const saveProfile=targets=>work(async()=>{
    if(!inputs.warranty.value.trim())throw new Error('Введи гарантию в месяцах.');
    const profile={producer:inputs.producer.value,importer:inputs.importer.value,serviceCenters:inputs.serviceCenters.value,warranty:Number(inputs.warranty.value)};
-   if(!window.confirm('Подтверждаешь, что реквизиты относятся именно к этому товару? Публикации пока не будет.'))return;
-   await api('profile',{job_id:snapshot.job.id,id:item.id,profile});await reloadAfterEdit(item.id);notify('Реквизиты сохранены.');
-  });details.append(save);actions.append(details);
+   const label=targets.length>1?'Подтверди, что изготовитель, импортёр, СЦ и гарантия подходят всем '+targets.length+' товарам бренда '+item.brand+' у поставщика '+item.supplier+'.':'Подтверждаешь, что реквизиты относятся именно к этому товару?';
+   if(!window.confirm(label+' Публикации пока не будет.'))return;
+   const r=await api('profile',{job_id:snapshot.job.id,id:item.id,profile,targets});await reloadAfterEdit(item.id);notify('Реквизиты сохранены: '+r.count+'. Шаблон доступен для следующих товаров.');
+  });save.onclick=()=>saveProfile([item.id]);details.append(save);
+  if(item.profile_scope&&item.cost!=null&&!item.locked){
+   const key=JSON.stringify(item.profile_scope);
+   const other=allItems().filter(x=>x.id!==item.id&&x.can_profile&&!x.locked&&!x.profile&&x.cost!=null&&JSON.stringify(x.profile_scope)===key);
+   if(other.length){
+    const targets=[item.id,...other.slice(0,199).map(x=>x.id)];
+    const list=el('details');list.append(el('summary','Список '+targets.length+' товаров для одинаковых реквизитов'));
+    const names=el('p',[item,...other.slice(0,199)].map(x=>x.model+' '+(x.color||'')).join('\n'),'muted');names.style.whiteSpace='pre-line';list.append(names);details.append(list);
+    const group=el('button','Сохранить для '+targets.length+' товаров бренда и поставщика');group.type='button';group.onclick=()=>saveProfile(targets);details.append(group);
+   }
+  }
+  actions.append(details);
  }
  if(item.editable){
   const form=el('div',null,'price-editor'),label=el('label','Своя цена, BYN','muted'),input=el('input');input.type='text';input.inputMode='decimal';input.value=item.manager_price??'';input.placeholder=item.recommended??'Цена';input.setAttribute('aria-label','Своя цена '+item.model+' '+item.color);
@@ -115,8 +152,8 @@ function renderList(){
  const excluded=$('status').value==='excluded';
  for(const item of filtered.slice(page*PAGE,(page+1)*PAGE)){
   const row=el('div',null,'record'),main=el('div',null,'record-main'),content=el('div',null,'record-content');
-  if(selectable(item)){const cb=el('input');cb.type='checkbox';cb.checked=selected.has(item.id);cb.setAttribute('aria-label','Выбрать '+item.model+' '+item.color);cb.onchange=()=>{if(cb.checked){if(selected.size>=snapshot.max_batch){cb.checked=false;notify('Достигнут лимит партии.',true);return}selected.add(item.id)}else selected.delete(item.id);selection()};main.append(cb)}
-  content.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(item.supplier||'—')+' · доставка '+(item.delivery??'—')+' дн.','muted'));
+  if(selectable(item)){const cb=el('input');cb.type='checkbox';cb.dataset.selectId=String(item.id);cb.checked=selected.has(item.id);cb.setAttribute('aria-label','Выбрать '+item.model+' '+item.color);cb.onchange=()=>{if(cb.checked){if(selected.size>=snapshot.max_batch){cb.checked=false;notify('Достигнут лимит партии.',true);return}selected.add(item.id)}else selected.delete(item.id);selection()};main.append(cb)}
+  content.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(item.brand||'—'),'muted'));supplierInfo(content,item);cardStatus(content,item);
   if(item.intent)content.append(el('span',item.intent==='update'?(Number(item.old_price)===Number(item.price)&&Number(item.old_promo||0)===Number(item.promo||0)?'Цена без изменений':'Обновление цены'):'Новое предложение','tag'));
   money(content,[['На Onlíner сейчас',item.old_price],['Закупка',item.cost],['Рекомендовано',item.recommended],['НВ Техно',item.competitor?.price],[item.manager_price!=null?'Своя цена':'Итоговая цена',item.price],['Промо',item.promo]]);
   competitorNote(content,item);itemActions(content,item);
@@ -130,8 +167,11 @@ async function loadList(preferred=null){
  if(snapshot.job?.state==='running'&&snapshot.job.stage)$('scope').textContent+=' · '+snapshot.job.stage;
  $('stats').replaceChildren();stat($('stats'),snapshot.eligible.length,'Готово');stat($('stats'),snapshot.pending,'Ожидают согласования');stat($('stats'),snapshot.excluded.length,'Исключено');stat($('stats'),[...snapshot.excluded,...snapshot.pending_items].filter(x=>x.locked).length,'Под замком');
  $('status').value=preferred||(snapshot.eligible.length?'eligible':snapshot.pending?'pending':'eligible');
- const models=[...new Set([...snapshot.eligible,...snapshot.excluded,...(snapshot.pending_items||[])].map(x=>modelFamily(x.model)))].sort((a,b)=>a.localeCompare(b,'ru'));
- $('model').replaceChildren(new Option('Все модели',''),...models.map(x=>new Option(x,x)));
+ const currentBrand=$('brand').value;
+ const brands=[...new Set(allItems().map(x=>x.brand).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'));
+ $('brand').replaceChildren(new Option('Все бренды',''),...brands.map(x=>new Option(x,x)));
+ if(brands.includes(currentBrand))$('brand').value=currentBrand;
+ refreshModels();
  filter();setTab('list')
 }
 function renderPreview(){
@@ -140,6 +180,7 @@ function renderPreview(){
  if(preview.profile)for(const [k,v] of Object.entries(preview.profile))$('profileFields').append(el('p',({producer:'Изготовитель',importer:'Импортёр',serviceCenters:'Сервисные центры',warranty:'Гарантия (мес.)',deliveryTownTime:'Минск (дн.)',deliveryCountryTime:'РБ (дн.)',termHalva:'Халва (мес.)',comment:'Комментарий',currency:'Валюта',isCashless:'Безналичный расчёт',hasOnlinerPrime:'Onliner Prime',inStock:'В наличии',pricePromo:'Промо по умолчанию'}[k]||k)+': '+v,'muted'));
  for(const item of preview.rows){
   const n=el('div',null,'record');n.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(modes[item.mode]||item.mode),'tag'));
+  supplierInfo(n,item);
   money(n,[['Рекомендовано',item.recommended],['НВ Техно',item.competitor?.price],['Закупка',item.cost],['Старая цена',item.old_price],['Новая цена',item.price],['Старое промо',item.old_promo],['Новое промо',item.promo]]);
   competitorNote(n,item);
   if(item.mode==='new'&&item.profile){
@@ -153,7 +194,7 @@ function renderPreview(){
 }
 function progressText(active){
  if(!active)return 'Активных отправок нет';
- return (states[active.state]||active.state)+' · '+(active.title||('productId '+active.product_id))+(active.detail?' — '+active.detail:'');
+ return (states[active.state]||active.state)+' · '+(active.stage_count>1?active.stage_count+' товаров на этом этапе':(active.title||('productId '+active.product_id)))+(active.detail?' — '+active.detail:'');
 }
 function progressCounts(totals){
  const total=Object.values(totals).reduce((a,b)=>a+b,0),finished=total-['queued','checking','sending','accepted','uncertain'].reduce((n,k)=>n+(totals[k]||0),0);
@@ -164,6 +205,15 @@ async function pollProgress(){
  $('liveProgress').hidden=!total;$('liveCount').textContent='Подтверждено Onlíner: '+verified+' из '+total+' · обработано '+finished;
  $('liveBar').firstElementChild.style.width=(total?finished/total*100:0)+'%';
  $('liveStage').textContent=progressText(r.active);
+ const a=$('liveStats');a.replaceChildren();
+ for(const [k,v] of [['Опубликовано',r.states.verified||0],['Ожидают',r.states.queued||0],['Проверяются',r.states.checking||0],['Отправляются',r.states.sending||0],['Импорт Onlíner',r.states.accepted||0],['Ошибки / проверка',(r.states.import_error||0)+(r.states.review_required||0)+(r.states.uncertain||0)],['Отменено / блок',r.states.blocked||0]])stat(a,v,k);
+ const byId=new Map((r.items||[]).filter(x=>x.job_id===snapshot?.job?.id).map(x=>[x.id,x]));
+ for(const item of allItems()){const st=byId.get(item.id);if(st){item.publication_state=st.state;item.publication_detail=st.detail;if(st.state!=='blocked')selected.delete(item.id)}}
+ for(const node of document.querySelectorAll('[data-publication-id]')){const st=byId.get(Number(node.dataset.publicationId));if(st)updateCardStatus(node,st.state,st.detail)}
+ if(tab==='list'){
+  for(const cb of document.querySelectorAll('[data-select-id]')){const st=byId.get(Number(cb.dataset.selectId));if(st&&st.state!=='blocked'){cb.checked=false;cb.remove()}}
+  selection();
+ }
  $('liveProgress').dataset.batch=r.batch_id||'';
 }
 async function loadJournal(quiet=false){
@@ -181,6 +231,7 @@ async function loadJournal(quiet=false){
  $('logPage').textContent=(total?Math.floor(offset/journal.page)+1:0)+' / '+Math.ceil(total/journal.page);if(!quiet)setTab('journal');else controls()
 }
 $('runSync').onclick=()=>work(async()=>{if(!window.confirm('Запустить новую сверку всех товаров? Текущие предложения будут заменены, публикации не будет.'))return;const r=await api('run');await loadList();notify('Сверка #'+r.job_id+(r.created?' поставлена в очередь.':' уже выполняется.'))});
+$('brand').onchange=()=>{selected.clear();$('model').value='';refreshModels();filter()};
 $('kind').onchange=()=>{selected.clear();filter()};
 $('search').oninput=()=>filter();$('model').onchange=()=>filter();$('status').onchange=()=>{selected.clear();filter()};
 $('selectAll').onclick=()=>{for(const x of filtered.filter(selectable)){if(selected.size>=snapshot.max_batch)break;selected.add(x.id)}renderList();if(filtered.some(x=>selectable(x)&&!selected.has(x.id)))notify('Выбраны первые '+snapshot.max_batch+' подходящих с учётом прежнего выбора. Остальные можно отправить следующей партией.')};
@@ -211,7 +262,7 @@ $('confirm').onclick=()=>work(async()=>{if(!preview?.token||!$('agree').checked|
  const token=preview.token;preview.token=null;const r=await api('confirm',{token});batch=r.batch_id;offset=0;selected.clear();preview=null;await loadJournal();pollProgress().catch(()=>{});notify('Поставлено в очередь: '+r.count+'. Это ещё не подтверждённая публикация.')});
 $('tabList').onclick=()=>work(loadList);$('tabJournal').onclick=()=>work(async()=>{offset=0;await loadJournal()});$('refresh').onclick=()=>work(tab==='journal'?loadJournal:loadList);
 $('batch').onchange=()=>work(async()=>{batch=$('batch').value;offset=0;await loadJournal()});$('logPrev').onclick=()=>work(async()=>{offset=Math.max(0,offset-journal.page);await loadJournal()});$('logNext').onclick=()=>work(async()=>{offset+=journal.page;await loadJournal()});
-$('cancel').onclick=()=>work(async()=>{if(!batch||!window.confirm('Отменить только ожидающие позиции этой партии? Уже отправленные не изменятся.'))return;const r=await api('cancel',{batch_id:batch});await loadJournal();notify('Отменено: '+r.cancelled)});
+$('cancel').onclick=()=>work(async()=>{if(!batch||!window.confirm('Отменить ещё не отправленные позиции этой партии (в очереди и на проверке)? Уже отправленные не изменятся.'))return;const r=await api('cancel',{batch_id:batch});await loadJournal();notify('Отменено: '+r.cancelled)});
 $('liveJournal').onclick=()=>work(async()=>{batch=$('liveProgress').dataset.batch||'';offset=0;await loadJournal()});
 let polling=false;
 async function tick(){

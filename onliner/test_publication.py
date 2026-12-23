@@ -77,3 +77,71 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):offer_plan([old],[other],p)
         with self.assertRaises(ValueError):offer_plan([old,old],[old,old],p)
         with self.assertRaises(ValueError):offer_plan([dict(old,unknown='x')],[dict(old,unknown='x')],p)
+
+
+
+    def test_batch_single_patch_and_individual_block(self):
+        from unittest.mock import patch, MagicMock
+        from onliner import publication as pub
+        import uuid
+        rows=[dict(id=i,product_id=str(i)) for i in range(1,21)]
+        payloads=[dict(productId=i,price='2000.00') for i in range(1,21)]
+        prepared=list(zip(rows[1:],payloads[1:]))
+        iid=str(uuid.uuid4())
+        session=MagicMock()
+        session.__enter__.return_value=session
+        session.patch.return_value.status_code=202
+        session.patch.return_value.json.return_value={'id':iid}
+        with patch.object(pub,'claim_batch',return_value=rows), \
+             patch.object(pub.requests,'Session',return_value=session), \
+             patch.object(pub.exporter,'API_BASE','https://example.invalid',create=True), \
+             patch.object(pub.cat,'Catalog',create=True),patch.object(pub,'authorize') as auth, \
+             patch.object(pub,'read_positions',return_value=[]) as read, \
+             patch('onliner.store.current_job',return_value={'id':1},create=True), \
+             patch.object(pub,'prepare_one',side_effect=[ValueError('locked')]+payloads[1:]), \
+             patch.object(pub,'finish') as finish,patch.object(pub,'mark_sending',return_value=prepared), \
+             patch.object(pub,'update_outcomes') as outcome:
+            self.assertTrue(pub.process_one())
+            auth.assert_called_once()
+            read.assert_called_once()
+            finish.assert_called_once()
+            self.assertEqual(finish.call_args.args[:2],(1,'blocked'))
+            session.patch.assert_called_once()
+            self.assertEqual(session.patch.call_args.kwargs['json'],payloads[1:])
+            self.assertEqual(len(outcome.call_args.args[0]),19)
+            self.assertTrue(all(x[1]=='accepted' and x[3]==iid for x in outcome.call_args.args[0]))
+
+    def test_batch_ambiguous_patch_never_retried(self):
+        from unittest.mock import patch, MagicMock
+        from onliner import publication as pub
+        rows=[dict(id=1),dict(id=2)];payloads=[{'productId':1},{'productId':2}]
+        session=MagicMock()
+        session.__enter__.return_value=session
+        session.patch.side_effect=TimeoutError()
+        with patch.object(pub,'claim_batch',return_value=rows), \
+             patch.object(pub.requests,'Session',return_value=session), \
+             patch.object(pub.exporter,'API_BASE','https://example.invalid',create=True), \
+             patch.object(pub.cat,'Catalog',create=True),patch.object(pub,'authorize'), \
+             patch.object(pub,'read_positions',return_value=[]), \
+             patch('onliner.store.current_job',return_value={'id':1},create=True), \
+             patch.object(pub,'prepare_one',side_effect=payloads), \
+             patch.object(pub,'mark_sending',return_value=list(zip(rows,payloads))), \
+             patch.object(pub,'update_outcomes') as outcome:
+            self.assertTrue(pub.process_one())
+            session.patch.assert_called_once()
+            self.assertEqual([x[1] for x in outcome.call_args.args[0]],['uncertain','uncertain'])
+
+    def test_batch_verify_each_item_and_cache_section(self):
+        from unittest.mock import patch
+        from onliner import publication as pub
+        p=build_payload(self.item())
+        other=dict(p,id='456',productId=456)
+        third=dict(p,id='789',productId=789)
+        row=lambda x: dict(x,currency='BYN',inStock='да')
+        rows=[dict(id=i,payload=x,sent_payload=None,section_id=181) for i,x in enumerate((p,other,third),1)]
+        with patch.object(pub,'read_positions',side_effect=[[row(p)],[row(other)]]) as read:
+            result=pub.verify_many(None,rows)
+            self.assertEqual(result[1],[])
+            self.assertEqual(result[2],[])
+            self.assertTrue(result[3])
+            self.assertEqual(read.call_count,2)

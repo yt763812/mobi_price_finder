@@ -22,7 +22,7 @@ MAX_OFFERS=50
 MAX_SECONDS=35
 
 BASE="""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
-       o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays
+       o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays,o.updated_at AS offer_updated_at
        FROM offers o JOIN suppliers s ON s.id=o.supplier_id
        WHERE o.updated_at >= now()-s.validity_hours*interval '1 hour'
        AND o.price>0 AND o.currency IN ('USD','BYN')"""
@@ -297,3 +297,4 @@ def run(sheets,rate,learned,connect,*,verified=None):
     result=sorted(best.values(),key=lambda x:(priority[x['kind']],Decimal(x['cost_byn']),x['product_id']))
     return dict(targets=len(targets),counts=dict(counts),independent_conflicts=dict(independent),cards=dict(totals),examples=result[:20],
                 examples_total=len(result),seconds=round(time.monotonic()-start,2))
+

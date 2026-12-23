@@ -139,3 +139,18 @@ class PublicationWebTests(unittest.TestCase):
         with self.assertRaises(ValueError):pub.ensure_intent(x,{'mode':'update'})
         x['publication_duplicate']=True
         with self.assertRaises(ValueError):pub.build_payload(x)
+
+
+    def test_supplier_price_dates_and_scoped_template(self):
+        x=item()
+        x['catalog_lookup'].update(manufacturer_id='12',manufacturer_name='Samsung',publication_intent='new')
+        x['pricing'].update(supplier_id=7,offer_updated_at='2026-12-23T09:30:00+00:00')
+        x['supplier_last_import_at']='2026-12-23T09:40:00+00:00'
+        x['brand_profile']={'producer':'Example producer','importer':'Example importer','serviceCenters':'Example service','warranty':24}
+        v=web.item_view(x,(0,0,0,0))
+        self.assertEqual(v['supplier'],'S')
+        self.assertEqual(v['supplier_updated'],x['supplier_last_import_at'])
+        self.assertEqual(v['offer_updated'],x['pricing']['offer_updated_at'])
+        self.assertEqual(v['profile_scope'],('181','12','7'))
+        self.assertEqual(v['suggested_profile'],x['brand_profile'])
+        self.assertIsNone(v['profile'])

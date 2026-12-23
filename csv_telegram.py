@@ -40,24 +40,29 @@ def local_csv_path(file_path, expected_size=None):
     return path
 
 
-async def download_and_import(document, supplier_id, tax_status, local_mode):
+async def download_and_import(document, supplier_id, tax_status, local_mode, progress=None):
     """Import a local API file directly; only small cloud files use a temp copy."""
     size = document.file_size
     if size is not None and size > MAX_CSV_BYTES:
         raise ValueError('Превышен MAX_CSV_BYTES.')
     if not local_mode and size is not None and size > CLOUD_MAX_BYTES:
         raise ValueError('Для CSV больше 20 МБ нужен локальный Telegram Bot API.')
+    if progress:
+        progress({'stage': 'download'})
+    async def run_import(path):
+        kwargs = {'progress': progress} if progress else {}
+        return await asyncio.to_thread(import_large_csv, path, supplier_id, tax_status, **kwargs)
     tg_file = await document.get_file(read_timeout=GET_FILE_TIMEOUT, connect_timeout=15)
     if local_mode:
         path = local_csv_path(tg_file.file_path, size)
         # The local Bot API owns its cache; do not unlink its files.
-        return await asyncio.to_thread(import_large_csv, path, supplier_id, tax_status)
+        return await run_import(path)
     with tempfile.TemporaryDirectory(prefix='mobi-csv-') as tmp:
         path = Path(tmp) / 'price.csv'
         await tg_file.download_to_drive(custom_path=path, read_timeout=GET_FILE_TIMEOUT)
         if not path.is_file() or (size is not None and path.stat().st_size != size):
             raise ValueError('CSV скачан не полностью. Отправь файл повторно.')
-        return await asyncio.to_thread(import_large_csv, path, supplier_id, tax_status)
+        return await run_import(path)
 
 
 async def start_csv_import(update, context, supplier):
@@ -88,15 +93,47 @@ async def start_csv_import(update, context, supplier):
     state['running'] = True
     sid, tax = supplier['id'], supplier['tax_status']
 
+    progress_state = {'stage': 'download'}
+    progress_message = None
+    stages = {'download': 'Получение файла из Telegram', 'prepare': 'Проверка поставщика и запаса диска',
+              'reading': 'Чтение и разбор строк CSV', 'write': 'Запись уникальных позиций в PostgreSQL',
+              'remove_stale': 'Удаление отсутствующих позиций', 'commit': 'Сохранение прайса',
+              'analyze': 'Обновление статистики базы', 'done': 'Импорт завершён'}
     async def perform():
+        loop = asyncio.get_running_loop()
+        def report(data):
+            loop.call_soon_threadsafe(progress_state.update, data)
+        async def watch_progress():
+            previous = None
+            while True:
+                await asyncio.sleep(5)
+                data = progress_state.copy()
+                if data == previous:
+                    continue
+                previous = data
+                text = f"⏳ CSV · {supplier['name']}\n{stages.get(data['stage'], data['stage'])}"
+                if 'total' in data:
+                    text += f"\nПрочитано: {data['total']} · корректных: {data['valid']} · пропущено: {data['skipped']}"
+                if 'saved' in data:
+                    text += f"\nУникальных позиций: {data['saved']}"
+                try:
+                    if progress_message is not None:
+                        await progress_message.edit_text(text)
+                except Exception:
+                    log.debug('Could not update CSV progress message', exc_info=True)
+        watcher = asyncio.create_task(watch_progress())
         try:
-            result = await download_and_import(document, sid, tax, local_mode)
+            result = await download_and_import(document, sid, tax, local_mode, progress=report)
         except ValueError as exc:
             log.warning('CSV import rejected for supplier %s: %s', sid, exc)
             await message.reply_text(f'❌ CSV не импортирован. Старый прайс сохранён. {exc}')
         except Exception as exc:
             log.exception('CSV import failed for supplier %s (%s)', sid, type(exc).__name__)
-            await message.reply_text('❌ Ошибка загрузки или импорта CSV. Старый прайс сохранён. Подробности в Railway Deploy Logs.')
+            if getattr(exc, 'sqlstate', None) == '53100':
+                await message.reply_text('❌ PostgreSQL: закончилось место на диске. Старый прайс сохранён. '
+                                         'Проверь объём диска PostgreSQL в Railway, затем повтори импорт.')
+            else:
+                await message.reply_text('❌ Ошибка загрузки или импорта CSV. Старый прайс сохранён. Подробности в Railway Deploy Logs.')
         else:
             log.info('CSV import complete: supplier=%s total=%s saved=%s skipped=%s duplicates=%s',
                      sid, result['total'], result['saved'], result['skipped'], result['duplicates'])
@@ -105,10 +142,15 @@ async def start_csv_import(update, context, supplier):
                 f"Строк: {result['total']}\nСохранено: {result['saved']}\n"
                 f"Пропущено: {result['skipped']}\nДубликатов: {result['duplicates']}")
         finally:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
             state['running'] = False
 
     try:
-        await message.reply_text(
+        progress_message = await message.reply_text(
             f"⏳ Загружаю CSV для поставщика {supplier['name']}. "
             "Прайс будет заменён только после успешного импорта.")
         context.application.create_task(perform(), update=update, name='large_csv_import')
