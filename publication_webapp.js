@@ -17,6 +17,7 @@ function controls(){
  $('confirm').disabled=busy||!preview?.token||!$('agree').checked||Date.now()>expires;
  $('logPrev').disabled=busy||offset===0;$('logNext').disabled=busy||!journal||offset+journal.page>=Object.values(journal.states).reduce((a,b)=>a+b,0);
  $('cancel').disabled=busy||!journal?.can_cancel;
+ $('shopWithdraw').disabled=busy||!shopSelected.size;
 }
 async function api(action,data={}){
  if(!tg?.initData)throw new Error('Открой приложение из личного чата с ботом.');
@@ -47,7 +48,7 @@ function competitorNote(root,item){
  root.append(note)
 }
 function modelFamily(name){return String(name||'').replace(/\s+\d+\s*(?:GB|TB|ГБ|ТБ).*$/i,'').replace(/\s+(?:nano-SIM|eSIM|SIM\+eSIM).*$/i,'').trim()}
-function setTab(name){tab=name;for(const id of ['list','previewPanel','journal'])$(id).hidden=id!==name;$('tabList').setAttribute('aria-selected',String(name!=='journal'));$('tabJournal').setAttribute('aria-selected',String(name==='journal'));controls()}
+function setTab(name){tab=name;$('tabShop').setAttribute('aria-selected',String(name==='shop'));for(const id of ['list','previewPanel','journal','shop'])$(id).hidden=id!==name;$('tabList').setAttribute('aria-selected',String(name==='list'||name==='previewPanel'));$('tabJournal').setAttribute('aria-selected',String(name==='journal'));controls()}
 function selectable(x){return !x.locked&&(!x.publication_state||x.publication_state==='blocked')&&($('status').value==='eligible'||($('status').value==='pending'&&!!x.approval_digest))}
 function selection(){const limit=snapshot?.max_batch||200,pending=$('status').value==='pending';$('selection').textContent='Выбрано '+selected.size+' / '+limit+' · найдено '+filtered.length+' · доступно к выбору '+filtered.filter(selectable).length;$('preview').textContent=(pending?'Согласовать выбранные (':'Проверить выбранные (')+selected.size+')';$('actionHint').textContent=pending?'Согласование не публикует товары. Спорные позиции проверяются индивидуально.':'Проверка не отправляет товары в Onlíner.';controls()}
 function allItems(){return [...(snapshot?.eligible||[]),...(snapshot?.excluded||[]),...(snapshot?.pending_items||[])]}
@@ -260,10 +261,38 @@ $('preview').onclick=()=>work(async()=>{
 $('agree').onchange=controls;$('back').onclick=()=>{preview=null;setTab('list')};
 $('confirm').onclick=()=>work(async()=>{if(!preview?.token||!$('agree').checked||Date.now()>expires)throw new Error('Предпросмотр устарел. Повтори проверку.');if(!window.confirm('Поставить '+preview.count+' товаров в очередь отправки на Onlíner?'))return;
  const token=preview.token;preview.token=null;const r=await api('confirm',{token});batch=r.batch_id;offset=0;selected.clear();preview=null;await loadJournal();pollProgress().catch(()=>{});notify('Поставлено в очередь: '+r.count+'. Это ещё не подтверждённая публикация.')});
-$('tabList').onclick=()=>work(loadList);$('tabJournal').onclick=()=>work(async()=>{offset=0;await loadJournal()});$('refresh').onclick=()=>work(tab==='journal'?loadJournal:loadList);
+$('tabList').onclick=()=>work(loadList);$('tabJournal').onclick=()=>work(async()=>{offset=0;await loadJournal()});$('refresh').onclick=()=>work(tab==='shop'?loadShop:tab==='journal'?loadJournal:loadList);
 $('batch').onchange=()=>work(async()=>{batch=$('batch').value;offset=0;await loadJournal()});$('logPrev').onclick=()=>work(async()=>{offset=Math.max(0,offset-journal.page);await loadJournal()});$('logNext').onclick=()=>work(async()=>{offset+=journal.page;await loadJournal()});
 $('cancel').onclick=()=>work(async()=>{if(!batch||!window.confirm('Отменить ещё не отправленные позиции этой партии (в очереди и на проверке)? Уже отправленные не изменятся.'))return;const r=await api('cancel',{batch_id:batch});await loadJournal();notify('Отменено: '+r.cancelled)});
 $('liveJournal').onclick=()=>work(async()=>{batch=$('liveProgress').dataset.batch||'';offset=0;await loadJournal()});
+let shopRows=[],shopSelected=new Set(),shopPage=0;
+function renderShop(){
+ const q=$('shopSearch').value.toLowerCase().trim();
+ const rows=shopRows.filter(x=>[x.name,x.vendor,x.product_id,x.id].join(' ').toLowerCase().includes(q));
+ $('shopCount').textContent='Найдено: '+rows.length+' · выбрано: '+shopSelected.size+' / 50';
+ $('shopRows').replaceChildren();
+ for(const x of rows.slice(shopPage*PAGE,(shopPage+1)*PAGE)){
+  const label=el('label',null,'record row');const cb=el('input');cb.type='checkbox';cb.checked=shopSelected.has(x.id);
+  cb.onchange=()=>{if(cb.checked&&shopSelected.size>=50){cb.checked=false;return}if(cb.checked)shopSelected.add(x.id);else shopSelected.delete(x.id);renderShop()};
+  const content=el('div');content.append(el('strong',x.vendor+' '+x.name),el('p',x.price+' BYN · '+x.product_id+(x.locked?' · заблокирован':''),'muted'));label.append(cb,content);$('shopRows').append(label)
+ }
+ controls();$('shopPrev').disabled=busy||shopPage===0;$('shopNext').disabled=busy||(shopPage+1)*PAGE>=rows.length;
+}
+async function loadShop(){
+ const r=await api('shop');shopRows=r.rows;shopSelected.clear();shopPage=0;setTab('shop');renderShop();
+ $('shopLog').replaceChildren();for(const x of r.journal)$('shopLog').append(el('p',x.product_id+' · '+x.state+' · '+(x.detail||'')+' · '+new Date(x.created_at).toLocaleString('ru-RU'),'record'))
+}
+$('tabShop').onclick=()=>work(loadShop);
+$('shopSearch').oninput=()=>{shopPage=0;renderShop()};
+$('shopPrev').onclick=()=>{shopPage=Math.max(0,shopPage-1);renderShop()};
+$('shopNext').onclick=()=>{shopPage++;renderShop()};
+$('shopClear').onclick=()=>{shopSelected.clear();renderShop()};
+$('shopWithdraw').onclick=()=>work(async()=>{
+ const entries=shopRows.filter(x=>shopSelected.has(x.id)).map(x=>({id:x.id,product_id:x.product_id}));
+ if(!entries.length||!window.confirm('Снять с продажи и заблокировать '+entries.length+' предложений?'))return;
+ const r=await api('withdraw',{entries});await loadShop();
+ notify(r.detail|| (r.state==='removed'?'Удаление подтверждено.':'Запрос принят. Обновите список для проверки.'),r.state==='error');
+});
 let polling=false;
 async function tick(){
  if(tab==='previewPanel'&&preview&&Date.now()>expires)controls();

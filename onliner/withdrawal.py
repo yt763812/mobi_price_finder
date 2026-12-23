@@ -16,11 +16,36 @@ def indexed_positions(rows):
         result[oid] = row
     return result
 
+def journal_table(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_withdrawal_log (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        offer_id TEXT NOT NULL, product_id TEXT NOT NULL, actor_id BIGINT NOT NULL,
+        state TEXT NOT NULL, detail TEXT, created_at TIMESTAMPTZ DEFAULT now())""")
+
+def journal():
+    with store.connect() as conn:
+        journal_table(conn)
+        return [dict(r, created_at=r['created_at'].isoformat()) for r in conn.execute(
+            'SELECT * FROM onliner_withdrawal_log ORDER BY id DESC LIMIT 100').fetchall()]
+
+def record(actor, selected, state, detail):
+    with store.connect() as conn:
+        journal_table(conn)
+        for oid, pid in selected.items():
+            conn.execute("""INSERT INTO onliner_withdrawal_log
+                (offer_id,product_id,actor_id,state,detail) VALUES (%s,%s,%s,%s,%s)""",
+                (oid,pid,actor,state,detail))
+
 def list_positions():
     with requests.Session() as session:
         pub.authorize(session)
         rows = indexed_positions(pub.read_positions(session))
     with store.connect() as conn:
+        journal_table(conn)
+        pending = conn.execute("SELECT id,offer_id FROM onliner_withdrawal_log WHERE state IN ('pending','sending')").fetchall()
+        for row in pending:
+            if row['offer_id'] not in rows:
+                conn.execute("UPDATE onliner_withdrawal_log SET state='removed',detail='Отсутствие подтверждено API' WHERE id=%s",(row['id'],))
         return [dict(id=oid, product_id=str(row['productId']),
                      name=str(row.get('name') or row.get('model') or row['productId']),
                      vendor=str(row.get('vendor') or ''),
@@ -59,12 +84,23 @@ def withdraw(actor, entries):
                 WHERE product_id=%s AND state IN ('checking','sending','accepted','uncertain')
                 LIMIT 1""", (pid,)).fetchone() for pid in set(selected.values()))
         if active:
+            record(actor, selected, 'blocked', 'Есть незавершенная публикация')
             return dict(state='blocked', detail='Есть незавершенная публикация. Замки сохранены; повторите позже.')
         # Only the explicitly selected, freshly validated shop offer IDs are sent.
-        response = session.delete(exporter.API_BASE + '/pricelists',
-                                  json=list(selected), timeout=30, allow_redirects=False)
+        record(actor, selected, 'sending', 'Запрос удаления')
+        try:
+            response = session.delete(exporter.API_BASE + '/pricelists',
+                                      json=list(selected), timeout=30, allow_redirects=False)
+        except requests.RequestException:
+            record(actor, selected, 'pending', 'Ответ неизвестен; проверьте ассортимент')
+            return dict(state='pending', detail='Ответ неизвестен. Замки сохранены.')
         if response.status_code != 202:
+            record(actor, selected, 'error', f'HTTP {response.status_code}')
             return dict(state='error', detail=f'HTTP {response.status_code}. Замки сохранены.')
+        record(actor, selected, 'pending', 'HTTP 202; ожидается подтверждение')
         remaining = indexed_positions(pub.read_positions(session))
-        return dict(state='pending' if any(oid in remaining for oid in selected) else 'removed',
+        state = 'pending' if any(oid in remaining for oid in selected) else 'removed'
+        if state == 'removed':
+            record(actor, selected, state, 'Отсутствие подтверждено API')
+        return dict(state=state,
                     locked=True, ids=list(selected))
