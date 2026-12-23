@@ -168,7 +168,7 @@ jobs:
             tests.test_mts_speed
           python -m unittest tests.test_parser tests.test_vat_prices tests.test_product_variants tests.test_price_history tests.test_price_history_webapp tests.test_price_anomaly -v
           python -m unittest tests.test_supplier_validity tests.test_search_performance -v
-          python -m unittest onliner.test_matching_core onliner.test_scan_performance onliner.test_learning onliner.test_combined_scan onliner.test_worker_summary tests.test_reference_catalog tests.test_catalog_profiles tests.test_canonical_catalog tests.test_supplier_recognition tests.test_catalog_knowledge tests.test_learning_webapp tests.test_learning_analytics tests.test_review_quality onliner.test_supplier_index onliner.test_procurement_shadow tests.test_manufacturer_facts onliner.test_fact_procurement onliner.test_publication onliner.test_publication_webapp onliner.test_autopilot tests.test_catalog_fact_candidates onliner.test_bulk_procurement tests.test_manufacturer_research -v
+          python -m unittest onliner.test_matching_core onliner.test_scan_performance onliner.test_learning onliner.test_combined_scan onliner.test_worker_summary onliner.test_review_pipeline tests.test_reference_catalog tests.test_catalog_profiles tests.test_canonical_catalog tests.test_supplier_recognition tests.test_catalog_knowledge tests.test_learning_webapp tests.test_learning_analytics tests.test_review_quality onliner.test_supplier_index onliner.test_procurement_shadow tests.test_manufacturer_facts onliner.test_fact_procurement onliner.test_publication onliner.test_publication_webapp onliner.test_autopilot tests.test_catalog_fact_candidates onliner.test_bulk_procurement tests.test_manufacturer_research -v
           python -m unittest onliner.test_mobistore_api onliner.test_availability onliner.test_catalog_lookup onliner.test_pricing -v
       - name: Check publication JavaScript syntax
         run: node --check publication_webapp.js
@@ -176,3 +176,4 @@ jobs:
         env:
           SUPPLIER_INDEX_TEST_DSN: postgresql://test:test@127.0.0.1:5432/test
         run: python -m unittest onliner.test_supplier_index_postgres -v
+

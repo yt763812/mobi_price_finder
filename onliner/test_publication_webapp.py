@@ -114,3 +114,28 @@ class PublicationWebTests(unittest.TestCase):
         self.assertEqual(v['manager_price'],'2013.47')
         self.assertTrue(v['editable'])
         self.assertFalse(web.item_view(dict(x,publication_state='queued'),(0,0,0,0))['editable'])
+
+
+    def test_generic_new_and_existing_manual_only(self):
+        x=item()
+        x.update(model='Samsung Galaxy S25 256GB',category='Мобильные телефоны')
+        x['catalog_lookup'].update(manufacturer_name='Samsung',manufacturer_id='19',
+            title='Galaxy S25 256GB (black)',publication_intent='update',existing_price='2200.00',
+            existing_promo='0',existing_count=1)
+        p=pub.build_payload(x)
+        self.assertNotIn('producer',p)
+        self.assertEqual(p['vendor'],'Samsung')
+        self.assertEqual(web.item_view(x,(0,0,0,0))['old_price'],'2200.00')
+        self.assertTrue(web.pending_view(dict(x,status='pending',review_kind='candidate'),(0,0,0,0))['approval_digest'])
+        with self.assertRaises(ValueError):pub.ensure_intent(x,{'mode':'new'})
+        x['catalog_lookup']['publication_intent']='new'
+        with self.assertRaises(ValueError):pub.build_payload(x)
+        self.assertTrue(web.item_view(x,(0,0,0,0))['can_profile'])
+        x['catalog_lookup']['publication_profile']={'producer':'Verified factory','importer':'Verified importer','serviceCenters':'Verified service','warranty':24}
+        p=pub.build_payload(x)
+        self.assertEqual(p['producer'],'Verified factory')
+        self.assertNotEqual(p['importer'],pub.PROFILE['importer'])
+        self.assertEqual(p['warranty'],24)
+        with self.assertRaises(ValueError):pub.ensure_intent(x,{'mode':'update'})
+        x['publication_duplicate']=True
+        with self.assertRaises(ValueError):pub.build_payload(x)

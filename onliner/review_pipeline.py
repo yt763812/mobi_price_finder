@@ -4,11 +4,12 @@ from collections import Counter, defaultdict
 GROUPS=('Можно добавить','Проверить','Уже на Onliner')
 LOOKUP='Результат поиска в каталоге'
 
-def reconcile(sheets, active_ids, *, autopilot=False):
+def reconcile(sheets, active_ids, *, autopilot=False, publication=False, existing=None):
     from .product_identity import excluded_iphone
     groups={title:rows for title,rows in sheets if title in GROUPS}
     coverage=defaultdict(Counter)
     pending={title:[] for title in GROUPS}
+    existing=existing or {}
     for title, rows in groups.items():
         col=rows[0].index(LOOKUP)
         for row in rows[1:]:
@@ -22,7 +23,26 @@ def reconcile(sheets, active_ids, *, autopilot=False):
                         and str(lookup.get('section_id'))=='181'
                         and 'iphone' in str(row[1]).casefold()
                         and not excluded_iphone(row[1]))
-                if str(lookup['product_id']) in active_ids:
+                pid=str(lookup['product_id'])
+                if publication:
+                    in_price=pid in active_ids
+                    # A published-only target must never become a new listing.
+                    if lookup.get('published_only') and not in_price:
+                        dest='Проверить'
+                        row[col]=dict(lookup,status='unverified')
+                        row[4]='Действующее предложение не подтверждено'
+                        pending[dest].append(row);c['review_queue']+=1
+                        continue
+                    data=existing.get(pid) or {}
+                    row[col]=dict(lookup,publication_intent='update' if in_price else 'new',
+                          existing_price=data.get('price'),existing_promo=data.get('promo'),
+                          existing_count=data.get('count',0))
+                    dest='Проверить' if title=='Проверить' else 'Можно добавить'
+                    row[4]=('Проверка обновления цены: ' if in_price else 'Новое предложение: ')+str(row[4])
+                    c['review_queue']+=1
+                    pending[dest].append(row)
+                    continue
+                if pid in active_ids:
                     dest='Уже на Onliner'
                     row[4]='Точный productId уже присутствует в прайс-листе'
                     # The normal report deliberately excludes listed goods.
@@ -58,3 +78,4 @@ def finalize(sheets):
             row[4]='Закупочная цена не подтверждена; '+str(row[4])
             review.append(row)
     add[1:]=keep
+

@@ -1,4 +1,4 @@
-"""Authenticated iPhone publication Mini App; writes only to the existing queue."""
+"""Authenticated catalog publication Mini App; writes only to the existing queue."""
 import secrets
 import hashlib
 import json
@@ -58,7 +58,7 @@ def competitor_view(item):
 
 def confirmed_pid(item):
     lookup=item.get('catalog_lookup') or {};pid=str(lookup.get('product_id') or '')
-    return pid if pub.is_iphone(item) and lookup.get('status')=='exact' and pid.isdigit() and int(pid)>0 else None
+    return pid if pub.publication_item(item) and lookup.get('status')=='exact' and pid.isdigit() and int(pid)>0 else None
 
 def price_editable(item):
     return bool(confirmed_pid(item) and not pub.used_item(item)
@@ -72,7 +72,10 @@ def item_view(item,discounts,reason=None):
     except (ValueError,KeyError,TypeError,ArithmeticError):price=None
     q=promo.promo_quote(item,discounts) if p.get('status')=='ok' else {}
     return dict(id=item['id'],model=item['model'],color=item.get('color'),pid=str(lookup.get('product_id') or ''),
-                title=lookup.get('title'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
+                title=lookup.get('title'),category=item.get('category'),brand=lookup.get('manufacturer_name'),
+                intent=lookup.get('publication_intent'),old_price=lookup.get('existing_price'),old_promo=lookup.get('existing_promo'),
+                can_profile=bool(confirmed_pid(item) and not pub.is_iphone(item) and lookup.get('publication_intent')=='new' and item.get('publication_state') in (None,'blocked')),
+                profile=lookup.get('publication_profile'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
                 competitor=competitor_view(item),locked=bool(item.get('publication_locked')),
                 can_lock=bool(confirmed_pid(item)),editable=price_editable(item),
@@ -102,7 +105,7 @@ def pending_view(item,discounts):
     try:
         v['approval_digest'],_=approval_check(item,discounts)
     except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
-        v['approval_digest']=None;v['reason']=str(exc)[:300]
+        v['approval_digest']=None;v['reason']=(str((item.get('pricing') or {}).get('reason') or exc))[:300]
     return v
 
 
@@ -125,6 +128,7 @@ def approve_selected(actor,job_id,entries):
             if digest!=digests[row['id']]:raise ValueError('Данные или цены изменились. Обнови список.')
             pid=str(payload['productId'])
             pub.ensure_unlocked(conn,pid)
+            pub.ensure_unique(conn,job_id,pid)
             if pid in seen:raise ValueError('Повтор productId. Проверь товары вручную.')
             seen.add(pid)
             if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
@@ -191,16 +195,39 @@ def set_price(actor,job_id,cid,value,expected):
             (state IN ('queued','checking','sending','accepted','uncertain') OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job_id)).fetchone():
             raise ValueError('Для товара уже есть отправка. Сначала останови неотправленную позицию замком.')
         changed=dict(row,status='approved',manager_price_byn=price)
-        payload=pub.build_payload(changed,promo.get_settings(conn))
+        payload=pub.build_payload(changed,promo.get_settings(conn),quote_only=True)
         if not margin_ok(changed,payload):raise ValueError('Итоговая цена ниже закупки с комиссиями.')
         conn.execute("""UPDATE onliner_candidates SET manager_price_byn=%s,manager_price_by=%s,manager_price_at=now()
             WHERE id=%s""",(price,actor,cid))
     invalidate_previews(job_id,cid)
     return dict(price=payload['price'],manager_price=number(price),promo=payload['pricePromo'])
 
+def set_profile(actor,job_id,cid,value):
+    from psycopg.types.json import Jsonb
+    require(actor);profile=pub.clean_profile(value)
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        row=current_candidate(conn,job_id,cid);pid=confirmed_pid(row);lookup=row['catalog_lookup']
+        if pub.is_iphone(row) or lookup.get('publication_intent')!='new':raise ValueError('Реквизиты нужны только для нового товара.')
+        if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
+            (state IN ('queued','checking','sending','accepted','uncertain') OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job_id)).fetchone():
+            raise ValueError('Для товара уже есть отправка.')
+        conn.execute("""INSERT INTO onliner_publication_profiles(product_id,section_id,manufacturer_id,profile,actor_id)
+            VALUES (%s,%s,%s,%s,%s) ON CONFLICT(product_id) DO UPDATE SET section_id=EXCLUDED.section_id,
+            manufacturer_id=EXCLUDED.manufacturer_id,profile=EXCLUDED.profile,actor_id=EXCLUDED.actor_id""",
+            (pid,str(lookup['section_id']),str(lookup['manufacturer_id']),Jsonb(profile),actor))
+        conn.execute('UPDATE onliner_candidates SET catalog_lookup=%s WHERE id=%s',(Jsonb(dict(lookup,publication_profile=profile)),cid))
+    invalidate_previews(job_id,cid)
+    return dict(saved=True)
+
+def launch_sync(actor):
+    require(actor)
+    job,created=store.enqueue(actor)
+    return dict(job_id=job,created=created)
+
 def snapshot(actor):
     require(actor);s=pub.publication_snapshot();discounts=promo.get_settings();job=s['job']
-    return dict(job=dict(id=job['id'],state=job['state']) if job else None,
+    return dict(job=dict(id=job['id'],state=job['state'],stage=job.get('stage')) if job else None,
                 eligible=[item_view(x,discounts) for x in s['eligible']],
                 excluded=[item_view(x,discounts,reason) for x,reason in s['excluded']],
                 pending=s['pending'],pending_items=[pending_view(x,discounts) for x in s.get('pending_items',[])],approved=s['approved'],other_approved=s['other_approved'],max_batch=MAX_BATCH)
@@ -249,8 +276,7 @@ def margin_ok(item,payload):
     try:
         p=item['pricing'];price=Decimal(payload['price']);discount=Decimal(payload['pricePromo'])
         if discount>0:price=min(price,discount)
-        cost=Decimal(str(p['cost_byn']));commission=Decimal(str(p['commission_percent']))
-        return all(x.is_finite() for x in (price,cost,commission)) and price>0 and cost>0 and 0<=commission<100 and price*(1-commission/100-Decimal('.04'))>=cost
+        return pub.margin_valid(item,price)
     except (KeyError,TypeError,ValueError,ArithmeticError):return False
 
 def preview(actor,job_id,cids):
@@ -265,12 +291,15 @@ def preview(actor,job_id,cids):
         counts=Counter(str(x['catalog_lookup']['product_id']) for x in items)
         plans={};send=[];rows=[]
         with requests.Session() as session:
-            pub.authorize(session);whole=pub.read_positions(session);section=pub.read_positions(session,181)
+            pub.authorize(session);whole=pub.read_positions(session);sections={}
             for item in items:
                 v=item_view(item,discounts)
                 try:
                     if counts[v['pid']]>1:raise ValueError('Повтор productId в партии.')
-                    payload=pub.build_payload(item,discounts);plan=pub.offer_plan(whole,section,payload);old=plan['old']
+                    payload=pub.build_payload(item,discounts);sid=pub.section_id(item)
+                    if sid not in sections:sections[sid]=pub.read_positions(session,sid)
+                    plan=pub.offer_plan(whole,sections[sid],payload);pub.ensure_intent(item,plan);old=plan['old']
+                    if plan['mode']=='new':v['profile']=pub.new_profile(item)
                     v.update(mode=plan['mode'],old_price=number(old['price']) if old else None,old_promo=number(old.get('pricePromo') or '0.00') if old else None,promo=payload['pricePromo'])
                     if plan['mode']!='same':
                         if not margin_ok(item,payload):raise ValueError('Цена не проходит проверку себестоимости и комиссий.')
@@ -278,7 +307,7 @@ def preview(actor,job_id,cids):
                 except (ValueError,KeyError,TypeError,ArithmeticError) as exc:v.update(mode='blocked',reason=str(exc)[:300])
                 rows.append(v)
         token=remember(actor,job_id,[x['id'] for x in send],pub.batch_digest(send,discounts,plans),plans) if send else None
-        return dict(job_id=job_id,rows=rows,token=token,count=len(send),ttl=TTL,profile=pub.PROFILE if any(r['mode']=='new' for r in rows) else None)
+        return dict(job_id=job_id,rows=rows,token=token,count=len(send),ttl=TTL,profile=pub.PROFILE if any(r['mode']=='new' and pub.is_iphone(x) for r,x in zip(rows,items)) else None)
     finally:_slots.release()
 
 def confirm(actor,token):
@@ -335,6 +364,8 @@ def cancel(actor,batch):
 
 def dispatch(path,data,uid):
     actor=int(uid);require(actor)
+    if path=='/api/publication/profile':return set_profile(actor,data.get('job_id'),data.get('id'),data.get('profile'))
+    if path=='/api/publication/run':return launch_sync(actor)
     if path=='/api/publication/list':return snapshot(actor)
     if path=='/api/publication/lock':return set_lock(actor,data.get('job_id'),data.get('id'),data.get('locked'))
     if path=='/api/publication/price':return set_price(actor,data.get('job_id'),data.get('id'),data.get('price'),data.get('expected'))
@@ -346,3 +377,4 @@ def dispatch(path,data,uid):
     if path=='/api/publication/journal':return journal(actor,data.get('batch_id'),data.get('offset',0))
     if path=='/api/publication/cancel':return cancel(actor,data.get('batch_id'))
     raise ValueError('Неизвестное действие.')
+

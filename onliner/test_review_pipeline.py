@@ -38,3 +38,18 @@ class ReviewPipelineTests(unittest.TestCase):
         finalize(sheets)
         self.assertEqual(len(sheets[0][1]),1)
         self.assertEqual(len(sheets[1][1]),2)
+
+    def test_prepare_all_brands_without_sending(self):
+        header=['category','model','color','price','reason','Результат поиска в каталоге']
+        def row(pid,brand,**extra):
+            return ['phones',brand+' phone','black',100,'legacy',dict(status='exact',product_id=pid,
+                    manufacturer_name=brand,section_id='181',**extra)]
+        sheets=[('Можно добавить',[header.copy(),row('1','Samsung'),row('5','Honor',published_only=True)]),
+                ('Проверить',[header.copy(),row('2','Xiaomi')]),
+                ('Уже на Onliner',[header.copy(),row('3','Samsung'),row('4','Apple')])]
+        reconcile(sheets,{'2','3','4'},publication=True,existing={'3':{'price':'1000','promo':'900','count':1}})
+        self.assertEqual([(r[-1]['product_id'],r[-1]['publication_intent']) for r in sheets[0][1][1:]],
+                         [('1','new'),('3','update'),('4','update')])
+        self.assertEqual(sheets[0][1][2][-1]['existing_price'],'1000')
+        self.assertEqual(sheets[1][1][1][-1]['status'],'unverified')
+        self.assertEqual(sheets[1][1][2][-1]['publication_intent'],'update')

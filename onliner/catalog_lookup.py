@@ -236,7 +236,65 @@ class Catalog:
                       directory_count=len(products),normalized_model=attrs(strip_color(model,color),kind)['base'])
         return result
 
-def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600, reference_directories=None):
+def published_target(catalog, offer):
+    """Confirm a shop's existing productId against the official directory.
+    The exact exported ID, vendor and title must refer to the same card.
+    """
+    category=str(offer.get('category') or '');brand=str(offer.get('vendor') or '')
+    title=str(offer.get('model') or '');pid=str(offer.get('productId') or '')
+    if not pid.isdigit() or not brand or not title or not category:return None
+    sections=catalog.get('/sections')
+    sids=[sid for sid,name in sections.items() if cmp.nrm(name)==cmp.nrm(category)]
+    if len(sids)!=1:return None
+    sid=sids[0]
+    manufacturers=catalog.get(f'/sections/{sid}/manufacturers')
+    mids=[mid for mid,name in manufacturers.items()
+          if cmp.nrm(name)==cmp.nrm(brand)]
+    if len(mids)!=1:return None
+    mid=mids[0];official=catalog.get(f'/sections/{sid}/manufacturers/{mid}/products').get(pid)
+    if not official or cmp.nrm(official)!=cmp.nrm(title):return None
+    model,color=catalog_name(brand,official)
+    if not model or identity.is_assisst(model,color,official):return None
+    return category,model,color,dict(status='exact',product_id=pid,title=official,
+        section_id=sid,manufacturer_id=mid,manufacturer_name=manufacturers[mid],published_only=True)
+
+def add_published_targets(sheets,catalog,published,counts):
+    from decimal import Decimal
+    existing={str(r[-1].get('product_id')) for label,lines in sheets
+        if label in ('Можно добавить','Проверить','Уже на Onliner')
+        for r in lines[1:] if isinstance(r[-1],dict) and r[-1].get('status')=='exact'}
+    group=next((lines for label,lines in sheets if label=='Можно добавить'),None)
+    if not group:return
+    for offer in published:
+        pid=str(offer.get('productId') or '')
+        if pid in existing:continue
+        if identity.is_assisst(offer.get('model')):continue
+        if offer.get('currency')!='BYN':
+            counts['published_unverified']+=1
+            continue
+        try:price=float(Decimal(str(offer.get('price'))))
+        except (ValueError,TypeError,ArithmeticError):continue
+        if not 0<price<float('inf'):continue
+        target=published_target(catalog,offer)
+        if not target:
+            counts['published_unverified']+=1
+            category=str(offer.get('category') or '')
+            model=str(offer.get('model') or '')
+            if not model or not pid.isdigit():continue
+            color=''
+            lookup=dict(status='unverified',product_id=pid,title=model,
+                manufacturer_name=str(offer.get('vendor') or ''),published_only=True,
+                publication_intent='update',existing_price=str(offer.get('price')),existing_promo=str(offer.get('pricePromo') or '0'))
+        else:
+            category,model,color,lookup=target
+        fields={'Категория магазина':category,'Модель магазина':model,'Цвет магазина':color,
+            'Цена, BYN':price,'Причина':'Уже опубликован: проверка закупки по точной карточке',
+            'Варианты Onliner':offer.get('model'),'productId Onliner':pid,'Строка магазина':0,
+            'Результат поиска в каталоге':lookup}
+        group.append([fields.get(h,'') for h in group[0]])
+        existing.add(pid);counts['published_only']+=1
+
+def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600, reference_directories=None,published=None):
     """Reuse each directory once per job; never publish or promote ambiguity."""
     rows=[]
     for title,lines in sheets:
@@ -246,7 +304,7 @@ def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600, 
                 row.append({})
                 rows.append(row)
     counts=Counter()
-    if not rows:
+    if not rows and not published:
         return {}
     deadline=time.monotonic()+max_seconds
     log.info('Onliner productId lookup started: rows=%s',len(rows))
@@ -270,6 +328,7 @@ def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600, 
                 row[-1]=result
                 counts[result['status']]+=1
             if progress:progress(len(rows),len(rows))
+            if published:add_published_targets(sheets,catalog,published,counts)
     except TimeoutError:
         # Do not publish a partial review queue after a time-budget failure.
         raise
@@ -283,3 +342,4 @@ def annotate(sheets, include_existing=False, *, progress=None, max_seconds=600, 
     if reference_directories is not None and catalog is not None:
         reference_directories.extend(catalog.reference_directories())
     return dict(counts)
+

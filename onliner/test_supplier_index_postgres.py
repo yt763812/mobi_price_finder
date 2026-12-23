@@ -429,3 +429,23 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             self.assertFalse(web.set_lock(1,new_job,again['id'],False)['locked'])
             self.assertEqual(web.set_price(1,new_job,again['id'],'2021.99',None)['price'],'2021.99')
             self.assertEqual(web.set_price(1,new_job,again['id'],None,'2021.99')['price'],'2000.00')
+
+
+    def test_scheduled_preparation_claims_once_without_publication(self):
+        from datetime import datetime,timezone
+        from onliner import store,publication as pub,autopilot as auto
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1}),patch.object(store,'launch_ids',return_value={1}):
+            store.init()
+            config,_=auto.set_enabled(1,True,0)
+            pub.disable_automatic()
+            self.assertFalse(auto.get_settings()['enabled'])
+            t=datetime(2030,1,1,8,0,tzinfo=timezone.utc) # Minsk 11:00
+            jid=store.enqueue_scheduled(t)
+            self.assertIsNotNone(jid)
+            self.assertIsNone(store.enqueue_scheduled(t))
+            self.assertIsNone(store.enqueue_scheduled(datetime(2030,1,1,14,0,tzinfo=timezone.utc)))
+            with self.connect() as conn:
+                conn.execute("UPDATE onliner_jobs SET state='completed' WHERE id=%s",(jid,))
+                self.assertEqual(conn.execute("SELECT count(*) AS n FROM onliner_publication_attempts").fetchone()['n'],0)
+            self.assertIsNone(store.enqueue_scheduled(t))
+            self.assertIsNotNone(store.enqueue_scheduled(datetime(2030,1,1,14,0,tzinfo=timezone.utc)))

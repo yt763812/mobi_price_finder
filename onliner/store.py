@@ -62,6 +62,9 @@ def init():
         init_settings(conn)
         from .publication import init_publication
         init_publication(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS onliner_preparation_slots (
+            slot TIMESTAMPTZ PRIMARY KEY, job_id BIGINT NOT NULL REFERENCES onliner_jobs(id),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
         from .autopilot import init_settings as init_autopilot
         init_autopilot(conn)
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_byn NUMERIC(16,2)")
@@ -135,7 +138,7 @@ def enqueue(user_id):
         with connect() as conn:
             conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
             if conn.execute("SELECT id FROM onliner_publication_attempts WHERE state IN ('queued','checking','sending','accepted') LIMIT 1").fetchone():
-                raise ValueError('Сначала завершите очередь публикации iPhone.')
+                raise ValueError('Сначала завершите очередь публикаций Onlíner.')
             row = conn.execute('INSERT INTO onliner_jobs(started_by) VALUES (%s) RETURNING id', (user_id,)).fetchone()
             # Review items belong to one sync session only. A new session starts
             # with an empty queue; do not accumulate stale candidates across runs.
@@ -147,6 +150,36 @@ def enqueue(user_id):
             row = conn.execute("SELECT id FROM onliner_jobs WHERE state IN ('queued','running') ORDER BY id LIMIT 1").fetchone()
             return (row['id'] if row else None), False
 
+
+def schedule_slot(now):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    local=now.astimezone(ZoneInfo('Europe/Minsk'))
+    for hour in (17,11):
+        slot=local.replace(hour=hour,minute=0,second=0,microsecond=0)
+        if slot<=local<slot+timedelta(hours=3):return slot
+    return None
+
+def enqueue_scheduled(now):
+    """Claim a Minsk schedule slot and its sync in the same DB transaction."""
+    slot=schedule_slot(now)
+    if slot is None:return None
+    with connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        if conn.execute('SELECT 1 FROM onliner_preparation_slots WHERE slot=%s',(slot,)).fetchone():return None
+        if conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE state IN ('queued','checking','sending','accepted') LIMIT 1").fetchone():return None
+        if conn.execute("SELECT 1 FROM onliner_jobs WHERE state IN ('queued','running') LIMIT 1").fetchone():return None
+        # A manual preparation just before the schedule covers the same slot.
+        prior=conn.execute("""SELECT id FROM onliner_jobs WHERE created_at>=%s::timestamptz-interval '10 minutes'
+            AND state='completed' ORDER BY id DESC LIMIT 1""",(slot,)).fetchone()
+        if prior:
+            conn.execute('INSERT INTO onliner_preparation_slots(slot,job_id) VALUES (%s,%s)',(slot,prior['id']))
+            return None
+        row=conn.execute("INSERT INTO onliner_jobs(started_by) VALUES (NULL) RETURNING id").fetchone()
+        conn.execute('INSERT INTO onliner_preparation_slots(slot,job_id) VALUES (%s,%s)',(slot,row['id']))
+        conn.execute('DELETE FROM onliner_decisions')
+        conn.execute('DELETE FROM onliner_candidates')
+        return row['id']
 
 def current_job():
     with connect() as conn:
@@ -176,6 +209,7 @@ def complete(job_id, sheets, stats, parser_stats):
     pending = 0
     review = 0
     with connect() as conn:
+        profiles={x['product_id']:x for x in conn.execute('SELECT * FROM onliner_publication_profiles').fetchall()}
         for title, kind in (('Можно добавить','candidate'),('Проверить','uncertain')):
             rows = next((r for name,r in sheets if name == title), [])
             if not rows: continue
@@ -199,6 +233,11 @@ def complete(job_id, sheets, stats, parser_stats):
                 candidates = str(data.get('productId Onliner') or '')
                 new_pricing=data.get('Рекомендация цены') or {}
                 new_lookup=data.get('Результат поиска в каталоге') or {}
+                if new_lookup.get('published_only'):
+                    fingerprint=hashlib.sha256(json.dumps([category,model,color,'published',new_lookup.get('product_id')],ensure_ascii=False).encode()).hexdigest()
+                profile=profiles.get(str(new_lookup.get('product_id')))
+                if profile and str(new_lookup.get('section_id'))==profile['section_id'] and str(new_lookup.get('manufacturer_id'))==profile['manufacturer_id']:
+                    new_lookup=dict(new_lookup,publication_profile=profile['profile'])
                 if new_pricing.get('manufacturer_proof'):
                     # Do not silently carry an old approval to a new fact-backed
                     # quote. Preserve rejected rows and record system re-review.
@@ -222,7 +261,7 @@ def complete(job_id, sheets, stats, parser_stats):
                     candidate_product_ids=EXCLUDED.candidate_product_ids,
                     review_kind=EXCLUDED.review_kind,supplier_count=EXCLUDED.supplier_count,assortment_priority=EXCLUDED.assortment_priority,catalog_lookup=EXCLUDED.catalog_lookup,pricing=EXCLUDED.pricing,last_seen_at=now()''',
                     (fingerprint,job_id,job_id,category,model,color,price,reason,candidates,kind,
-                     'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal'),Jsonb(data.get('Результат поиска в каталоге') or {}),Jsonb(data.get('Рекомендация цены') or {})))
+                     'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal'),Jsonb(new_lookup),Jsonb(new_pricing)))
                 if kind == 'candidate': pending += 1
                 else: review += 1
         summary = dict(stats)
@@ -243,7 +282,7 @@ QUEUE_FILTERS={
     'all': 'TRUE',
     'fast_review': "pricing->>'status'='no_offer' AND COALESCE((pricing->'supplier_counts'->>'fast_model')::int,0)>0 AND COALESCE((pricing->'supplier_counts'->>'fast')::int,0)=0",
     'learning': "pricing->>'status'='no_offer' AND jsonb_array_length(COALESCE(pricing->'color_suggestions','[]'::jsonb))>0",
-    'ready': APPLE_READY,
+    'ready': "catalog_lookup->>'status'='exact' AND pricing->>'status'='ok' AND (lower(catalog_lookup->>'manufacturer_name')='apple' OR catalog_lookup->>'publication_intent' IN ('new','update'))",
     'ready_all': "pricing->>'status'='ok'",
     'procurement': "catalog_lookup->>'status'='exact' AND COALESCE(pricing->>'status','')<>'ok'",
     'missing': "catalog_lookup->>'status'='not_found' AND COALESCE(catalog_lookup->'public_lookup'->>'status','')<>'public_exact' AND COALESCE(assortment_priority,'')<>'old_review'",
@@ -294,7 +333,7 @@ def set_manager_price(candidate_id,actor_id,value):
         if not row or row['status'] not in ('pending','needs_review'):return 'missing'
         lookup=row.get('catalog_lookup') or {}
         p=row.get('pricing') or {}
-        if lookup.get('status')!='exact' or p.get('status')!='ok' or str(lookup.get('manufacturer_name','')).lower()!='apple':return 'unresolved'
+        if lookup.get('status')!='exact' or p.get('status')!='ok' or (str(lookup.get('manufacturer_name','')).lower()!='apple' and lookup.get('publication_intent') not in ('new','update')):return 'unresolved'
         conn.execute('UPDATE onliner_candidates SET manager_price_byn=%s,manager_price_by=%s,manager_price_at=now() WHERE id=%s',
                      (price,actor_id,candidate_id))
         return 'ok'
@@ -315,7 +354,7 @@ def decide(candidate_id, actor_id, new_status):
             row = conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
             if not row: return 'missing'
             if row['status'] not in ('pending','needs_review'): return 'already'
-            if new_status=='approved' and ((row.get('catalog_lookup') or {}).get('status')!='exact' or (row.get('pricing') or {}).get('status')!='ok' or str((row.get('catalog_lookup') or {}).get('manufacturer_name','')).lower()!='apple'): return 'unresolved'
+            if new_status=='approved' and ((row.get('catalog_lookup') or {}).get('status')!='exact' or (row.get('pricing') or {}).get('status')!='ok' or (str((row.get('catalog_lookup') or {}).get('manufacturer_name','')).lower()!='apple' and (row.get('catalog_lookup') or {}).get('publication_intent') not in ('new','update'))): return 'unresolved'
             if new_status=='approved' and ((row.get('pricing') or {}).get('manufacturer_proof') or (row.get('pricing') or {}).get('verification')=='manufacturer_facts'):
                 from .publication import verify_purchase
                 try:verify_purchase(row)
@@ -324,3 +363,4 @@ def decide(candidate_id, actor_id, new_status):
             conn.execute('''INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
                 VALUES (%s,%s,%s,%s)''',(candidate_id,actor_id,row['status'],new_status))
             return 'ok'
+

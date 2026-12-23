@@ -60,7 +60,6 @@ def notify(message):
 
 
 async def process(job_id):
-    consent=await asyncio.to_thread(autopilot.sync_settings)
     store.stage(job_id,'fetch_onliner')
     online = await asyncio.to_thread(fetch_positions)
     log.info('Job %s: Onliner offers %s',job_id,len(online))
@@ -108,7 +107,7 @@ async def process(job_id):
         store.stage(job_id,f'lookup_product_ids {done}/{total}')
     reference_directories=[]
     stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True,
-        progress=lookup_progress,reference_directories=reference_directories)
+        progress=lookup_progress,reference_directories=reference_directories,published=online)
     # Independent knowledge store: never influence legacy matching or publication.
     if os.getenv('PRODUCT_REFERENCE_ENABLED','1')=='1':
         from reference_catalog import persist
@@ -163,8 +162,13 @@ async def process(job_id):
     except Exception as exc:
         log.warning('Public catalog fallback failed: %s',type(exc).__name__)
         stats['public_catalog']={'error':type(exc).__name__}
-    stats['coverage'] = review_pipeline.reconcile(sheets, {str(x['productId']) for x in online if x.get('productId')},
-        autopilot=consent['enabled'])
+    existing={}
+    for offer in online:
+        if not offer.get('productId'):continue
+        pid=str(offer['productId'])
+        data=existing.setdefault(pid,dict(price=str(offer.get('price') or ''),promo=str(offer.get('pricePromo') or '0'),count=0))
+        data['count']+=1
+    stats['coverage'] = review_pipeline.reconcile(sheets,set(existing),publication=True,existing=existing)
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     store.stage(job_id,'supplier_scan')
     log.info('Job %s starting combined supplier availability and pricing scan',job_id)
@@ -207,36 +211,15 @@ async def process(job_id):
     summary = store.complete(job_id,sheets,stats,{
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
     log.info('Job %s completed: %s',job_id,summary)
-    if consent['enabled']:
-        try:
-            auto_summary=await asyncio.to_thread(autopilot.run,job_id,consent)
-        except Exception as exc:
-            log.warning('Autopilot job %s stopped: %s',job_id,type(exc).__name__)
-            reason=str(exc)[:300] if type(exc) is ValueError else type(exc).__name__
-            notify(f'⚠️ Автопилот iPhone #{job_id}: очередь не создана. {reason}. Проверь /onliner.')
-        else:
-            notify(autopilot.summary_text(job_id,auto_summary))
     parser_summary = summary.get('parser', {})
     notify(f'✅ Сверка Onlíner #{job_id} завершена.\n'
-           f'Позиций в прайс-листе Onlíner: {summary["onliner_positions_total"]}.\n'
-           f'Товарных карточек MobiStore: {parser_summary.get("products_discovered", 0)}.\n'
+           f'В действующем прайсе: {summary["onliner_positions_total"]}.\n'
            f'Вариантов MobiStore с ценой: {parser_summary.get("api_variants_priced", 0)}.\n'
-           f'Кандидатов: {summary.get("candidate_rows",0)}. Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
-           f'Без предварительного совпадения поставщика: {summary.get("availability",{}).get("no_supplier",0)}. Старые модели на проверку: {summary.get("availability",{}).get("old_review",0)}.\n'
-           f'Поиск productId: {summary.get("catalog_lookup",{})}.\n'
-           f'Справочник (наблюдения): {summary.get("reference_catalog",{})}.\n'
-           f'Черновые группы: {summary.get("draft_catalog",{})}.\n'
+           f'Предложений к согласованию: {summary.get("candidate_rows",0)}. '
+           f'Требуют проверки: {summary.get("uncertain_rows",0)}.\n'
+           f'Не удалось подтвердить карточку действующего товара: {summary.get("catalog_lookup",{}).get("published_unverified",0)}.\n'
            f'Расчёт цен: {summary.get("pricing",{})}.\n'
-           f'Единый проход по прайсам: {summary.get("supplier_scan",{}).get("rows",0)} строк, {summary.get("supplier_scan",{}).get("seconds",0)} сек.\n'
-           f'Индекс названий: {summary.get("supplier_index",{})}.\n'
-           f'Технические сведения каталогов: {summary.get("catalog_technical_hints",{})}.\n'
-           f'Технические факты в расчёте: {summary.get("procurement_shadow",{}).get("live",{})}.\n'
-           f'Теневая закупка: {summary.get("procurement_shadow",{}).get("cards",{})}; '
-           f'диагностика: {summary.get("procurement_shadow",{}).get("counts",{})}; '
-           f'{summary.get("procurement_shadow",{}).get("seconds",0)} сек.\n'
-           f'Причины отсутствия закупки: {summary.get("procurement_diagnostics",{}).get("stages",{})}.\n'
-           'Очередь согласования относится только к этой сверке. Открой /onliner для просмотра. '
-           + ('Результат автопилота — отдельным сообщением.' if consent['enabled'] else 'Публикации не было.'))
+           'Предложения готовы в Web App: /onliner → Массовая публикация товаров. Публикации не было.')
     if summary.get('bulk_procurement'):
         notify(f'🔬 Массовая диагностика #{job_id}: {summary["bulk_procurement"]}.\n/catalog → Центр обучения → Массовая диагностика.')
 
@@ -258,7 +241,9 @@ def main():
         raise RuntimeError('Set ONLINER_LAUNCH_ADMIN_IDS and ONLINER_APPROVAL_ADMIN_IDS')
     reap_stale_jobs()
     publication.recover_interrupted()
-    log.info('Onliner worker started. Explicit approvals or opt-in gated iPhone autopilot.')
+    publication.disable_automatic()
+    log.info('Onliner worker started. Scheduled preparation, manual publication only.')
+    last_schedule_check=0
     while True:
         try:
             report=autopilot.report_one()
@@ -271,6 +256,13 @@ def main():
                        'Подробности: /onliner → Журнал отправок.')
         except Exception as exc:
             log.warning('Autopilot report failed: %s',type(exc).__name__)
+        try:
+            if time.monotonic()-last_schedule_check>=30:
+                last_schedule_check=time.monotonic()
+                scheduled=store.enqueue_scheduled(datetime.now(timezone.utc))
+                if scheduled:log.info('Scheduled preparation job %s queued',scheduled)
+        except Exception as exc:
+            log.warning('Preparation schedule: %s',type(exc).__name__)
         job = store.claim()
         if not job:
             if not publication.poll_one() and not publication.process_one():time.sleep(5)
@@ -285,3 +277,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
