@@ -279,7 +279,8 @@ function renderShop(){
  controls();$('shopPrev').disabled=busy||shopPage===0;$('shopNext').disabled=busy||(shopPage+1)*PAGE>=rows.length;
 }
 async function loadShop(){
- const r=await api('shop');shopRows=r.rows;shopSelected.clear();shopPage=0;setTab('shop');renderShop();
+ setTab('shop');$('shopCount').textContent='Загрузка ассортимента…';
+ let r;try{r=await api('shop')}catch(e){$('shopCount').textContent='Ошибка загрузки: '+e.message;throw e}shopRows=r.rows;shopSelected.clear();shopPage=0;setTab('shop');renderShop();
  $('shopLog').replaceChildren();for(const x of r.journal)$('shopLog').append(el('p',x.product_id+' · '+x.state+' · '+(x.detail||'')+' · '+new Date(x.created_at).toLocaleString('ru-RU'),'record'))
 }
 $('tabShop').onclick=()=>work(loadShop);
