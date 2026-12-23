@@ -74,6 +74,12 @@ def withdraw(actor, entries):
                 raise ValueError('Ассортимент изменился. Обновите список.')
         with store.connect() as conn:
             conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+            metadata_table(conn)
+            for oid,pid in selected.items():
+                row=current[oid]
+                conn.execute('''INSERT INTO onliner_withdrawal_metadata(product_id,offer_id,name,price) VALUES (%s,%s,%s,%s)
+                    ON CONFLICT(product_id) DO UPDATE SET offer_id=EXCLUDED.offer_id,name=EXCLUDED.name,price=EXCLUDED.price''',
+                    (pid,oid,' '.join(str(row.get(k) or '') for k in ('vendor','model')).strip(),str(row.get('price') or '')))
             for pid in set(selected.values()):
                 conn.execute("""INSERT INTO onliner_publication_locks(product_id,actor_id)
                     VALUES (%s,%s) ON CONFLICT(product_id) DO NOTHING""", (pid, actor))
@@ -104,3 +110,40 @@ def withdraw(actor, entries):
             record(actor, selected, state, 'Отсутствие подтверждено API')
         return dict(state=state,
                     locked=True, ids=list(selected))
+
+def metadata_table(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_withdrawal_metadata (
+        product_id TEXT PRIMARY KEY, offer_id TEXT, name TEXT, price TEXT)""")
+
+def locked_products():
+    with store.connect() as conn:
+        metadata_table(conn)
+        journal_table(conn)
+        rows=conn.execute("""SELECT l.product_id,l.locked_at,m.name,m.price,
+            COALESCE(m.offer_id,j.offer_id) AS offer_id
+            FROM onliner_publication_locks l
+            LEFT JOIN onliner_withdrawal_metadata m USING(product_id)
+            LEFT JOIN LATERAL (SELECT offer_id FROM onliner_withdrawal_log
+                WHERE product_id=l.product_id ORDER BY id DESC LIMIT 1) j ON true
+            ORDER BY l.locked_at DESC""").fetchall()
+        return [dict(r,locked_at=r['locked_at'].isoformat()) for r in rows]
+
+def unlock(actor,pid):
+    if not isinstance(pid,str) or not pid.isdigit() or int(pid)<=0:
+        raise ValueError('Некорректный productId.')
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        journal_table(conn)
+        if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s
+            AND state IN ('queued','checking','sending','accepted','uncertain') LIMIT 1""",(pid,)).fetchone():
+            raise ValueError('Есть незавершенная публикация.')
+        if conn.execute("""SELECT 1 FROM onliner_withdrawal_log j WHERE product_id=%s
+            AND state IN ('sending','pending') AND NOT EXISTS
+            (SELECT 1 FROM onliner_withdrawal_log n WHERE n.offer_id=j.offer_id
+             AND n.id>j.id AND n.state IN ('removed','error')) LIMIT 1""",(pid,)).fetchone():
+            raise ValueError('Удаление еще не подтверждено. Обновите Мои товары.')
+        count=conn.execute('DELETE FROM onliner_publication_locks WHERE product_id=%s',(pid,)).rowcount
+        if count:
+            conn.execute("""INSERT INTO onliner_withdrawal_log
+                (offer_id,product_id,actor_id,state,detail) VALUES ('',%s,%s,'unlocked','Замок снят без публикации')""",(pid,actor))
+    return dict(unlocked=bool(count))

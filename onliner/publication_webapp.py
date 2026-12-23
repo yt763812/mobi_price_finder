@@ -389,6 +389,8 @@ def cancel(actor,batch):
 def dispatch(path,data,uid):
     actor=int(uid);require(actor)
     from . import withdrawal
+    if path=='/api/publication/locked':return dict(rows=withdrawal.locked_products())
+    if path=='/api/publication/unlock':return withdrawal.unlock(actor,data.get('product_id'))
     if path=='/api/publication/shop':return dict(rows=withdrawal.list_positions(),journal=withdrawal.journal())
     if path=='/api/publication/withdraw':return withdrawal.withdraw(actor,data.get('entries'))
     if path=='/api/publication/profile':return set_profile(actor,data.get('job_id'),data.get('id'),data.get('profile'),data.get('targets'))
