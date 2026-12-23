@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import requests
 
 from . import comparison, mobistore_api, exporter, store, availability, catalog_lookup, pricing
-from . import review_pipeline, publication, public_catalog, autopilot
+from . import review_pipeline, publication, public_catalog, autopilot, product_identity
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
 log = logging.getLogger(__name__)
@@ -82,7 +82,7 @@ async def process(job_id):
     if catalog['problems'] / catalog['products_priced'] > max_problem_rate:
         raise RuntimeError('Слишком много проблем при парсинге; результат не отправлен на согласование')
     # Exclude fallback prices without proven variant/color from approval candidates.
-    valid_rows = [r for r in catalog['rows'] if len(r) >= 5 and not any(
+    valid_rows = [r for r in catalog['rows'] if len(r) >= 5 and not product_identity.is_assisst(r[1],r[2],r[4]) and not any(
         marker in str(r[4]).lower() for marker in ('цвет не проверен','цвет не определён'))]
     if not valid_rows:
         raise RuntimeError('Нет достаточно проверенных позиций MobiStore')

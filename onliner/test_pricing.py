@@ -8,7 +8,19 @@ class PricingTests(unittest.TestCase):
             self.assertEqual(markup(D(amount)),D(expected))
     def test_formula(self):
         p=purchase(dict(price='3916.90',currency='BYN',tax_status='without_vat',delivery_workdays=2),D('3'))
-        self.assertEqual(quote(p,181,D('3'))['recommended_byn'],'5489.09')
+        self.assertEqual(quote(p,181,D('3'))['recommended_byn'],'5480.00')
+    def test_assisst_and_rounding(self):
+        from onliner.availability import eligible_offer
+        from onliner.pricing import offer_mismatch
+        row=dict(original_name='iPhone 17 Black ASSISST',price='1000',currency='BYN',tax_status='with_vat',delivery_workdays=1)
+        self.assertFalse(eligible_offer(row))
+        self.assertIsNone(purchase(row,D('3')))
+        self.assertEqual(offer_mismatch(row,'Apple iPhone 17','black','Мобильные телефоны',{'title':'iPhone 17 Black'}),'б/у (assisst)')
+        regular=dict(row,original_name='iPhone 17 Black')
+        q=quote(purchase(regular,D('3')),181,D('3'))
+        self.assertEqual(D(q['recommended_byn'])%10,0)
+        self.assertEqual(D(q['commission_byn']), (D(q['recommended_byn'])*D('.0352')).quantize(D('.01')))
+        self.assertIsNone(quote(purchase(dict(regular,price='1'),D('3')),181,D('3')))
     def test_delivery_vat_and_cap(self):
         row=dict(price='5000',currency='BYN',tax_status='with_vat',delivery_workdays=2)
         p=purchase(row,D('3'))

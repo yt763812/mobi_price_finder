@@ -110,6 +110,7 @@ def matches(candidate,offer, *, check_ram=True):
     return True
 
 def eligible_offer(row):
+    if identity.is_assisst(row.get('original_name'),row.get('condition_tags')):return False
     if not positive(row.get('price')) or row.get('currency') not in ('USD','BYN'):
         return False
     if row.get('is_fresh') is False:

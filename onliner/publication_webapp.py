@@ -9,7 +9,7 @@ from decimal import Decimal
 from uuid import UUID,uuid4
 import requests
 from . import store,publication as pub,promo,competitor
-from .publication_draft import final_price
+from .publication_draft import final_price,parse_price
 
 MAX_BATCH=200
 TTL=300
@@ -56,6 +56,16 @@ def competitor_view(item):
                 complete=c.get('complete') is True)
 
 
+def confirmed_pid(item):
+    lookup=item.get('catalog_lookup') or {};pid=str(lookup.get('product_id') or '')
+    return pid if pub.is_iphone(item) and lookup.get('status')=='exact' and pid.isdigit() and int(pid)>0 else None
+
+def price_editable(item):
+    return bool(confirmed_pid(item) and not pub.used_item(item)
+        and item.get('status') in ('pending','needs_review','approved')
+        and (item.get('pricing') or {}).get('status')=='ok'
+        and item.get('publication_state') in (None,'blocked'))
+
 def item_view(item,discounts,reason=None):
     p=item.get('pricing') or {};lookup=item.get('catalog_lookup') or {}
     try:price=str(final_price(item))
@@ -64,12 +74,15 @@ def item_view(item,discounts,reason=None):
     return dict(id=item['id'],model=item['model'],color=item.get('color'),pid=str(lookup.get('product_id') or ''),
                 title=lookup.get('title'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
-                competitor=competitor_view(item))
+                competitor=competitor_view(item),locked=bool(item.get('publication_locked')),
+                can_lock=bool(confirmed_pid(item)),editable=price_editable(item),
+                manager_price=number(item.get('manager_price_byn')),publication_state=item.get('publication_state'))
 
 def approval_check(item,discounts):
     """Mass approval is for ready candidates only, not the uncertain group."""
     if item.get('status')!='pending' or item.get('review_kind')!='candidate':
         raise ValueError('Требуется индивидуальная проверка в Telegram.')
+    if item.get('publication_locked'):raise ValueError('Позиция заблокирована замком.')
     if item.get('publication_state') not in (None,'blocked'):
         raise ValueError('Для товара уже есть отправка.')
     approved=dict(item,status='approved')
@@ -111,6 +124,7 @@ def approve_selected(actor,job_id,entries):
             digest,payload=approval_check(row,discounts)
             if digest!=digests[row['id']]:raise ValueError('Данные или цены изменились. Обнови список.')
             pid=str(payload['productId'])
+            pub.ensure_unlocked(conn,pid)
             if pid in seen:raise ValueError('Повтор productId. Проверь товары вручную.')
             seen.add(pid)
             if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
@@ -126,6 +140,63 @@ def approve_selected(actor,job_id,entries):
             conn.execute("INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status) VALUES (%s,%s,%s,'approved')",(row['id'],actor,row['status']))
     return dict(count=len(rows))
 
+
+def current_candidate(conn,job_id,cid):
+    job_id=integer(job_id,1,2**53-1);cid=integer(cid,1,2**53-1)
+    job=conn.execute('SELECT id,state FROM onliner_jobs ORDER BY id DESC LIMIT 1').fetchone()
+    if not job or job['state']!='completed' or job['id']!=job_id:
+        raise ValueError('Сверка обновилась. Обнови список.')
+    row=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s AND last_job_id=%s FOR UPDATE',(cid,job_id)).fetchone()
+    if not row or not confirmed_pid(row) or pub.used_item(row):
+        raise ValueError('Нет актуальной подтверждённой карточки.')
+    return row
+
+def invalidate_previews(job_id,cid):
+    with _lock:
+        for key,v in list(_previews.items()):
+            if v['job']==job_id and cid in v['ids']:_previews.pop(key,None)
+
+def set_lock(actor,job_id,cid,locked):
+    require(actor)
+    if type(locked) is not bool:raise ValueError('Некорректное состояние замка.')
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        row=current_candidate(conn,job_id,cid);pid=confirmed_pid(row)
+        if locked:
+            conn.execute("""INSERT INTO onliner_publication_locks(product_id,actor_id) VALUES (%s,%s)
+                ON CONFLICT(product_id) DO NOTHING""",(pid,actor))
+            cancelled=conn.execute("""UPDATE onliner_publication_attempts SET state='blocked',
+                detail='Позиция заблокирована администратором до отправки',updated_at=now()
+                WHERE product_id=%s AND state='queued'""",(pid,)).rowcount
+        else:
+            conn.execute('DELETE FROM onliner_publication_locks WHERE product_id=%s',(pid,))
+            cancelled=0
+        active=conn.execute("""SELECT state FROM onliner_publication_attempts WHERE product_id=%s
+            AND state IN ('checking','sending','accepted','uncertain') ORDER BY id DESC LIMIT 1""",(pid,)).fetchone()
+    invalidate_previews(job_id,cid)
+    return dict(locked=locked,cancelled=cancelled,active=active['state'] if active else None)
+
+def set_price(actor,job_id,cid,value,expected):
+    require(actor)
+    if value is not None and not isinstance(value,str):raise ValueError('Некорректная цена.')
+    if expected is not None and not isinstance(expected,str):raise ValueError('Некорректная исходная цена.')
+    price=parse_price(value) if value is not None else None
+    with store.connect() as conn:
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        row=current_candidate(conn,job_id,cid);pid=confirmed_pid(row)
+        if not price_editable(row):raise ValueError('Цена недоступна для изменения.')
+        if number(row.get('manager_price_byn'))!=expected:
+            raise ValueError('Цена уже изменилась. Обнови список.')
+        if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
+            (state IN ('queued','checking','sending','accepted','uncertain') OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job_id)).fetchone():
+            raise ValueError('Для товара уже есть отправка. Сначала останови неотправленную позицию замком.')
+        changed=dict(row,status='approved',manager_price_byn=price)
+        payload=pub.build_payload(changed,promo.get_settings(conn))
+        if not margin_ok(changed,payload):raise ValueError('Итоговая цена ниже закупки с комиссиями.')
+        conn.execute("""UPDATE onliner_candidates SET manager_price_byn=%s,manager_price_by=%s,manager_price_at=now()
+            WHERE id=%s""",(price,actor,cid))
+    invalidate_previews(job_id,cid)
+    return dict(price=payload['price'],manager_price=number(price),promo=payload['pricePromo'])
 
 def snapshot(actor):
     require(actor);s=pub.publication_snapshot();discounts=promo.get_settings();job=s['job']
@@ -224,13 +295,35 @@ def journal(actor,batch=None,offset=0):
             FROM onliner_publication_attempts WHERE batch_id IS NOT NULL GROUP BY batch_id ORDER BY min(created_at) DESC LIMIT 40""").fetchall()
         where=' WHERE batch_id=%s' if batch else '';params=(batch,) if batch else ()
         totals=conn.execute('SELECT state,count(*) AS n FROM onliner_publication_attempts'+where+' GROUP BY state',params).fetchall()
+        active=current_progress(conn,batch)
         rows=conn.execute("""SELECT id,batch_id,product_id,job_id,actor_id,state,detail,import_id,created_at,updated_at,
             payload->>'model' AS title,payload->>'price' AS price,payload->>'pricePromo' AS promo,previous_offer->>'price' AS old_price
             FROM onliner_publication_attempts"""+where+' ORDER BY id DESC LIMIT %s OFFSET %s',(*params,PAGE,offset)).fetchall()
         can_cancel=bool(batch and conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE batch_id=%s AND actor_id=%s AND state='queued' LIMIT 1",(batch,actor)).fetchone())
     def view(row):
         return {k:str(v) if isinstance(v,UUID) else v.isoformat() if k in ('created_at','updated_at') and v else v for k,v in row.items()}
-    return dict(batch_id=batch,batches=[view(b) for b in batches],states={r['state']:r['n'] for r in totals},rows=[view(r) for r in rows],page=PAGE,can_cancel=can_cancel)
+    return dict(batch_id=batch,batches=[view(b) for b in batches],states={r['state']:r['n'] for r in totals},rows=[view(r) for r in rows],page=PAGE,can_cancel=can_cancel,active=active)
+
+def current_progress(conn,batch=None):
+    """Report the actual active request, independent of journal paging."""
+    condition=" AND batch_id=%s" if batch else ''
+    row=conn.execute("""SELECT state,detail,payload->>'model' AS title,product_id
+        FROM onliner_publication_attempts WHERE state IN ('queued','checking','sending','accepted','uncertain')"""+condition+
+        """ ORDER BY CASE state WHEN 'uncertain' THEN 0 WHEN 'accepted' THEN 1 WHEN 'sending' THEN 2
+             WHEN 'checking' THEN 3 ELSE 4 END,id LIMIT 1""",(batch,) if batch else ()).fetchone()
+    return dict(row) if row else None
+
+def progress(actor):
+    require(actor)
+    with store.connect() as conn:
+        # Prefer an active batch; otherwise show the newest batch's outcome.
+        row=conn.execute("""SELECT batch_id FROM onliner_publication_attempts WHERE batch_id IS NOT NULL
+            GROUP BY batch_id ORDER BY bool_or(state IN ('queued','checking','sending','accepted','uncertain')) DESC,
+            max(id) DESC LIMIT 1""").fetchone()
+        if not row:return dict(batch_id=None,states={},active=None)
+        batch=str(row['batch_id'])
+        totals=conn.execute('SELECT state,count(*) AS n FROM onliner_publication_attempts WHERE batch_id=%s GROUP BY state',(batch,)).fetchall()
+        return dict(batch_id=batch,states={x['state']:x['n'] for x in totals},active=current_progress(conn,batch))
 
 def cancel(actor,batch):
     require(actor);batch=batch_uuid(batch)
@@ -243,6 +336,9 @@ def cancel(actor,batch):
 def dispatch(path,data,uid):
     actor=int(uid);require(actor)
     if path=='/api/publication/list':return snapshot(actor)
+    if path=='/api/publication/lock':return set_lock(actor,data.get('job_id'),data.get('id'),data.get('locked'))
+    if path=='/api/publication/price':return set_price(actor,data.get('job_id'),data.get('id'),data.get('price'),data.get('expected'))
+    if path=='/api/publication/progress':return progress(actor)
     if path=='/api/publication/approve':return approve_selected(actor,data.get('job_id'),data.get('entries'))
     if path=='/api/publication/competitor':return competitor_page(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/preview':return preview(actor,data.get('job_id'),data.get('ids'))

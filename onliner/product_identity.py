@@ -14,6 +14,10 @@ MODEL_COLORS = {
                          'черный бархат': 'черный'},
 }
 
+def is_assisst(*values):
+    """Supplier marker for second-hand stock, never a new-product offer."""
+    return any("assisst" in str(value or "").casefold() for value in values)
+
 def normalize_name(name):
     """Normalize memory spelling and known brand prefixes without losing tiers."""
     s = str(name or '')

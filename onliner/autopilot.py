@@ -165,7 +165,9 @@ def run(job_id, consent):
         raise ValueError('Автопилот недоступен')
     with connect() as conn:
         _current(conn,job_id,consent)
-        rows = conn.execute('SELECT * FROM onliner_candidates WHERE last_job_id=%s ORDER BY id',(job_id,)).fetchall()
+        rows = conn.execute("""SELECT c.*, (l.product_id IS NOT NULL) AS publication_locked FROM onliner_candidates c
+            LEFT JOIN onliner_publication_locks l ON l.product_id=c.catalog_lookup->>'product_id'
+            WHERE c.last_job_id=%s ORDER BY c.id""",(job_id,)).fetchall()
         discounts = promo.get_settings(conn)
     counts = _counts(rows)
     skipped = Counter()
@@ -214,6 +216,7 @@ def run(job_id, consent):
                 current_digest,current_payload = auto_payload(item,current_discounts)
                 if (current_digest,current_payload) != (digest,payload):
                     raise ValueError('Данные изменились после расчёта')
+                pub.ensure_unlocked(conn,_pid(item))
                 if _history_blocks(conn,_pid(item),job_id):
                     raise ValueError('Предыдущая отправка требует проверки')
                 if sum(queued.values()) >= MAX_BATCH:

@@ -343,15 +343,18 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             update=candidate(2,'124','update')
             same=candidate(3,'125','update')
             jump=candidate(4,'126','update')
+            locked=candidate(6,'128')
             ambiguous=candidate(5,'127')
             ambiguous['review_kind']='uncertain'
             with self.connect() as conn:
                 job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
-                for x in (new,update,same,jump,ambiguous):
+                for x in (new,update,same,jump,ambiguous,locked):
                     conn.execute("""INSERT INTO onliner_candidates(fingerprint,last_job_id,category,model,color,review_kind,status,catalog_lookup,pricing)
                         VALUES (%s,%s,%s,%s,%s,%s,'pending',%s,%s)""",
                         (str(x['id']),job,x['category'],x['model'],x['color'],x['review_kind'],
                          Jsonb(x['catalog_lookup']),Jsonb(x['pricing'])))
+            with self.connect() as conn:
+                conn.execute("INSERT INTO onliner_publication_locks(product_id,actor_id) VALUES('128',1)")
             old=[dict(pub.build_payload(dict(update,status='approved')),price='2100.00'),
                  pub.build_payload(dict(same,status='approved')),
                  dict(pub.build_payload(dict(jump,status='approved')),price='3000.00')]
@@ -359,7 +362,7 @@ class SupplierIndexPostgresTests(unittest.TestCase):
                  patch.object(auto.requests.Session,'patch') as patch_request:
                 result=auto.run(job,config)
                 patch_request.assert_not_called()
-            self.assertEqual((result['new'],result['update'],result['same'],result['skipped']),(1,1,1,2))
+            self.assertEqual((result['new'],result['update'],result['same'],result['skipped']),(1,1,1,3))
             with self.connect() as conn:
                 rows=conn.execute("SELECT * FROM onliner_publication_attempts ORDER BY id").fetchall()
                 self.assertEqual([x['product_id'] for x in rows],['123','124'])
@@ -381,3 +384,48 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             self.assertIsNone(auto.report_one())
             with self.assertRaises(ValueError):
                 auto.run(job,config)
+
+
+    def test_web_lock_manual_price_progress_and_new_sync(self):
+        from onliner import publication_webapp as web,publication as pub,store
+        from onliner.test_publication_webapp import item
+        from psycopg.types.json import Jsonb
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1}),patch.object(store,'launch_ids',return_value={1}):
+            store.init()
+            def insert(job,x):
+                with self.connect() as conn:
+                    return conn.execute("""INSERT INTO onliner_candidates(fingerprint,last_job_id,category,model,color,review_kind,status,catalog_lookup,pricing)
+                        VALUES (%s,%s,%s,%s,%s,'candidate','approved',%s,%s) RETURNING *""",
+                        (str(x['id']),job,x['category'],x['model'],x['color'],Jsonb(x['catalog_lookup']),Jsonb(x['pricing']))).fetchone()
+            with self.connect() as conn:
+                job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
+            row=insert(job,item(1,'123'));cid=row['id']
+            plans={str(cid):{'mode':'new','old':None}}
+            old_digest=pub.batch_digest([row],(0,0,0,0),plans)
+            with self.assertRaises(ValueError):web.set_price(1,job,cid,'500',None)
+            self.assertEqual(web.set_price(1,job,cid,'2013.47',None)['price'],'2013.47')
+            with self.assertRaises(ValueError):web.set_price(1,job,cid,'2020',None)
+            with self.assertRaises(ValueError):pub.enqueue_many([cid],1,old_digest,plans)
+            row=store.get_candidate(cid);self.assertEqual(str(row['manager_price_byn']),'2013.47')
+            digest=pub.batch_digest([row],(0,0,0,0),plans)
+            self.assertTrue(web.set_lock(1,job,cid,True)['locked'])
+            self.assertTrue(web.snapshot(1)['excluded'][0]['locked'])
+            with self.assertRaises(ValueError):pub.enqueue_many([cid],1,digest,plans)
+            self.assertFalse(web.set_lock(1,job,cid,False)['locked'])
+            batch=str(uuid.uuid4())
+            result=pub.enqueue_many([cid],1,digest,plans,batch_id=batch)
+            self.assertEqual(web.progress(1)['states'],{'queued':1})
+            self.assertEqual(web.progress(1)['active']['state'],'queued')
+            with self.assertRaises(ValueError):web.set_price(1,job,cid,'2020','2013.47')
+            self.assertEqual(web.set_lock(1,job,cid,True)['cancelled'],1)
+            self.assertEqual(web.journal(1,batch)['states'],{'blocked':1})
+            self.assertIsNone(web.progress(1)['active'])
+            with self.connect() as conn:
+                new_job=conn.execute("INSERT INTO onliner_jobs(state) VALUES ('completed') RETURNING id").fetchone()['id']
+                conn.execute('DELETE FROM onliner_candidates')
+            again=insert(new_job,item(2,'123'))
+            self.assertTrue(web.snapshot(1)['excluded'][0]['locked'])
+            with self.assertRaises(ValueError):web.set_lock(1,job,cid,False)
+            self.assertFalse(web.set_lock(1,new_job,again['id'],False)['locked'])
+            self.assertEqual(web.set_price(1,new_job,again['id'],'2021.99',None)['price'],'2021.99')
+            self.assertEqual(web.set_price(1,new_job,again['id'],None,'2021.99')['price'],'2000.00')

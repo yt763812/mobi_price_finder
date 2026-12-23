@@ -96,3 +96,21 @@ class PublicationWebTests(unittest.TestCase):
         for bad in (dict(x,status='needs_review'),dict(x,review_kind='uncertain'),dict(x,pricing=dict(x['pricing'],status='no_offer'))):
             self.assertIsNone(web.pending_view(bad,(0,0,0,0))['approval_digest'])
         self.assertNotEqual(v['approval_digest'],web.pending_view(dict(x,manager_price_byn='2100'),(0,0,0,0))['approval_digest'])
+
+
+    def test_lock_and_used_item_are_not_approvable(self):
+        x=dict(item(),status='pending',review_kind='candidate',publication_locked=True)
+        v=web.pending_view(x,(0,0,0,0))
+        self.assertTrue(v['locked'])
+        self.assertTrue(v['can_lock'])
+        self.assertIsNone(v['approval_digest'])
+        x=dict(item(),pricing=dict(item()['pricing'],original_name='iPhone 17 ASSISST'))
+        with self.assertRaisesRegex(ValueError,'assisst'):pub.build_payload(x)
+
+    def test_manual_price_exact(self):
+        x=dict(item(),manager_price_byn='2013.47')
+        v=web.item_view(x,(0,0,0,0))
+        self.assertEqual(v['price'],'2013.47')
+        self.assertEqual(v['manager_price'],'2013.47')
+        self.assertTrue(v['editable'])
+        self.assertFalse(web.item_view(dict(x,publication_state='queued'),(0,0,0,0))['editable'])

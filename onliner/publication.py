@@ -9,6 +9,7 @@ from uuid import UUID
 import requests
 from .publication_draft import final_price
 from . import exporter, catalog_lookup as cat, pricing
+from .product_identity import is_assisst
 
 log=logging.getLogger(__name__)
 
@@ -27,9 +28,21 @@ def is_iphone(item):
     lookup=item.get('catalog_lookup') or {}
     return str(lookup.get('manufacturer_name','')).lower()=='apple' and str(lookup.get('section_id'))=='181' and bool(re.search(r'\biphone\b',str(item.get('model','')),re.I))
 
+def used_item(item):
+    lookup=item.get('catalog_lookup') or {};p=item.get('pricing') or {}
+    return is_assisst(item.get('model'),item.get('color'),lookup.get('title'),p.get('original_name'))
+
+def is_locked(conn,pid):
+    return bool(conn.execute('SELECT 1 FROM onliner_publication_locks WHERE product_id=%s',(str(pid),)).fetchone())
+
+def ensure_unlocked(conn,pid):
+    if is_locked(conn,pid):raise ValueError('Позиция заблокирована замком.')
+
 def build_payload(item, discounts=None):
     if not item or item.get('status')!='approved' or not is_iphone(item):
         raise ValueError('Публикация доступна только для согласованного iPhone.')
+    if used_item(item):raise ValueError('Б/у (assisst) не публикуется.')
+    if item.get('publication_locked'):raise ValueError('Позиция заблокирована замком.')
     lookup=item.get('catalog_lookup') or {}; p=item.get('pricing') or {}
     pid=str(lookup.get('product_id') or '')
     if lookup.get('status')!='exact' or p.get('status')!='ok' or not pid.isdigit() or int(pid)<=0 or not lookup.get('title'):
@@ -51,6 +64,9 @@ def payload_matches(item,payload):
     except (ValueError,TypeError,ArithmeticError,KeyError):return False
 
 def init_publication(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_locks (
+        product_id TEXT PRIMARY KEY, actor_id BIGINT NOT NULL,
+        locked_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_attempts (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         product_id TEXT NOT NULL, candidate_id BIGINT NOT NULL,
@@ -84,7 +100,8 @@ def publication_snapshot():
         result={'job':job,'eligible':[],'excluded':[],'pending':0,'pending_items':[],'approved':0,'other_approved':0}
         if not job or job['state']!='completed':return result
         rows=conn.execute("""SELECT c.*, a.state AS publication_state,
-            a.import_id AS publication_import_id, a.detail AS publication_detail
+            a.import_id AS publication_import_id, a.detail AS publication_detail,
+            (l.product_id IS NOT NULL) AS publication_locked
             FROM onliner_candidates c
             LEFT JOIN LATERAL (
                 SELECT * FROM onliner_publication_attempts a
@@ -93,8 +110,10 @@ def publication_snapshot():
                      OR (a.job_id=c.last_job_id AND a.state<>'blocked'))
                 ORDER BY a.id DESC LIMIT 1
             ) a ON TRUE
+            LEFT JOIN onliner_publication_locks l ON l.product_id=c.catalog_lookup->>'product_id'
             WHERE c.last_job_id=%s ORDER BY c.id""",(job['id'],)).fetchall()
         for item in rows:
+            if used_item(item):continue
             if not is_iphone(item):
                 if item['status']=='approved':result['other_approved']+=1
                 continue
@@ -160,6 +179,7 @@ def enqueue_many(cids,actor,expected_digest=None,plans=None,*,batch_id=None):
             plan=plans[str(item['id'])]
             if plan['mode'] not in ('new','update'):raise ValueError('Позиция не требует отправки.')
             pid=str(payload['productId'])
+            ensure_unlocked(conn,pid)
             if conn.execute("""SELECT id FROM onliner_publication_attempts WHERE product_id=%s
                 AND (state IN ('queued','checking','sending','accepted','uncertain')
                 OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job['id'])).fetchone():
@@ -434,13 +454,18 @@ def poll_one():
         finish(rid,row['state'],'Проверка импорта: '+detail,iid)
     return True
 
+def update_stage(rid,detail):
+    from .store import connect
+    with connect() as conn:
+        conn.execute("UPDATE onliner_publication_attempts SET detail=%s,updated_at=now() WHERE id=%s AND state='checking'",(detail,rid))
+
 def process_one():
     from . import store
     # Serialize active imports. review_required means the import reached STATUS_OK;
     # its unique product ID remains reserved, but unrelated new IDs may proceed.
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
-        row=conn.execute("""UPDATE onliner_publication_attempts SET state='checking',updated_at=now()
+        row=conn.execute("""UPDATE onliner_publication_attempts SET state='checking',detail='Проверка настроек и согласованной позиции',updated_at=now()
             WHERE id=(SELECT id FROM onliner_publication_attempts WHERE state='queued'
                 AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain'))
                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
@@ -448,6 +473,8 @@ def process_one():
     if not row:return False
     rid=row['id']; payload=row['payload']; sending=False; stage='Настройки Worker'
     try:
+        with store.connect() as conn:
+            ensure_unlocked(conn,row['product_id'])
         mode=publication_mode()
         if mode=='off':
             raise ValueError('ONLINER_PUBLISH_ENABLED должен быть 1 в Worker.')
@@ -463,6 +490,7 @@ def process_one():
         if not job or job['state']!='completed' or job['id']!=row['job_id'] or not payload_matches(item,payload):
             raise ValueError('Сверка или согласованные данные изменились.')
         stage='Проверка закупки и курса БСБ'
+        update_stage(rid,stage)
         automatic=row.get('autopilot_revision') is not None
         if automatic:
             from .autopilot import check_consent
@@ -473,6 +501,7 @@ def process_one():
             verify_purchase(item,payload)
         with requests.Session() as session:
             stage='OAuth Onlíner'
+            update_stage(rid,'Проверка карточки Onlíner')
             authorize(session)
             catalog=cat.Catalog(session)
             lookup=item['catalog_lookup']
@@ -487,6 +516,7 @@ def process_one():
                 raise ValueError('Карточка официального каталога изменилась.')
             payload=dict(payload,category=section)
             stage='Повторная проверка действующего прайса'
+            update_stage(rid,stage)
             plan=offer_plan(read_positions(session),read_positions(session,181),payload)
             if plan['old']!=row['previous_offer']:
                 raise ValueError('Действующее предложение изменилось после подтверждения. Проверь заново.')
@@ -498,17 +528,19 @@ def process_one():
                 payload=dict(plan['old'],price=payload['price'],pricePromo=payload['pricePromo'])
             with store.connect() as conn:
                 from psycopg.types.json import Jsonb
+                # Linearize both manual locks and autopilot consent against
+                # the durable send boundary. A sending request cannot be recalled.
+                conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+                ensure_unlocked(conn,row['product_id'])
+                current=conn.execute('SELECT state FROM onliner_publication_attempts WHERE id=%s',(rid,)).fetchone()
+                fresh=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(row['candidate_id'],)).fetchone()
+                if not current or current['state']!='checking' or not fresh or not payload_matches(fresh,row['payload']):
+                    raise ValueError('Согласованные данные или очередь изменились')
                 if automatic:
-                    # Linearize revocation against the final send boundary;
-                    # an already-sending request cannot be recalled.
-                    conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
-                    fresh=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(row['candidate_id'],)).fetchone()
                     check_consent(conn,row,fresh)
-                    if not fresh or not payload_matches(fresh,row['payload']):
-                        raise ValueError('Согласованные данные изменились')
                 # Durable state before network call: never replay ambiguous PATCH.
                 conn.execute("""UPDATE onliner_publication_attempts SET sent_payload=%s,state='sending',
-                    detail='PATCH starting; no automatic retry',updated_at=now() WHERE id=%s""",(Jsonb(payload),rid))
+                    detail='Отправка PATCH в Onlíner; без автоматического повтора',updated_at=now() WHERE id=%s""",(Jsonb(payload),rid))
             stage='PATCH /pricelists'
             sending=True
             response=session.patch(exporter.API_BASE+'/pricelists',json=[payload],headers={'Content-Type':'application/json'},timeout=(10,60))

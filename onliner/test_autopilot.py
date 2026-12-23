@@ -19,7 +19,7 @@ class AutopilotTests(unittest.TestCase):
         self.assertEqual(row['status'],'pending')
         for change in ({'review_kind':'uncertain'},{'status':'rejected'},
                        {'status':'approved'},{'manager_price_byn':'1999.00'},
-                       {'assortment_priority':'old_review'},
+                       {'assortment_priority':'old_review'},{'publication_locked':True},
                        {'model':'Apple iPhone 13'},
                        {'model':'Apple iPad'}):
             with self.assertRaises(ValueError):

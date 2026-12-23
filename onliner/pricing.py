@@ -1,5 +1,5 @@
 """Read-only, conservative procurement recommendation; no publishing."""
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 from collections import defaultdict, Counter
 import re
 from functools import lru_cache
@@ -33,6 +33,7 @@ def markup(usd):
     return D('.20') if usd<=200 else D('.13') if usd<=400 else D('.10') if usd<800 else D('.08')
 
 def purchase(offer,rate):
+    if identity.is_assisst(offer.get('original_name'),offer.get('condition_tags')):return None
     rate=positive(rate)
     raw=positive(offer.get('price'))
     currency=str(offer.get('currency') or '').upper()
@@ -70,8 +71,9 @@ def quote(p,section_id,rate):
     sale=base/(1-k-ACQUIRING)
     if cap and sale*k>cap:
         sale=(base+cap)/(1-ACQUIRING)
-    sale=sale.quantize(CENT,rounding=ROUND_CEILING)
+    sale=(sale/D(10)).to_integral_value(rounding=ROUND_FLOOR)*D(10)
     commission=min(sale*k,cap) if cap else sale*k
+    if sale<=0 or sale-commission-sale*ACQUIRING<cost:return None
     return dict(status='ok',supplier_name=p['supplier_name'],supplier_id=p['supplier_id'],
         original_name=p['original_name'],delivery_workdays=p['delivery_workdays'],
         currency=p['currency'],raw=money(p['raw']),tax=p['tax'],raw_byn=money(p['raw_byn']),
@@ -111,6 +113,7 @@ def _color_candidates(model,color,kind,supplier_radio):
 
 def supplier_attrs(name,model,color,kind):
     """Use full model identity, not the broad availability key, for a price."""
+    if identity.is_assisst(name,model,color):return None
     name=identity.normalize_device_name(name,kind)
     p=_parse_cached(name)
     if p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
@@ -159,6 +162,7 @@ def supplier_attrs(name,model,color,kind):
 
 def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     from .learning import aliases_for
+    if identity.is_assisst(row.get('original_name'),row.get('condition_tags'),model,color,lookup.get('title')):return 'б/у (assisst)'
     aliases=aliases_for(learned,lookup,category,model,color,row.get('supplier_id')) if learned else ()
     # Only replace an explicitly recognized color token, never bypass validation.
     if aliases:
@@ -306,7 +310,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
                 if combined:
                     target=av.candidate_key(row[1],row[2])
                     if target:targets.add(av._freeze(target))
-                if lookup.get('status')=='exact':
+                if lookup.get('status')=='exact' and not identity.is_assisst(row[1],row[2],lookup.get('title')):
                     rows.append(row)
                     lookups.append(lookup)
                     results[id(row)]={'status':'no_offer'}
@@ -453,7 +457,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
     index_stats=discovery.finish()
     for i,p in best.items():
         row=rows[i]
-        results[id(row)]=quote(p,lookups[i]['section_id'],rate)
+        results[id(row)]=quote(p,lookups[i]['section_id'],rate) or {'status':'no_offer'}
     for i,row in enumerate(rows):
         result=results[id(row)]
         if result['status'] in ('no_tariff','no_rate'):continue
