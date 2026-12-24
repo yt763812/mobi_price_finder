@@ -90,7 +90,7 @@ def item_view(item,discounts,reason=None):
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
                 competitor=competitor_view(item),locked=bool(item.get('publication_locked')),
                 can_lock=bool(confirmed_pid(item)),editable=price_editable(item),
-                manager_price=number(item.get('manager_price_byn')),publication_state=item.get('publication_state'),publication_detail=item.get('publication_detail'))
+                manager_price=number(item.get('manager_price_byn')),price_fixed=bool(item.get('price_fixed')),publication_state=item.get('publication_state'),publication_detail=item.get('publication_detail'))
 
 def approval_check(item,discounts):
     """Mass approval is for ready candidates only, not the uncertain group."""
@@ -191,11 +191,13 @@ def set_lock(actor,job_id,cid,locked):
     invalidate_previews(job_id,cid)
     return dict(locked=locked,cancelled=cancelled,active=active['state'] if active else None)
 
-def set_price(actor,job_id,cid,value,expected):
+def set_price(actor,job_id,cid,value,expected,fixed=None):
     require(actor)
     if value is not None and not isinstance(value,str):raise ValueError('Некорректная цена.')
     if expected is not None and not isinstance(expected,str):raise ValueError('Некорректная исходная цена.')
     price=parse_price(value) if value is not None else None
+    if fixed is not None and type(fixed) is not bool:raise ValueError('Некорректная фиксация цены.')
+    if fixed and price is None:raise ValueError('Укажи фиксированную цену.')
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
         row=current_candidate(conn,job_id,cid);pid=confirmed_pid(row)
@@ -205,13 +207,23 @@ def set_price(actor,job_id,cid,value,expected):
         if conn.execute("""SELECT 1 FROM onliner_publication_attempts WHERE product_id=%s AND
             (state IN ('queued','checking','sending','accepted','uncertain') OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job_id)).fetchone():
             raise ValueError('Для товара уже есть отправка. Сначала останови неотправленную позицию замком.')
+        keep_fixed=bool(row.get('price_fixed')) if fixed is None and price is not None else bool(fixed)
+        if keep_fixed and price is None:raise ValueError('Укажи фиксированную цену.')
+        pub.ensure_unique(conn,job_id,pid)
         changed=dict(row,status='approved',manager_price_byn=price)
         payload=pub.build_payload(changed,promo.get_settings(conn),quote_only=True)
         if not margin_ok(changed,payload):raise ValueError('Итоговая цена ниже закупки с комиссиями.')
-        conn.execute("""UPDATE onliner_candidates SET manager_price_byn=%s,manager_price_by=%s,manager_price_at=now()
-            WHERE id=%s""",(price,actor,cid))
+        if keep_fixed:
+            conn.execute("""INSERT INTO onliner_fixed_prices(product_id,price,actor_id) VALUES (%s,%s,%s)
+                ON CONFLICT(product_id) DO UPDATE SET price=EXCLUDED.price,actor_id=EXCLUDED.actor_id,updated_at=now()""",(pid,price,actor))
+        else:
+            conn.execute('DELETE FROM onliner_fixed_prices WHERE product_id=%s',(pid,))
+        conn.execute("""INSERT INTO onliner_fixed_price_log(product_id,old_price,new_price,fixed,actor_id)
+            VALUES (%s,%s,%s,%s,%s)""",(pid,row.get('manager_price_byn'),price,keep_fixed,actor))
+        conn.execute("""UPDATE onliner_candidates SET manager_price_byn=%s,manager_price_by=%s,manager_price_at=now(),price_fixed=%s
+            WHERE id=%s""",(price,actor,keep_fixed,cid))
     invalidate_previews(job_id,cid)
-    return dict(price=payload['price'],manager_price=number(price),promo=payload['pricePromo'])
+    return dict(price=payload['price'],manager_price=number(price),price_fixed=keep_fixed,promo=payload['pricePromo'])
 
 def set_profile(actor,job_id,cid,value,targets=None):
     """Save confirmed per-product profiles; brand/supplier templates only suggest data."""
@@ -406,7 +418,7 @@ def dispatch(path,data,uid):
     if path=='/api/publication/run':return launch_sync(actor)
     if path=='/api/publication/list':return snapshot(actor)
     if path=='/api/publication/lock':return set_lock(actor,data.get('job_id'),data.get('id'),data.get('locked'))
-    if path=='/api/publication/price':return set_price(actor,data.get('job_id'),data.get('id'),data.get('price'),data.get('expected'))
+    if path=='/api/publication/price':return set_price(actor,data.get('job_id'),data.get('id'),data.get('price'),data.get('expected'),data.get('fixed'))
     if path=='/api/publication/progress':return progress(actor)
     if path=='/api/publication/approve':return approve_selected(actor,data.get('job_id'),data.get('entries'))
     if path=='/api/publication/competitor':return competitor_page(actor,data.get('job_id'),data.get('ids'))

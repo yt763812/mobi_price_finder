@@ -70,6 +70,7 @@ def init():
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_byn NUMERIC(16,2)")
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_by BIGINT")
         conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS manager_price_at TIMESTAMPTZ")
+        conn.execute("ALTER TABLE onliner_candidates ADD COLUMN IF NOT EXISTS price_fixed BOOLEAN NOT NULL DEFAULT FALSE")
 
 
 def init_learning(conn):
@@ -264,6 +265,12 @@ def complete(job_id, sheets, stats, parser_stats):
                      'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal'),Jsonb(new_lookup),Jsonb(new_pricing)))
                 if kind == 'candidate': pending += 1
                 else: review += 1
+        # Reapply persistent product-level prices only to exact catalog matches.
+        conn.execute("""UPDATE onliner_candidates c SET manager_price_byn=f.price,
+            manager_price_by=f.actor_id,manager_price_at=f.updated_at,price_fixed=TRUE
+            FROM onliner_fixed_prices f WHERE c.last_job_id=%s
+            AND c.catalog_lookup->>'status'='exact'
+            AND c.catalog_lookup->>'product_id'=f.product_id""",(job_id,))
         summary = dict(stats)
         summary.update({'candidate_rows': pending, 'uncertain_rows':review, 'parser':parser_stats})
         conn.execute("UPDATE onliner_jobs SET state='completed',stage='done',finished_at=now(),summary=%s WHERE id=%s",(Jsonb(summary),job_id))
@@ -331,6 +338,7 @@ def set_manager_price(candidate_id,actor_id,value):
     with connect() as conn:
         row=conn.execute('SELECT * FROM onliner_candidates WHERE id=%s FOR UPDATE',(candidate_id,)).fetchone()
         if not row or row['status'] not in ('pending','needs_review'):return 'missing'
+        if row.get('price_fixed'):return 'unresolved'
         lookup=row.get('catalog_lookup') or {}
         p=row.get('pricing') or {}
         if lookup.get('status')!='exact' or p.get('status')!='ok' or (str(lookup.get('manufacturer_name','')).lower()!='apple' and lookup.get('publication_intent') not in ('new','update')):return 'unresolved'

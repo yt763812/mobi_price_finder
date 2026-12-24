@@ -77,7 +77,7 @@ function refreshModels(){
 }
 function filter(reset=true){
  if(reset)page=0;const q=$('search').value.toLocaleLowerCase().trim(),model=$('model').value,excluded=$('status').value==='excluded';
- const rows=$('status').value==='all'?allItems():$('status').value==='profiles'?allItems().filter(x=>x.can_profile&&!x.profile):$('status').value==='locked'?[...(snapshot?.excluded||[]),...(snapshot?.pending_items||[])].filter(x=>x.locked):excluded?snapshot?.excluded||[]:$('status').value==='pending'?snapshot?.pending_items||[]:snapshot?.eligible||[];
+ const rows=$('status').value==='fixed'?allItems().filter(x=>x.price_fixed):$('status').value==='all'?allItems():$('status').value==='profiles'?allItems().filter(x=>x.can_profile&&!x.profile):$('status').value==='locked'?[...(snapshot?.excluded||[]),...(snapshot?.pending_items||[])].filter(x=>x.locked):excluded?snapshot?.excluded||[]:$('status').value==='pending'?snapshot?.pending_items||[]:snapshot?.eligible||[];
  const base=rows.filter(x=>(!$('brand').value||x.brand===$('brand').value)&&(!$('kind').value||x.intent===$('kind').value)&&(!model||modelFamily(x.model)===model)&&(!q||[x.model,x.color,x.pid,x.product_id,x.offer_id,x.title,x.supplier,x.brand,x.category].join(' ').toLocaleLowerCase().includes(q)));
  const counts={found:0,not_found:0,unknown:0};
  for(const x of base)counts[x.catalog_presence in counts?x.catalog_presence:'unknown']++;
@@ -129,17 +129,18 @@ function itemActions(root,item){
  }
  if(item.editable){
   const form=el('div',null,'price-editor'),label=el('label','Своя цена, BYN','muted'),input=el('input');input.type='text';input.inputMode='decimal';input.value=item.manager_price??'';input.placeholder=item.recommended??'Цена';input.setAttribute('aria-label','Своя цена '+item.model+' '+item.color);
+  const fix=el('input');fix.type='checkbox';fix.checked=!!item.price_fixed;const fixLabel=el('label',' Зафиксировать цену между сверками');fixLabel.prepend(fix);
   const save=el('button','Сохранить цену');save.type='button';
   const reset=el('button','Сбросить');reset.type='button';
   const savePrice=value=>work(async()=>{
    if(value!==null&&!/^\d{1,10}(?:[.,]\d{1,2})?$/.test(value))throw new Error('Введи цену BYN, максимум два знака после запятой.');
    if(!window.confirm(value===null?'Вернуть рекомендованную цену '+item.recommended+' BYN?':'Подтвердить свою цену '+value+' BYN? Публикации пока не будет.'))return;
-   const r=await api('price',{job_id:snapshot.job.id,id:item.id,price:value,expected:item.manager_price});
+   const r=await api('price',{job_id:snapshot.job.id,id:item.id,price:value,expected:item.manager_price,fixed:value!==null&&fix.checked});
    await reloadAfterEdit(item.id);
    notify('Цена сохранена: '+r.price+' BYN. '+(r.manager_price===null?'Рекомендованная цена восстановлена.':'Нужно отдельно подтвердить публикацию.'));
   });
   save.onclick=()=>savePrice(input.value.trim());reset.onclick=()=>savePrice(null);
-  label.append(input);form.append(label,save);if(item.manager_price!==null)form.append(reset);actions.append(form);
+  label.append(input);form.append(label,fixLabel,save);if(item.manager_price!==null)form.append(reset);actions.append(form);
  }
  if(item.locked)actions.append(el('p','Замок включён: публикация запрещена.','muted'));
  if(actions.childElementCount)root.append(actions);
@@ -153,6 +154,16 @@ async function reloadAfterEdit(cid){
  selected=new Set((all||[]).filter(x=>x.id!==cid&&oldSelected.has(x.id)&&selectable(x)).map(x=>x.id));
  renderList();
 }
+function priceChanges(root,item){
+ if(item.price_fixed)root.append(el('p','🔒 Цена зафиксирована между сверками','tag'));
+ for(const [label,oldValue,newValue] of [['Цена',item.old_price,item.price],['Промокод',item.old_promo,item.promo]]){
+  if(oldValue==null||newValue==null||oldValue===''||newValue==='')continue;
+  const old=Number(oldValue),next=Number(newValue),delta=next-old;
+  if(!Number.isFinite(old)||!Number.isFinite(next)||Math.abs(delta)<.005)continue;
+  const sign=delta>0?'+':'';
+  root.append(el('p',label+': '+old.toFixed(2)+' → '+next.toFixed(2)+' BYN ('+sign+delta.toFixed(2)+' BYN'+(old>0?', '+sign+(delta/old*100).toFixed(2)+'%':'')+')',delta>0?'higher':'lower'));
+ }
+}
 function renderList(){
  const root=$('items');root.replaceChildren();if(!filtered.length)root.append(el('p','Нет подходящих позиций.','muted'));
  const excluded=$('status').value==='excluded';
@@ -162,7 +173,7 @@ function renderList(){
   content.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(item.brand||'—'),'muted'));content.append(el('p',({found:'Карточка Onlíner найдена',not_found:'Карточка Onlíner не найдена',unknown:'Карточка требует проверки'}[item.catalog_presence]||'Карточка требует проверки'),'muted'));supplierInfo(content,item);cardStatus(content,item);
   if(item.intent)content.append(el('span',item.intent==='update'?(Number(item.old_price)===Number(item.price)&&Number(item.old_promo||0)===Number(item.promo||0)?'Цена без изменений':'Обновление цены'):'Новое предложение','tag'));
   money(content,[['На Onlíner сейчас',item.old_price],['Закупка',item.cost],['Рекомендовано',item.recommended],['НВ Техно',item.competitor?.price],[item.manager_price!=null?'Своя цена':'Итоговая цена',item.price],['Промо',item.promo]]);
-  competitorNote(content,item);itemActions(content,item);
+  priceChanges(content,item);competitorNote(content,item);itemActions(content,item);
   if(item.review_reason)content.append(el('p',item.review_reason,'muted'));if(item.reason)content.append(el('p',item.reason,'error'));main.append(content);row.append(main);root.append(row)
  }
  $('page').textContent=(filtered.length?page+1:0)+' / '+Math.ceil(filtered.length/PAGE);selection()
@@ -188,7 +199,7 @@ function renderPreview(){
   const n=el('div',null,'record');n.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(modes[item.mode]||item.mode),'tag'));
   supplierInfo(n,item);
   money(n,[['Рекомендовано',item.recommended],['НВ Техно',item.competitor?.price],['Закупка',item.cost],['Старая цена',item.old_price],['Новая цена',item.price],['Старое промо',item.old_promo],['Новое промо',item.promo]]);
-  competitorNote(n,item);
+  priceChanges(n,item);competitorNote(n,item);
   if(item.mode==='new'&&item.profile){
    const details=el('details');details.append(el('summary','Реквизиты этого товара'));
    for(const [k,v] of Object.entries(item.profile))details.append(el('p',({producer:'Изготовитель',importer:'Импортёр',serviceCenters:'Сервисные центры',warranty:'Гарантия (мес.)',deliveryTownTime:'Минск (дн.)',deliveryCountryTime:'РБ (дн.)',termHalva:'Халва (мес.)',comment:'Комментарий',currency:'Валюта',isCashless:'Безналичный расчёт',hasOnlinerPrime:'Onliner Prime',inStock:'В наличии',pricePromo:'Промо по умолчанию'}[k]||k)+': '+v,'muted'));

@@ -87,6 +87,7 @@ def build_payload(item, discounts=None, *, quote_only=False):
     if not is_iphone(item):
         if section_id(item) not in pricing.TARIFFS or not lookup.get('manufacturer_id') or not lookup.get('manufacturer_name'):
             raise ValueError('Не подтверждены тариф или производитель.')
+    if not margin_valid(item,final_price(item)):raise ValueError('Цена ниже закупки с комиссиями.')
     from .promo import promo_quote
     promo=promo_quote(item,discounts)
     if promo['blocked']:raise ValueError('Промоцена убыточна или не рассчитана: '+str(pid))
@@ -113,6 +114,13 @@ def profile_scope(item):
     return scope if all(x.isdigit() and int(x)>0 for x in scope) else None
 
 def init_publication(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_fixed_prices (
+        product_id TEXT PRIMARY KEY, price NUMERIC(16,2) NOT NULL CHECK(price>0),
+        actor_id BIGINT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_fixed_price_log (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, product_id TEXT NOT NULL,
+        old_price NUMERIC(16,2), new_price NUMERIC(16,2), fixed BOOLEAN NOT NULL,
+        actor_id BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_locks (
         product_id TEXT PRIMARY KEY, actor_id BIGINT NOT NULL,
         locked_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
