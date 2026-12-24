@@ -32,6 +32,7 @@ def run(categories, max_pages=50, report=None):
         return run_full_store(max_pages=max_pages, report=report)
     import psycopg
     from scrapers.core import PublicFetcher
+    from mts_store_audit_v4 import RetryingFetcher
     from scrapers.mts_catalog import crawl_mts_catalog
     from scrapers.shops import SHOPS
     from scrapers.storage import init, save_observations
@@ -41,8 +42,13 @@ def run(categories, max_pages=50, report=None):
         raise RuntimeError('DATABASE_URL is not configured')
     shop = SHOPS['mts']
     delay = float(os.getenv('SCRAPER_DELAY_SECONDS', '2'))
-    fetcher = PublicFetcher(shop.domain, delay=delay,
-                            user_agent=os.getenv('SCRAPER_USER_AGENT', 'MobiPriceFinder/0.1'))
+    base_fetcher = PublicFetcher(shop.domain, delay=delay,
+                                 user_agent=os.getenv('SCRAPER_USER_AGENT', 'MobiPriceFinder/0.1'))
+    # Retry transient transport failures and empty/verification soft-200 responses
+    # in the regular five-category worker as well as the opt-in full-store worker.
+    fetcher = RetryingFetcher(base_fetcher,
+                              retries=int(os.getenv('MTS_FETCH_RETRIES', '3')),
+                              backoff=float(os.getenv('MTS_FETCH_BACKOFF', '2')))
     def emit(message):
         print(message, flush=True)
         if report:
