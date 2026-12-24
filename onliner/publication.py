@@ -137,6 +137,7 @@ def init_publication(conn):
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS previous_offer JSONB')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS sent_payload JSONB')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS batch_id UUID')
+    conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS patch_size INTEGER')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS autopilot_revision BIGINT')
     conn.execute('ALTER TABLE onliner_publication_attempts ADD COLUMN IF NOT EXISTS section_id INTEGER NOT NULL DEFAULT 181')
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_profiles (
@@ -230,7 +231,9 @@ def batch_digest(items, discounts=None, plans=None):
     data=[(str(x['id']),x.get('last_job_id'),x.get('model'),x.get('color'),x.get('category'),{k:v for k,v in (x.get('pricing') or {}).items() if k!='competitor'},build_payload(x,discounts),None if plans is None else plans[str(x['id'])]) for x in sorted(items,key=lambda x:x['id'])]
     return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
 
-def enqueue_many(cids,actor,expected_digest=None,plans=None,*,batch_id=None):
+def enqueue_many(cids,actor,expected_digest=None,plans=None,*,batch_id=None,patch_size=None):
+    if patch_size is not None and (type(patch_size) is not int or patch_size not in (1,10,20,30,50)):
+        raise ValueError('Недопустимый размер пакета.')
     from . import store
     from psycopg.types.json import Jsonb
     if actor not in store.approval_ids():raise ValueError('Нет доступа.')
@@ -263,9 +266,9 @@ def enqueue_many(cids,actor,expected_digest=None,plans=None,*,batch_id=None):
                 AND (state IN ('queued','checking','sending','accepted','uncertain')
                 OR (job_id=%s AND state<>'blocked')) LIMIT 1""",(pid,job['id'])).fetchone():
                 raise ValueError('Для productId '+pid+' уже есть активная отправка или публикация этой сверки.')
-            row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,previous_offer,detail,batch_id,section_id)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                (pid,item['id'],job['id'],actor,Jsonb(payload),Jsonb(plan['old']),plan['mode'],batch_id,section_id(item))).fetchone()
+            row=conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,previous_offer,detail,batch_id,section_id,patch_size)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (pid,item['id'],job['id'],actor,Jsonb(payload),Jsonb(plan['old']),plan['mode'],batch_id,section_id(item),patch_size)).fetchone()
             ids.append(row['id'])
         return ids
 
@@ -617,7 +620,7 @@ def claim_batch():
         if conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain') LIMIT 1").fetchone():return []
         first=conn.execute("SELECT * FROM onliner_publication_attempts WHERE state='queued' ORDER BY id LIMIT 1 FOR UPDATE").fetchone()
         if not first:return []
-        limit=batch_limit() if publication_mode()=='iphone' and first.get('batch_id') and first.get('autopilot_revision') is None else 1
+        limit=(first.get('patch_size') or batch_limit()) if publication_mode()=='iphone' and first.get('batch_id') and first.get('autopilot_revision') is None else 1
         ids=[first['id']]
         if limit>1:
             ids=[x['id'] for x in conn.execute("""SELECT id FROM onliner_publication_attempts WHERE state='queued'

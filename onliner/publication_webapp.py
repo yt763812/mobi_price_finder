@@ -351,9 +351,9 @@ def preview(actor,job_id,cids):
         return dict(job_id=job_id,rows=rows,token=token,count=len(send),ttl=TTL,profile=pub.PROFILE if any(r['mode']=='new' and pub.is_iphone(x) for r,x in zip(rows,items)) else None)
     finally:_slots.release()
 
-def confirm(actor,token):
+def confirm(actor,token,patch_size=None):
     require(actor);v=consume(actor,token);batch=str(uuid4())
-    attempts=pub.enqueue_many(v['ids'],actor,v['digest'],v['plans'],batch_id=batch)
+    attempts=pub.enqueue_many(v['ids'],actor,v['digest'],v['plans'],batch_id=batch,patch_size=patch_size)
     return dict(batch_id=batch,count=len(attempts),attempt_ids=attempts)
 
 def journal(actor,batch=None,offset=0):
@@ -423,7 +423,7 @@ def dispatch(path,data,uid):
     if path=='/api/publication/approve':return approve_selected(actor,data.get('job_id'),data.get('entries'))
     if path=='/api/publication/competitor':return competitor_page(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/preview':return preview(actor,data.get('job_id'),data.get('ids'))
-    if path=='/api/publication/confirm':return confirm(actor,data.get('token'))
+    if path=='/api/publication/confirm':return confirm(actor,data.get('token'),data.get('patch_size'))
     if path=='/api/publication/journal':return journal(actor,data.get('batch_id'),data.get('offset',0))
     if path=='/api/publication/cancel':return cancel(actor,data.get('batch_id'))
     raise ValueError('Неизвестное действие.')
