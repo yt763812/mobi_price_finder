@@ -1,4 +1,4 @@
-"""User-supplied mobile-phone profile templates; require confirmation per supplier/product."""
+"""User-supplied brand profile templates across product categories."""
 PROFILES = {
     "xiaomi": {
         "producer": "Сяоми Корпорэйшин, Вангинг Вест Роуд, Чаойанг Дистрикт, А 50-1, Стоун Уолд Билдинг, Блок А, Китай / Xiaomi Corporation. Wangjing West Road, Chaoyang District, A 50 -1 volumes Stone World Building 12, Block A, China",
@@ -64,7 +64,5 @@ PROFILES = {
 
 def suggested_profile(item):
     lookup = item.get('catalog_lookup') or {}
-    if str(lookup.get('section_id')) != '181':
-        return None
     profile = PROFILES.get(str(lookup.get('manufacturer_name') or '').strip().casefold())
     return dict(profile) if profile else None
