@@ -267,9 +267,10 @@ def main():
         if not job:
             # Historical read-only import checks must not starve queued manual sends.
             try:
+                diagnostic=publication.diagnostic_one()
                 sent=publication.process_one()
                 polled=publication.poll_one()
-                if not sent and not polled:time.sleep(5)
+                if not sent and not polled and not diagnostic:time.sleep(5)
             except Exception:
                 log.exception('Publication queue iteration failed')
                 time.sleep(5)

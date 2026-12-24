@@ -117,6 +117,9 @@ def profile_scope(item):
     return scope if all(x.isdigit() and int(x)>0 for x in scope) else None
 
 def init_publication(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_api_diagnostic (
+        id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), result JSONB)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_heartbeat (
         id INTEGER PRIMARY KEY CHECK(id=1), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_fixed_prices (
@@ -756,4 +759,52 @@ def process_one():
         log.warning('Publication package failed: count=%s type=%s',len(rows),type(exc).__name__)
         if network_started:update_outcomes([(r['id'],'uncertain',detail+'; автоматический повтор запрещён',None) for r,_ in send])
         else:update_outcomes([(r['id'],'blocked','Ошибка до отправки: '+detail,None) for r in rows])
+    return True
+
+def diagnostic_request(start=False):
+    from .store import connect
+    with connect() as conn:
+        if start:
+            conn.execute("""INSERT INTO onliner_api_diagnostic(id,state) VALUES(1,'queued')
+                ON CONFLICT(id) DO UPDATE SET state='queued',updated_at=now(),result=NULL
+                WHERE onliner_api_diagnostic.state NOT IN ('queued','running')
+                   OR onliner_api_diagnostic.updated_at<now()-interval '10 minutes'""")
+        row=conn.execute("SELECT state,result,updated_at::text AS updated_at FROM onliner_api_diagnostic WHERE id=1").fetchone()
+        return dict(row) if row else {'state':'idle'}
+
+def diagnostic_one():
+    from .store import connect
+    from psycopg.types.json import Jsonb
+    with connect() as conn:
+        row=conn.execute("""UPDATE onliner_api_diagnostic SET state='running',updated_at=now()
+            WHERE id=1 AND state='queued' RETURNING updated_at""").fetchone()
+    if not row:return False
+    results=[]
+    for i in range(3):
+        with requests.Session() as session:
+            started=time.monotonic()
+            try:
+                # Single request per sample, so retries cannot mask intermittent failures.
+                response=session.post(exporter.TOKEN_URL,
+                    auth=(os.environ['ONLINER_CLIENT_ID'].strip(),os.environ['ONLINER_CLIENT_SECRET'].strip()),
+                    data={'grant_type':'client_credentials'},timeout=(10,20))
+                response.raise_for_status()
+                token=response.json()['access_token']
+                if not isinstance(token,str) or not token:raise ValueError()
+                results.append(dict(stage=f'OAuth #{i+1}',ok=True,seconds=round(time.monotonic()-started,2)))
+            except Exception as exc:
+                results.append(dict(stage=f'OAuth #{i+1}',ok=False,seconds=round(time.monotonic()-started,2),error=type(exc).__name__,http=getattr(getattr(exc,'response',None),'status_code',None)))
+                continue
+            started=time.monotonic()
+            try:
+                response=session.get(exporter.API_BASE+'/positions',headers={'Authorization':'Bearer '+token},timeout=(10,20))
+                response.raise_for_status()
+                data=response.json()
+                if not isinstance(data,(list,dict)):raise ValueError()
+                results.append(dict(stage=f'GET прайс #{i+1}',ok=True,seconds=round(time.monotonic()-started,2)))
+            except Exception as exc:
+                results.append(dict(stage=f'GET прайс #{i+1}',ok=False,seconds=round(time.monotonic()-started,2),error=type(exc).__name__,http=getattr(getattr(exc,'response',None),'status_code',None)))
+    with connect() as conn:
+        conn.execute("""UPDATE onliner_api_diagnostic SET state='done',result=%s,updated_at=now()
+            WHERE id=1 AND state='running' AND updated_at=%s""",(Jsonb(results),row['updated_at']))
     return True

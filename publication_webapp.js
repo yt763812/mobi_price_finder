@@ -345,3 +345,12 @@ async function tick(){
 setInterval(tick,5000);
 tg?.ready();tg?.expand();work(loadList).then(tick);
 
+
+async function showDiagnostic(start=false){
+ const r=await api('diagnostic',{start});
+ const root=$('diagnosticResult');root.hidden=false;
+ root.replaceChildren(el('div','Диагностика API через Worker','name'),el('p',({queued:'Ожидает Worker',running:'Проверяется',done:'Проверка завершена',idle:'Нет проверки'})[r.state]||r.state,'muted'));
+ for(const x of r.result||[])root.append(el('p',x.stage+' · '+(x.ok?'OK':(x.error||'Ошибка')+(x.http?' HTTP '+x.http:''))+' · '+x.seconds+' сек.'));
+}
+$('diagnostic').onclick=()=>work(()=>showDiagnostic(true));
+setInterval(()=>{if(!$('diagnosticResult').hidden&&!busy)showDiagnostic().catch(()=>{});},5000);
