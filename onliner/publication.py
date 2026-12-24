@@ -787,7 +787,8 @@ def diagnostic_one():
                 # Single request per sample, so retries cannot mask intermittent failures.
                 response=session.post(exporter.TOKEN_URL,
                     auth=(os.environ['ONLINER_CLIENT_ID'].strip(),os.environ['ONLINER_CLIENT_SECRET'].strip()),
-                    data={'grant_type':'client_credentials'},timeout=(10,20))
+                    data={'grant_type':'client_credentials'},
+                    headers={'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'},timeout=(10,60))
                 response.raise_for_status()
                 token=response.json()['access_token']
                 if not isinstance(token,str) or not token:raise ValueError()
