@@ -54,9 +54,11 @@ def clean_profile(value):
 def new_profile(item):
     if is_iphone(item):return dict(PROFILE)
     lookup=item['catalog_lookup']
-    if not lookup.get('publication_profile'):
+    from .brand_profiles import suggested_profile
+    profile=lookup.get('publication_profile') or suggested_profile(item)
+    if not profile:
         raise ValueError('Для нового товара подтверди реквизиты изготовителя, импортёра, сервиса и гарантии.')
-    return dict(PROFILE,**clean_profile(lookup['publication_profile']))
+    return dict(PROFILE,**clean_profile(profile))
 
 def ensure_unique(conn,job_id,pid):
     if conn.execute("""SELECT count(*) AS n FROM onliner_candidates WHERE last_job_id=%s
