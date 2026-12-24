@@ -265,7 +265,14 @@ def main():
             log.warning('Preparation schedule: %s',type(exc).__name__)
         job = store.claim()
         if not job:
-            if not publication.poll_one() and not publication.process_one():time.sleep(5)
+            # Historical read-only import checks must not starve queued manual sends.
+            try:
+                sent=publication.process_one()
+                polled=publication.poll_one()
+                if not sent and not polled:time.sleep(5)
+            except Exception:
+                log.exception('Publication queue iteration failed')
+                time.sleep(5)
             continue
         try:
             asyncio.run(process(job['id']))
