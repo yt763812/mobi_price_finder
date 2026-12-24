@@ -3,6 +3,7 @@ import os
 import hashlib
 import json
 import logging
+import time
 import re
 from decimal import Decimal
 from uuid import UUID
@@ -393,17 +394,28 @@ def check_absent(items,payload):
         raise ValueError('Товар или идентификатор предложения уже есть в прайсе. Замена запрещена.')
 
 def checked_json(session,method,url,**kwargs):
-    """Report only safe HTTP metadata, never OAuth credentials or response body."""
-    try:
-        response=session.request(method,url,timeout=(10,60),**kwargs)
-    except requests.RequestException as exc:
-        raise ValueError(f'{method}: ошибка сети ({type(exc).__name__})') from None
-    if not response.ok:
-        raise ValueError(f'{method}: HTTP {response.status_code}')
-    try:
-        return response.json()
-    except ValueError:
-        raise ValueError(f'{method}: API вернул не JSON') from None
+    """Retry only read-only GET and the OAuth token request; never publication PATCH."""
+    safe=method=='GET' or (method=='POST' and url==exporter.TOKEN_URL)
+    delays=(5,15,30) if safe else ()
+    for attempt in range(len(delays)+1):
+        try:
+            response=session.request(method,url,timeout=(10,60),**kwargs)
+        except requests.RequestException as exc:
+            detail=f'{method}: ошибка сети ({type(exc).__name__})'
+            transient=isinstance(exc,(requests.Timeout,requests.ConnectionError)) and not isinstance(exc,requests.exceptions.SSLError)
+        else:
+            if response.ok:
+                try:
+                    return response.json()
+                except ValueError:
+                    raise ValueError(f'{method}: API вернул не JSON') from None
+            detail=f'{method}: HTTP {response.status_code}'
+            transient=response.status_code in (502,503,504)
+        if not transient or attempt>=len(delays):
+            raise ValueError(detail) from None
+        delay=delays[attempt]
+        log.warning('Onliner preliminary request: %s; retry %s/%s in %ss',detail,attempt+1,len(delays),delay)
+        time.sleep(delay)
 
 def read_positions(session,section=None):
     path='/positions' if section is None else f'/sections/{int(section)}/positions'
