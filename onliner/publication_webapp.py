@@ -8,7 +8,7 @@ from collections import OrderedDict,Counter
 from decimal import Decimal
 from uuid import UUID,uuid4
 import requests
-from . import store,publication as pub,promo,competitor
+from . import store,publication as pub,promo,competitor,brand_profiles
 from .publication_draft import final_price,parse_price
 
 MAX_BATCH=200
@@ -84,7 +84,7 @@ def item_view(item,discounts,reason=None):
                 catalog_presence=catalog_presence(item),title=lookup.get('title'),category=item.get('category'),brand=lookup.get('manufacturer_name'),
                 intent=lookup.get('publication_intent'),old_price=lookup.get('existing_price'),old_promo=lookup.get('existing_promo'),
                 can_profile=bool(confirmed_pid(item) and not pub.is_iphone(item) and lookup.get('publication_intent')=='new' and item.get('publication_state') in (None,'blocked')),
-                profile=lookup.get('publication_profile'),suggested_profile=item.get('brand_profile'),
+                profile=lookup.get('publication_profile'),suggested_profile=item.get('brand_profile') or brand_profiles.suggested_profile(item),
                 profile_scope=pub.profile_scope(item),supplier_updated=item.get('supplier_last_import_at'),
                 offer_updated=p.get('offer_updated_at'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,

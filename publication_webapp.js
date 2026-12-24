@@ -101,7 +101,7 @@ function itemActions(root,item){
  if(item.can_profile){
   const details=el('details'),summary=el('summary',item.profile?'Изменить реквизиты':'Указать реквизиты нового товара');
   details.append(summary);const inputs={};
-  if(!item.profile&&item.suggested_profile)details.append(el('p','Подставлен сохранённый шаблон этого бренда, раздела и поставщика. Проверь реквизиты перед подтверждением.','muted'));
+  if(!item.profile&&item.suggested_profile)details.append(el('p','Подставлен шаблон бренда. Проверь изготовителя, фактического импортёра и сервис по документам поставки перед подтверждением.','muted'));
   for(const [key,label] of Object.entries({producer:'Изготовитель и адрес',importer:'Импортёр и адрес',serviceCenters:'Сервисные центры',warranty:'Гарантия (месяцев)'})){
    const wrap=el('label',label,'muted'),input=el(key==='warranty'?'input':'textarea');
    input.style.width='100%';input.value=(item.profile||item.suggested_profile)?.[key]??'';if(key==='warranty'){input.type='number';input.min='0';input.max='120'}

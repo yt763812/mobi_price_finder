@@ -15,7 +15,7 @@ log=logging.getLogger(__name__)
 
 PROFILE = {
     'currency':'BYN', 'warranty':12, 'deliveryTownTime':1,
-    'deliveryCountryTime':3, 'isCashless':'да', 'termHalva':3,
+    'deliveryCountryTime':2, 'isCashless':'да', 'termHalva':3,
     'hasOnlinerPrime':'нет',
     'inStock':'да', 'pricePromo':'0.00',
     'producer':'Hong Fu Jin Precision Electronics и Building K06, Foxconn Technology Park, Comprehensive Bonded Area Airpot District, Zhengzhou City, Henan Province 4511262, Китай. Завод изготовителя: Building K06, Foxconn Technology Park, Comprehensive Bonded Area Airpot District, Zhengzhou City, Henan Province 4511262, Китай',
