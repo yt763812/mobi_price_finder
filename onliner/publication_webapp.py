@@ -66,13 +66,22 @@ def price_editable(item):
         and (item.get('pricing') or {}).get('status')=='ok'
         and item.get('publication_state') in (None,'blocked'))
 
+def catalog_presence(item):
+    lookup=item.get('catalog_lookup') or {}
+    pid=str(lookup.get('product_id') or '')
+    if lookup.get('status')=='exact' and pid.isdigit() and int(pid)>0:
+        return 'found'
+    if lookup.get('status')=='not_found':
+        return 'not_found'
+    return 'unknown'
+
 def item_view(item,discounts,reason=None):
     p=item.get('pricing') or {};lookup=item.get('catalog_lookup') or {}
     try:price=str(final_price(item))
     except (ValueError,KeyError,TypeError,ArithmeticError):price=None
     q=promo.promo_quote(item,discounts) if p.get('status')=='ok' else {}
     return dict(id=item['id'],model=item['model'],color=item.get('color'),pid=str(lookup.get('product_id') or ''),
-                title=lookup.get('title'),category=item.get('category'),brand=lookup.get('manufacturer_name'),
+                catalog_presence=catalog_presence(item),title=lookup.get('title'),category=item.get('category'),brand=lookup.get('manufacturer_name'),
                 intent=lookup.get('publication_intent'),old_price=lookup.get('existing_price'),old_promo=lookup.get('existing_promo'),
                 can_profile=bool(confirmed_pid(item) and not pub.is_iphone(item) and lookup.get('publication_intent')=='new' and item.get('publication_state') in (None,'blocked')),
                 profile=lookup.get('publication_profile'),suggested_profile=item.get('brand_profile'),

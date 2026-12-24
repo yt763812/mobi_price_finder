@@ -8,6 +8,19 @@ def item(cid=1,pid='123',price='2000.00'):
         pricing=dict(status='ok',recommended_byn=price,cost_byn='1000.00',commission_percent='10',supplier_name='S',delivery_workdays=1))
 
 class PublicationWebTests(unittest.TestCase):
+    def test_catalog_presence(self):
+        from .publication_webapp import catalog_presence
+        for lookup, expected in [
+            ({'status':'exact','product_id':'123'},'found'),
+            ({'status':'exact','product_id':''},'unknown'),
+            ({'status':'not_found'},'not_found'),
+            ({'status':'ambiguous','product_id':'123'},'unknown'),
+            ({'status':'api_error'},'unknown'),
+            ({},'unknown'),
+        ]:
+            with self.subTest(lookup=lookup):
+                self.assertEqual(catalog_presence({'catalog_lookup':lookup}),expected)
+
     def setUp(self):
         web._previews.clear()
         a=patch('onliner.store.approval_ids',return_value={1,2});a.start();self.addCleanup(a.stop)
