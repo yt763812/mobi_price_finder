@@ -552,6 +552,19 @@ def verify_many(session,rows):
         result[row['id']]=differences
     return result
 
+def import_outcome(code,diff):
+    if not diff:
+        return 'verified',code+'; цена и наличие подтверждены в API'
+    # Both exports independently matched product, offer, currency and prices.
+    # Availability is a separate warning, not a failed publication.
+    if code=='STATUS_OK' and set(diff)=={
+        'весь прайс: наличие не подтверждено',
+        'раздел: наличие не подтверждено',
+    }:
+        return 'verified',code+'; опубликовано, цены подтверждены; наличие требует проверки'
+    return ('review_required' if code=='STATUS_OK' else 'import_error',
+            code+'; '+'; '.join(diff)+'; повтор запрещён')
+
 def poll_one():
     """One read-only status/report request per import, with individual verification."""
     from .store import connect
@@ -576,8 +589,8 @@ def poll_one():
             outcomes=[]
             for row in rows:
                 diff=differences[row['id']]
-                if not diff:outcomes.append((row['id'],'verified',code+'; цена и наличие подтверждены в API',iid))
-                else:outcomes.append((row['id'],'review_required' if code=='STATUS_OK' else 'import_error',code+'; '+'; '.join(diff)+'; повтор запрещён',iid))
+                state,detail=import_outcome(code,diff)
+                outcomes.append((row['id'],state,detail,iid))
             update_outcomes(outcomes)
     except Exception as exc:
         # Never repeat a PATCH when a status/export request was inconclusive.

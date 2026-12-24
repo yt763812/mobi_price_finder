@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const tg=window.Telegram?.WebApp;
 let snapshot=null,selected=new Set(),filtered=[],page=0,busy=false,tab='list',preview=null,expires=0,batch='',offset=0,journal=null;
 const PAGE=30;
-const states={queued:'В очереди',checking:'Проверяется',sending:'Отправляется',accepted:'Импорт принят',verified:'Подтверждено в API',blocked:'Заблокировано / отменено',uncertain:'Неопределённый результат',review_required:'Нужна проверка',import_error:'Ошибка импорта'};
+const states={queued:'В очереди',checking:'Проверяется',sending:'Отправляется',accepted:'Импорт принят',verified:'Опубликовано',blocked:'Заблокировано / отменено',uncertain:'Неопределённый результат',review_required:'Нужна проверка',import_error:'Ошибка импорта'};
 const modes={new:'Добавить',update:'Обновить цены',same:'Без изменений',blocked:'Не отправлять'};
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=String(text);if(cls)n.className=cls;return n}
 function notify(text,error=false){$('message').textContent=text;$('message').className=error?'error':'muted'}

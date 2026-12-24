@@ -2,6 +2,15 @@ import unittest
 from onliner.publication import build_payload, check_absent, position_verified, status_code
 
 class PublicationTests(unittest.TestCase):
+    def test_import_stock_warning_is_published(self):
+        from onliner.publication import import_outcome
+        diff=['весь прайс: наличие не подтверждено','раздел: наличие не подтверждено']
+        self.assertEqual(import_outcome('STATUS_OK',diff)[0],'verified')
+        self.assertIn('наличие требует проверки',import_outcome('STATUS_OK',diff)[1])
+        self.assertEqual(import_outcome('STATUS_OK',diff+['цена отличается'])[0],'review_required')
+        self.assertEqual(import_outcome('STATUS_ERROR',diff)[0],'import_error')
+        self.assertEqual(import_outcome('STATUS_OK',diff[:1])[0],'review_required')
+
     def item(self):
         return {'status':'approved','model':'Apple iPhone 17','catalog_lookup':{'status':'exact','product_id':'123','title':'iPhone 17 (black)','manufacturer_name':'Apple','section_id':'181'},'pricing':{'status':'ok','recommended_byn':'2000.00'},'manager_price_byn':'1999.00'}
     def test_payload(self):
