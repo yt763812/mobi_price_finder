@@ -798,7 +798,7 @@ def diagnostic_one():
                 continue
             started=time.monotonic()
             try:
-                response=session.get(exporter.API_BASE+'/positions',headers={'Authorization':'Bearer '+token},timeout=(10,20))
+                response=session.get(exporter.API_BASE+'/positions',headers={'Authorization':'Bearer '+token,'Accept':'application/json'},timeout=(10,60))
                 response.raise_for_status()
                 data=response.json()
                 if not isinstance(data,(list,dict)):raise ValueError()
