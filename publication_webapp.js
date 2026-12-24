@@ -241,7 +241,7 @@ async function loadJournal(quiet=false){
  if(batch&&!journal.batches.some(b=>b.batch_id===batch))$('batch').add(new Option('Выбранная партия',batch));$('batch').value=batch;
  const totals=journal.states,{total,finished,verified}=progressCounts(totals);
  $('journalScope').textContent=total?'Подтверждено Onlíner: '+verified+' из '+total+' · обработано '+finished:'Отправок нет';
- $('journalStage').textContent=progressText(journal.active);
+ $('journalStage').textContent=[progressText(journal.active),journal.queue_health].filter(Boolean).join(' · ');
  $('progress').firstElementChild.style.width=(total?finished/total*100:0)+'%';$('journalStats').replaceChildren();for(const [k,v] of Object.entries(totals))stat($('journalStats'),v,states[k]||k);
  $('cancel').hidden=!journal.can_cancel;$('journalRows').replaceChildren();
  for(const r of journal.rows){const n=el('div',null,'record');n.append(el('div',r.title||('productId '+r.product_id),'name'),el('p','#'+r.id+' · '+r.product_id+' · '+(states[r.state]||r.state),'tag'));money(n,[['Было',r.old_price],['Отправляем',r.price],['Промо',r.promo]]);n.append(el('p',r.detail||'','muted'),el('p',new Date(r.updated_at).toLocaleString('ru-RU')+(r.import_id?' · импорт '+r.import_id:''),'muted'));$('journalRows').append(n)}

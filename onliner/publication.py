@@ -116,6 +116,8 @@ def profile_scope(item):
     return scope if all(x.isdigit() and int(x)>0 for x in scope) else None
 
 def init_publication(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_publication_heartbeat (
+        id INTEGER PRIMARY KEY CHECK(id=1), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_fixed_prices (
         product_id TEXT PRIMARY KEY, price NUMERIC(16,2) NOT NULL CHECK(price>0),
         actor_id BIGINT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
@@ -315,6 +317,9 @@ def recover_interrupted():
     from .store import connect
     with connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        conn.execute("""UPDATE onliner_publication_attempts SET state='queued',
+            detail='Worker перезапущен до PATCH; повторная проверка',updated_at=now()
+            WHERE state='checking' AND autopilot_revision IS NULL AND import_id IS NULL""")
         conn.execute("UPDATE onliner_publication_attempts SET state='blocked',detail='Worker restarted before PATCH' WHERE state='checking'")
         conn.execute("""UPDATE onliner_publication_attempts SET state='uncertain',
             detail='Worker restarted during attempt; verify manually, no retry',updated_at=now()
@@ -612,11 +617,27 @@ def batch_limit():
     try:return max(1,min(50,int(os.getenv('ONLINER_PATCH_BATCH_SIZE','20'))))
     except ValueError:return 20
 
+def queue_health(conn):
+    queued=conn.execute("""SELECT count(*) AS n,coalesce(extract(epoch from now()-min(created_at)),0)::int AS age
+        FROM onliner_publication_attempts WHERE state='queued'""").fetchone()
+    heartbeat=conn.execute("SELECT extract(epoch from now()-updated_at)::int AS age FROM onliner_publication_heartbeat WHERE id=1").fetchone()
+    blocker=conn.execute("""SELECT id,state FROM onliner_publication_attempts
+        WHERE state IN ('checking','sending','accepted','uncertain')
+        ORDER BY CASE WHEN state='uncertain' THEN 0 ELSE 1 END,id LIMIT 1""").fetchone()
+    if not queued['n']:return ''
+    messages=[]
+    if blocker:messages.append('Очередь ожидает завершения #'+str(blocker['id'])+' ('+blocker['state']+').')
+    if queued['age']>=120:messages.append('Очередь ожидает более двух минут.')
+    if not heartbeat or heartbeat['age']>=120:messages.append('Worker: нет свежего сигнала обработки очереди.')
+    return ' '.join(messages)
+
 def claim_batch():
     """Serialize PATCH imports and never merge different user-approved batches."""
     from . import store
     with store.connect() as conn:
         conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        conn.execute("""INSERT INTO onliner_publication_heartbeat(id) VALUES(1)
+            ON CONFLICT(id) DO UPDATE SET updated_at=now()""")
         if conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE state IN ('checking','sending','accepted','uncertain') LIMIT 1").fetchone():return []
         first=conn.execute("SELECT * FROM onliner_publication_attempts WHERE state='queued' ORDER BY id LIMIT 1 FOR UPDATE").fetchone()
         if not first:return []
