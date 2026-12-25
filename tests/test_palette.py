@@ -85,3 +85,41 @@ class PaletteTests(unittest.TestCase):
                 cr.decide(dict(job_id=104,key=g['key'],action='palette',colors=colors),1,conn)
                 self.assertIn(sql,execute.call_args.args[0])
                 self.assertEqual(execute.call_args.args[1][:2],k[2:4])
+
+    def test_training_batch(self):
+        for base,alt,color in [
+            ('Xiaomi 17 Ultra','Green','звездно-зеленый'),
+            ('Samsung Galaxy S25 Ultra','Gray','серый титан'),
+            ('POCO F8 Ultra','Blue','синий джинс'),
+            ('HONOR 600 Lite','серый','вельветовый серый'),
+            ('Xiaomi Redmi Pad 2 Pro','Purple','лавандовый пурпур'),
+            ('Xiaomi Redmi Pad 2 Pro','Gray','графитовый серый'),
+        ]:
+            with self.subTest(base=base,alt=alt):
+                model=base+' 8/256GB'
+                cat='Планшеты' if 'Pad' in base else 'Мобильные телефоны'
+                lookup=dict(status='exact',product_id='1',title=f'{model} ({color})')
+                def check(size,learned=None):
+                    offer=dict(original_name=f'{base} 8/{size} {alt}',supplier_id=7)
+                    return cr.pricing.offer_mismatch(offer,model,color,cat,lookup,learned=learned)
+                self.assertIsNone(check(256))
+                self.assertIsNotNone(check(128))
+                rule=learning.scope(lookup,cat,model,color)
+                row=dict(zip(('product_id','category','model','shop_color'),rule))
+                denied,_=learning.load_rules([dict(row,accepted=False,supplier_color=alt.lower())])
+                self.assertIsNotNone(check(256,denied))
+
+    def test_exclusion_only(self):
+        for base,alt,color in [
+            ('Samsung Galaxy S25 Ultra','Gray','серебряный титан'),
+            ('Samsung Galaxy S25 Ultra','Black','серый титан'),
+            ('Samsung Galaxy S26','Sky Blue','лавандовый'),
+            ('Samsung Galaxy S26 Ultra','White','лавандовый'),
+            ('Samsung Galaxy A57','Navy','фиолетовый'),
+            ('Google Pixel 10 Pro XL','Obsidian','фарфор'),
+            ('Xiaomi Redmi Pad 2 Pro','Gray','серебристый'),
+        ]:
+            self.assertEqual(palette.advice(base,alt,color)[0],'conflict')
+        self.assertNotEqual(palette.advice('Samsung Galaxy S26','Cobalt Violet','лавандовый')[0],'verified')
+        self.assertEqual(palette.advice('Samsung Galaxy S25 Ultra','Black','черный титан')[0],'ambiguous')
+        self.assertNotEqual(palette.advice('Unknown','Gray','серый титан')[0],'verified')

@@ -4,6 +4,7 @@ from functools import lru_cache
 import re
 from pathlib import Path
 from .comparison import nrm
+from .finish_names import TRANSLATIONS
 
 PALETTES = json.loads(Path(__file__).with_name('palettes.json').read_text(encoding='utf-8'))
 # Catalog labels checked against the exact product family, never generic color rules.
@@ -31,7 +32,64 @@ _NAMES = {
     'beige': ('бежевый',), 'graphite': ('графит','графитовый'),
 }
 # These shorter terms are safe only for the listed model.
-_SHORT = {'samsung galaxy s25 fe': {'jetblack':('black','черный'), 'icyblue':('голубой',)}}
+_SHORT = {
+    'samsung galaxy s25 fe': {'jetblack':('black','черный'), 'icyblue':('голубой',)},
+    'samsung galaxy s25 ultra': {
+        'titanium gray':('gray','grey','серый титан','серый'),
+        'titanium black':('черный титан',),
+        'titanium silverblue':('серебристо голубой титан',),
+        'titanium whitesilver':('бело серебристый титан',),
+    },
+    'samsung galaxy s25': {'mint':('мятный',),'icyblue':('голубой',)},
+    'samsung galaxy a57': {'icyblue':('голубой',)},
+    'samsung galaxy a18': {'light blue':('голубой',)},
+    'xiaomi 17 ultra': {'starlit green':('звездно зеленый','green','зеленый')},
+    'xiaomi redmi a5': {'midnight black':('полуночный черный','black','черный'),
+                       'lake green':('зеленое озеро',)},
+    'xiaomi redmi note 14s': {'midnight black':('black','черный','полуночный черный'),
+                              'ocean blue':('blue','океанический синий')},
+    'xiaomi redmi note 15 pro': {'titanium':('титановый',)},
+    'xiaomi redmi note 15 pro plus': {'mocha brown':('brown','коричневый')},
+    'xiaomi 15t pro': {'mocha gold':('золотистый мокко',)},
+    'poco f8 ultra': {'denim blue':('синий джинс','blue')},
+    'honor 600 lite': {'velvet gray':('вельветовый серый','серый','gray','grey'),
+                       'velvet black':('вельветовый черный','черный','black'),
+                       'desert gold':('пустынное золото',)},
+    'honor 600': {'golden white':('белое золото',)},
+    'honor magic8 pro': {'sunrise gold':('золотой рассвет',)},
+    'google pixel 11': {'frost':('морозный',)},
+    'google pixel 10': {'frost':('фрост',),'indigo':('индиго',)},
+    'google pixel 10 pro xl': {'porcelain':('фарфор',)},
+    'google pixel 10 pro': {'porcelain':('фарфор',)},
+    'google pixel 9': {'peony':('пион',)},
+    'google pixel 10a': {'fog':('туман',)},
+    'google pixel 11 pro': {'canyon':('каньон',),'fog':('туман',)},
+    'google pixel 11 pro xl': {'fog':('туман',)},
+    'xiaomi redmi pad 2': {'graphite gray':('графитовый серый','графитовый','graphite','gray','grey','серый')},
+    'xiaomi redmi pad 2 pro': {'graphite gray':('графитовый серый','серый','gray','grey'),
+                               'lavender purple':('лавандовый пурпур','purple')},
+    'samsung galaxy tab s10 lite': {'coralred':('коралловый','coral red')},
+}
+# A catalog term may rule out specific finishes without identifying a SKU.
+# Never turn this evidence into a matching alias.
+_DISTINCT = {
+    'samsung galaxy s25 ultra': {
+        'серебряный титан': {'titanium gray','titanium black','titanium jetblack','black','черный'},
+        'серый титан': {'black','черный','blue','white','синий титан'},
+    },
+    'samsung galaxy a16': {'мятный':{'black','черный'}},
+    'samsung galaxy s25': {'серый':{'navy','blueblack','mint'}},
+    'xiaomi 15 ultra': {'серебристый/черный':{'white'}},
+    'honor x9d': {'терракотовый':{'gold','sunrise gold','green','forest green'}},
+    'samsung galaxy a57': {'фиолетовый':{'awesome navy','awesome gray','awesome icyblue'}},
+    'xiaomi redmi note 14s': {'перламутровый фиолетовый':{'midnight black','ocean blue'}},
+    'xiaomi redmi pad 2': {'темно серый':{'mint green','lavender purple','green','зеленый','purple','фиолетовый'}},
+}
+for _model in ('samsung galaxy s26','samsung galaxy s26 plus','samsung galaxy s26 ultra'):
+    _DISTINCT[_model]={'лавандовый':{'black','white','sky blue','pink gold','голубой'}}
+for _model in ('poco x8 pro max','poco x8s','poco m7','poco f8 pro','xiaomi 17t','xiaomi pad 7',
+               'samsung galaxy tab s10 fe'):
+    _SHORT[_model]={'blue':('голубой',)}
 
 
 def validate_colors(colors):
@@ -55,6 +113,11 @@ def index(base, extra=()):
         short=shade.removeprefix('awesome ')
         terms={shade,short,*_NAMES.get(short,()),*_SHORT.get(base,{}).get(short,())}
         terms.update(a for a,b in TERMS.items() if b==short)
+        translated=TRANSLATIONS.get(base,{}).get(shade)
+        if translated:
+            terms.add(translated)
+        if shade=='obsidian':
+            terms.add('обсидиан')
         for term in terms:
             names.setdefault(nrm(term),set()).add(shade)
     return names
@@ -69,6 +132,12 @@ def relation(base, a, b, extra=()):
         if len(left)==len(right)==1:
             return 'verified'
         return 'ambiguous'
+    distinct=_DISTINCT.get(base,{})
+    for target,source in ((a,b),(b,a)):
+        if target in distinct:
+            options=names.get(source,{source})
+            if options <= distinct[target]:
+                return 'conflict'
     return 'check'
 
 

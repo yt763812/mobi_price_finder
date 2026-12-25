@@ -172,20 +172,39 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     from .palette import index, relation
     sid=row.get('supplier_id')
     family=family_scope(lookup,category,model,color,sid) if lookup.get('status')=='exact' else None
+    kind=cmp.category({'cat':category})
+    # Official catalog title has the final SIM/network specification.
+    target=_attrs(cat.strip_color(model,color),kind)
+    title=lookup.get('title') or ''
+    brand=cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
+    catalog_model,_=cat.catalog_name(brand,title)
+    official=_attrs(catalog_model,kind,source='catalog')
+    tablet=(kind=='tablet' and lookup.get('status')=='exact' and
+            str(lookup.get('product_id') or '').isdigit() and target['base']==official['base'])
     detected=None
     names={}
-    if family:
-        base=family[3].split('|')[0]
-        extra=getattr(learned,'palettes',{}).get(family[2:4],())
+    match=None
+    if family or tablet:
+        base=family[3].split('|')[0] if family else target['base']
+        extra=getattr(learned,'palettes',{}).get(family[2:4],()) if family else ()
         names=index(base,extra)
         if names:
             detected=supplier_color(row.get('original_name') or '',tuple(names))
-            if detected and relation(base,detected,family[-1],extra)=='conflict':
+            match=relation(base,detected,cmp.nrm(color),extra) if detected else None
+            if match=='conflict':
                 return 'разные заводские цвета'
-    if learned or family or getattr(learned,'denied',None):
+    if learned or family or tablet or getattr(learned,'denied',None):
         excluded=set()
         aliases=aliases_for(learned if learned is not None else {},lookup,category,model,color,sid,
                             excluded=excluded)
+        if tablet and match=='verified':
+            from .learning import scope, obvious_conflict
+            key=scope(lookup,category,model,color)
+            prior=getattr(learned,'targets',{}).get(key[:-1],{}).get(detected,set())
+            if prior and prior!={key[-1]}:
+                excluded.add(detected)
+            elif not obvious_conflict(color,detected):
+                aliases.add(detected)
         if aliases or excluded:
             if not names:
                 detected=supplier_color(row.get('original_name') or '')
@@ -194,13 +213,6 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             if detected in aliases:
                 row=dict(row, original_name=substitute_color(row['original_name'],detected,color))
     name=row.get('original_name') or ''
-    kind=cmp.category({'cat':category})
-    # Official catalog title has the final SIM/network specification.
-    target=_attrs(cat.strip_color(model,color),kind)
-    title=lookup.get('title') or ''
-    brand=cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
-    catalog_model,_=cat.catalog_name(brand,title)
-    official=_attrs(catalog_model,kind,source='catalog')
     if identity.conflicting_codes(model,name) or identity.conflicting_codes(title,name):return 'заводской код'
     if kind=='smartphone' and 'iphone' in target['base'] and target.get('sim') is None:
         target['sim']=official.get('sim')

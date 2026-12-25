@@ -248,11 +248,11 @@
     ]
   },
   "xiaomi redmi note 14s": {
-    "source": "https://www.mi.com/global/support/faq/details/KA-546339/",
+    "source": "https://www.mi.com/global/product/redmi-note-14s/specs/",
     "colors": [
-      "Black",
-      "Blue",
-      "Purple"
+      "Midnight Black",
+      "Ocean Blue",
+      "Aurora Purple"
     ]
   },
   "google pixel 10a": {
@@ -260,7 +260,8 @@
     "colors": [
       "Berry",
       "Lavender",
-      "Fog"
+      "Fog",
+      "Obsidian"
     ]
   },
   "samsung galaxy z flip8": {
@@ -561,7 +562,8 @@
     "colors": [
       "Indigo",
       "Frost",
-      "Obsidian"
+      "Obsidian",
+      "Lemongrass"
     ]
   },
   "poco x8s": {
