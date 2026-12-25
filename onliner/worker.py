@@ -180,7 +180,7 @@ async def process(job_id):
         if title in ('Можно добавить','Проверить','Уже на Onliner'):
             stats[title] = len(rows)-1
     from collections import Counter, defaultdict
-    stages,reasons,fast_reasons=Counter(),Counter(),Counter()
+    failure_stages,reasons,fast_reasons=Counter(),Counter(),Counter()
     fast_blocked=0
     by_category=defaultdict(Counter)
     for title, lines in sheets:
@@ -189,13 +189,13 @@ async def process(job_id):
             for row in lines[1:]:
                 p=row[col]
                 if p.get('status')=='no_offer':
-                    stages[p.get('failure_stage','unknown')]+=1
+                    failure_stages[p.get('failure_stage','unknown')]+=1
                     by_category[row[0]][p.get('failure_stage','unknown')]+=1
                     reasons.update(p.get('rejection_reasons') or {})
                     fast_reasons.update(p.get('fast_rejection_reasons') or {})
                     counts=p.get('supplier_counts') or {}
                     if counts.get('fast_model',0) and not counts.get('fast',0):fast_blocked+=1
-    stats['procurement_diagnostics']={'stages':dict(stages),'reasons':dict(reasons.most_common()),
+    stats['procurement_diagnostics']={'stages':dict(failure_stages),'reasons':dict(reasons.most_common()),
         'by_category':{k:dict(v) for k,v in by_category.items()},
         'fast_reasons':dict(fast_reasons.most_common()),'fast_blocked':fast_blocked}
     review_pipeline.finalize(sheets)
