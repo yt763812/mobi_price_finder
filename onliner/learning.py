@@ -56,8 +56,34 @@ def rule_keys(lookup,category,model,color,supplier_id):
                              family_scope(lookup,category,model,color,supplier_id)) if k)
 
 
+# Real supplier IDs are positive. Zero denotes an explicit model-wide decision.
+def all_suppliers(key):
+    return ('family',0,*key[2:])
+
+
+class AcceptedRules(dict):
+    """Keep negative decisions available when resolving broader aliases."""
+
+
 def aliases_for(rules,lookup,category,model,color,supplier_id):
-    return set().union(*(rules.get(k,()) for k in rule_keys(lookup,category,model,color,supplier_id)))
+    keys = rule_keys(lookup,category,model,color,supplier_id)
+    exact = set().union(*(rules.get(k,()) for k in keys))
+    denied = getattr(rules,'denied',{})
+    blocked = set().union(*(denied.get(k,()) for k in keys))
+    if keys and keys[-1][0]=='family':
+        local=keys[-1]
+        broad=all_suppliers(local)
+        exact.update(rules.get(broad,()))
+        from .palette import VERIFIED, advice
+        base=local[3].split('|')[0]
+        blocked.update(a for a in exact if advice(base,a,local[-1])[0]=='conflict')
+        if local[3].endswith('|global'):
+            exact.update(a for (m,a),c in VERIFIED.items() if m==base and c==local[-1])
+        blocked.update(denied.get(broad,()))
+        for key in (local,broad,keys[0]):
+            other=getattr(rules,'targets',{}).get(key[:-1],{})
+            blocked.update(alias for alias,colors in other.items() if colors != {key[-1]})
+    return exact-blocked
 
 
 @lru_cache(maxsize=4096)
@@ -88,12 +114,16 @@ def substitute_color(name,old,new):
     return name[:m.start()]+new+name[m.end():]
 
 def load_rules(rows):
-    accepted,denied={},{}
+    accepted,denied=AcceptedRules(),{}
+    accepted.targets={}
+    accepted.denied=denied
     for r in rows:
         if r.get('family') is not None:
             key=('family',int(r['supplier_id']),r['category'],r['family'],r['shop_color'])
         else:
             key=tuple(r[k] for k in ('product_id','category','model','shop_color'))
+        if r['accepted']:
+            accepted.targets.setdefault(key[:-1],{}).setdefault(r['supplier_color'],set()).add(key[-1])
         if obvious_conflict(r['shop_color'],r['supplier_color']):
             denied.setdefault(key,set()).add(r['supplier_color'])
             continue

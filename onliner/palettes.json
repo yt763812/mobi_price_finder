@@ -1,0 +1,651 @@
+{
+  "marshall major v": {
+    "source": "https://www.marshall.com/gb/en/product/major-v",
+    "colors": [
+      "Black",
+      "Cream",
+      "Brown",
+      "Midnight Blue",
+      "Pitch Black"
+    ]
+  },
+  "jbl tune 520bt": {
+    "source": "https://www.jbl.com/TUNE520BT.html",
+    "colors": [
+      "White",
+      "Black"
+    ]
+  },
+  "cmf watch pro 2": {
+    "source": "https://checkout-eu.nothing.tech/pages/cmf-watch-pro-2",
+    "colors": [
+      "Dark Grey",
+      "Ash Grey",
+      "Blue",
+      "Orange"
+    ]
+  },
+  "xiaomi 17 ultra": {
+    "source": "https://www.mi.com/uk/product/xiaomi-17-ultra/specs/",
+    "colors": [
+      "Black",
+      "White",
+      "Starlit Green"
+    ]
+  },
+  "honor magic8 pro": {
+    "source": "https://www.honor.com/global/phones/honor-magic8-pro/spec/",
+    "colors": [
+      "Sunrise Gold",
+      "Sky Cyan",
+      "Black"
+    ]
+  },
+  "xiaomi 15t": {
+    "source": "https://www.mi.com/global/support/faq/details/KA-607966/",
+    "colors": [
+      "Black",
+      "Gray",
+      "Rose Gold"
+    ]
+  },
+  "honor x9d": {
+    "source": "https://www.honor.com/global/phones/honor-x9d/spec/",
+    "colors": [
+      "Reddish Brown",
+      "Midnight Black",
+      "Sunrise Gold",
+      "Forest Green"
+    ],
+    "extra": "https://onlife.by/product/smartfon-honor-x9d-gold-8gb256gb-mtn-nx1-137746"
+  },
+  "xiaomi redmi pad 2": {
+    "source": "https://www.mi.com/global/product/redmi-pad-2/",
+    "colors": [
+      "Graphite Gray",
+      "Mint Green",
+      "Lavender Purple"
+    ]
+  },
+  "samsung galaxy tab s12 plus": {
+    "source": "https://www.samsung.com/uk/business/tablets/galaxy-tab-s/galaxy-tab-s12-plus-silver-512gb-sm-x840nzspeub/",
+    "colors": [
+      "Grey",
+      "Silver"
+    ]
+  },
+  "samsung galaxy tab s11": {
+    "source": "https://www.samsung.com/ie/tablets/galaxy-tab-s/galaxy-tab-s11-grey-256gb-wi-fi-sm-x730nzapeub/",
+    "colors": [
+      "Grey",
+      "Silver"
+    ]
+  },
+  "samsung galaxy tab s10 fe": {
+    "source": "https://news.samsung.com/global/galaxy-tab-s10-fe-series-brings-intelligent-experiences-to-the-forefront-with-premium-versatile-design",
+    "colors": [
+      "Gray",
+      "Silver",
+      "Blue"
+    ]
+  },
+  "samsung galaxy a18": {
+    "source": "https://www.samsung.com/ie/business/smartphones/galaxy-a/galaxy-a18-light-blue-128gb-sm-a185flbdeub/",
+    "colors": [
+      "Black",
+      "Silver",
+      "Light Blue"
+    ]
+  },
+  "honor 400": {
+    "source": "https://www.honor.com/global/phones/honor-400/",
+    "colors": [
+      "Desert Gold",
+      "Meteor Silver",
+      "Tidal Blue",
+      "Midnight Black"
+    ]
+  },
+  "realme 16 pro": {
+    "source": "https://www.realme.com/global/realme-16-pro-5g/specs",
+    "colors": [
+      "Pebble Grey",
+      "Orchid Purple",
+      "Master Gold"
+    ]
+  },
+  "realme 16 pro plus": {
+    "source": "https://www.realme.com/in/realme-16-pro-plus-5g/specs",
+    "colors": [
+      "Camellia Pink",
+      "Master Grey",
+      "Master Gold"
+    ]
+  },
+  "xiaomi redmi note 17 pro": {
+    "source": "https://www.mi.com/global/product/redmi-note-17-pro-5g/",
+    "colors": [
+      "Sky Blue",
+      "Satin Orange"
+    ]
+  },
+  "poco x8 pro": {
+    "source": "https://www.mi.com/uk/support/faq/details/KA-676361/",
+    "colors": [
+      "Black",
+      "White",
+      "Mint Green"
+    ]
+  },
+  "sony wh 1000xm6": {
+    "source": "https://electronics.sony.com/audio/headphones/headband/p/wh1000xm6-p",
+    "colors": [
+      "Sand Pink"
+    ]
+  },
+  "google fitbit edge": {
+    "source": "https://store.google.com/us/product/google_fitbit_edge_specs",
+    "colors": [
+      "Obsidian"
+    ]
+  },
+  "oneplus 15": {
+    "source": "https://www.oneplus.com/us/15/specs",
+    "colors": [
+      "Infinite Black",
+      "Ultra Violet",
+      "Sand Storm"
+    ]
+  },
+  "sony wf 1000xm6": {
+    "source": "https://electronics.sony.com/audio/headphones/truly-wireless-earbuds/p/wf1000xm6-s",
+    "colors": [
+      "Platinum Silver",
+      "Black"
+    ]
+  },
+  "sony wh 1000xm5": {
+    "source": "https://electronics.sony.com/audio/headphones/headband/p/wh1000xm5-l",
+    "colors": [
+      "Midnight Blue",
+      "Black",
+      "Silver",
+      "Smoky Pink"
+    ]
+  },
+  "oppo find x9 ultra": {
+    "source": "https://www.oppo.com/in/newsroom/press/oppo-find-x9-series-india-launch-find-x9-ultra-find-x9s/",
+    "colors": [
+      "Tundra Umber",
+      "Canyon Orange"
+    ]
+  },
+  "samsung galaxy s25 fe": {
+    "source": "https://www.samsung.com/uk/smartphones/galaxy-s/galaxy-s25-fe-navy-256gb-sm-s731bdbgeub/",
+    "colors": [
+      "Navy",
+      "Jetblack",
+      "Icyblue"
+    ]
+  },
+  "samsung galaxy s25 ultra": {
+    "source": "https://www.samsung.com/uk/smartphones/galaxy-s25-ultra/",
+    "colors": [
+      "Titanium Silverblue",
+      "Titanium Gray",
+      "Titanium Black",
+      "Titanium Whitesilver",
+      "Titanium Jetblack",
+      "Titanium Jadegreen",
+      "Titanium Pinkgold"
+    ]
+  },
+  "samsung galaxy tab a11": {
+    "source": "https://www.samsung.com/uk/tablets/galaxy-tab-a/galaxy-tab-a11-silver-128gb-wi-fi-sm-x130nzseeub/",
+    "colors": [
+      "Grey",
+      "Silver"
+    ]
+  },
+  "honor 400 pro": {
+    "source": "https://www.honor.com/ie/phones/honor-400-pro/",
+    "colors": [
+      "Lunar Grey",
+      "Tidal Blue",
+      "Midnight Black"
+    ]
+  },
+  "xiaomi redmi note 15 pro plus": {
+    "source": "https://www.mi.com/global/support/faq/details/KA-651624/",
+    "colors": [
+      "Black",
+      "Glacier Blue",
+      "Mocha Brown"
+    ]
+  },
+  "poco f8 ultra": {
+    "source": "https://www.mi.com/uk/product/poco-f8-ultra/specs/",
+    "colors": [
+      "Black",
+      "Denim Blue"
+    ]
+  },
+  "realme gt8 pro": {
+    "source": "https://www.realme.com/eu/realme-gt-8-pro",
+    "colors": [
+      "Diary White",
+      "Urban Blue"
+    ]
+  },
+  "xiaomi redmi a5": {
+    "source": "https://www.mi.com/uk/product/redmi-a5/faq/",
+    "colors": [
+      "Midnight Black",
+      "Ocean Blue",
+      "Sandy Gold",
+      "Lake Green"
+    ]
+  },
+  "xiaomi redmi note 14s": {
+    "source": "https://www.mi.com/global/support/faq/details/KA-546339/",
+    "colors": [
+      "Black",
+      "Blue",
+      "Purple"
+    ]
+  },
+  "google pixel 10a": {
+    "source": "https://store.google.com/us/magazine/google-pixel-10a-design",
+    "colors": [
+      "Berry",
+      "Lavender",
+      "Fog"
+    ]
+  },
+  "samsung galaxy z flip8": {
+    "source": "https://www.samsung.com/nz/mobile/mobile-phone-buying-guide/galaxy-z-flip8-features-specs/",
+    "colors": [
+      "Pink",
+      "Graphite",
+      "Cream",
+      "Mint"
+    ]
+  },
+  "samsung galaxy z fold8": {
+    "source": "https://www.samsung.com/in/smartphones/galaxy-z-fold8/buy/",
+    "colors": [
+      "Lavender",
+      "Graphite",
+      "Cream",
+      "Pistachio"
+    ]
+  },
+  "realme 14t": {
+    "source": "https://www.realme.com/global/realme-14t-5g",
+    "colors": [
+      "Lightning Purple",
+      "Obsidian Black"
+    ]
+  },
+  "google pixel 9 pro xl": {
+    "source": "https://store.google.com/jp/magazine/compare-pixel-6-series-with-pixel-9-series",
+    "colors": [
+      "Obsidian",
+      "Porcelain",
+      "Hazel",
+      "Rose Quartz"
+    ]
+  },
+  "google pixel 9": {
+    "source": "https://store.google.com/jp/magazine/compare-pixel-6-series-with-pixel-9-series",
+    "colors": [
+      "Obsidian",
+      "Porcelain",
+      "Wintergreen",
+      "Peony"
+    ]
+  },
+  "google pixel 11 pro fold": {
+    "source": "https://store.google.com/gb/product/pixel_11_pro_fold",
+    "colors": [
+      "Olive",
+      "Obsidian"
+    ]
+  },
+  "google fitbit air": {
+    "source": "https://store.google.com/us/product/google_fitbit_air_specs",
+    "colors": [
+      "Obsidian",
+      "Berry",
+      "Lavender",
+      "Sleepy Blue"
+    ]
+  },
+  "samsung galaxy tab s10 lite": {
+    "source": "https://www.samsung.com/nl/tablets/galaxy-tab-s/galaxy-tab-s10-lite-silver-128gb-wifi-sm-x400nzsreub/",
+    "colors": [
+      "Gray",
+      "Silver",
+      "Coralred"
+    ]
+  },
+  "honor 600 lite": {
+    "source": "https://www.honor.com/ae-en/phones/honor-600-lite/spec/",
+    "colors": [
+      "Sprout Green",
+      "Desert Gold",
+      "Velvet Grey",
+      "Velvet Black"
+    ]
+  },
+  "samsung galaxy tab s11 ultra": {
+    "source": "https://news.samsung.com/global/meet-samsung-galaxy-tab-s11-series-packing-everything-you-expect-from-a-premium-tablet",
+    "colors": [
+      "Gray",
+      "Silver"
+    ]
+  },
+  "poco x8 pro max": {
+    "source": "https://www.mi.com/uk/support/faq/details/KA-676346/",
+    "colors": [
+      "Black",
+      "White",
+      "Blue"
+    ]
+  },
+  "poco m7": {
+    "source": "https://www.mi.com/uk/support/faq/details/KA-595298/",
+    "colors": [
+      "Black",
+      "Blue",
+      "Silver"
+    ]
+  },
+  "honor 600": {
+    "source": "https://www.honor.com/uk/phones/honor-600/spec/",
+    "colors": [
+      "Orange",
+      "Black",
+      "Golden White"
+    ]
+  },
+  "poco f8 pro": {
+    "source": "https://www.mi.com/global/support/faq/details/KA-628083/",
+    "colors": [
+      "Black",
+      "Blue",
+      "Titanium Silver"
+    ]
+  },
+  "xiaomi 17t": {
+    "source": "https://www.mi.com/uk/support/faq/details/KA-704970/",
+    "colors": [
+      "Black",
+      "Purple",
+      "Blue",
+      "White"
+    ]
+  },
+  "xiaomi redmi note 15 pro": {
+    "source": "https://www.mi.com/uk/support/faq/details/KA-651554/",
+    "colors": [
+      "Black",
+      "Glacier Blue",
+      "Titanium",
+      "Mist Purple"
+    ]
+  },
+  "samsung galaxy tab s10 fe plus": {
+    "source": "https://news.samsung.com/global/galaxy-tab-s10-fe-series-brings-intelligent-experiences-to-the-forefront-with-premium-versatile-design",
+    "colors": [
+      "Gray",
+      "Silver",
+      "Blue"
+    ]
+  },
+  "samsung galaxy s26": {
+    "source": "https://www.samsung.com/nl/support/mobile-devices/colors-models-s26-series/",
+    "colors": [
+      "Cobalt Violet",
+      "Sky Blue",
+      "Black",
+      "White",
+      "Silver Shadow",
+      "Pink Gold"
+    ]
+  },
+  "samsung galaxy s26 ultra": {
+    "source": "https://www.samsung.com/nl/support/mobile-devices/colors-models-s26-series/",
+    "colors": [
+      "Cobalt Violet",
+      "Sky Blue",
+      "Black",
+      "White",
+      "Silver Shadow",
+      "Pink Gold"
+    ]
+  },
+  "samsung galaxy s26 plus": {
+    "source": "https://www.samsung.com/nl/support/mobile-devices/colors-models-s26-series/",
+    "colors": [
+      "Cobalt Violet",
+      "Sky Blue",
+      "Black",
+      "White",
+      "Silver Shadow",
+      "Pink Gold"
+    ]
+  },
+  "google pixel 11 pro xl": {
+    "source": "https://store.google.com/gb/product/pixel_11_pro_specs",
+    "colors": [
+      "Canyon",
+      "Olive",
+      "Fog",
+      "Obsidian"
+    ]
+  },
+  "google pixel 11 pro": {
+    "source": "https://store.google.com/gb/product/pixel_11_pro_specs",
+    "colors": [
+      "Canyon",
+      "Olive",
+      "Fog",
+      "Obsidian"
+    ]
+  },
+  "google pixel 10 pro": {
+    "source": "https://store.google.com/product/pixel_10_pro_specs",
+    "colors": [
+      "Moonstone",
+      "Jade",
+      "Porcelain",
+      "Obsidian"
+    ]
+  },
+  "google pixel 10 pro xl": {
+    "source": "https://store.google.com/product/pixel_10_pro_specs",
+    "colors": [
+      "Moonstone",
+      "Jade",
+      "Porcelain",
+      "Obsidian"
+    ]
+  },
+  "apple airpods max 2": {
+    "source": "https://support.apple.com/en-gb/126620",
+    "colors": [
+      "Blue",
+      "Purple",
+      "Midnight",
+      "Starlight",
+      "Orange"
+    ]
+  },
+  "xiaomi redmi pad 2 pro": {
+    "source": "https://www.mi.com/global/product/redmi-pad-2-pro/",
+    "colors": [
+      "Graphite Gray",
+      "Silver",
+      "Lavender Purple"
+    ]
+  },
+  "samsung galaxy a57": {
+    "source": "https://www.samsung.com/uk/business/smartphones/galaxy-a/galaxy-a57-5g-awesome-gray-256gb-sm-a576bzadeub/",
+    "colors": [
+      "Awesome Navy",
+      "Awesome Grey",
+      "Awesome Icyblue",
+      "Awesome Lilac"
+    ]
+  },
+  "xiaomi pad 7": {
+    "source": "https://www.mi.com/global/support/faq/details/KA-537666/",
+    "colors": [
+      "Gray",
+      "Blue",
+      "Green"
+    ]
+  },
+  "samsung galaxy s25": {
+    "source": "https://www.samsung.com/nl/smartphones/galaxy-s25/",
+    "colors": [
+      "Silver Shadow",
+      "Navy",
+      "Mint",
+      "Icyblue",
+      "Blueblack"
+    ]
+  },
+  "google pixel 11": {
+    "source": "https://store.google.com/us/product/pixel_11_specs",
+    "colors": [
+      "Frost",
+      "Pistachio",
+      "Hibiscus",
+      "Obsidian"
+    ]
+  },
+  "samsung galaxy z fold8 ultra": {
+    "source": "https://www.samsung.com/nl/smartphones/galaxy-z-fold8-ultra/specs/",
+    "colors": [
+      "Green Shadow"
+    ]
+  },
+  "xiaomi 15": {
+    "source": "https://www.mi.com/nl/product/xiaomi-15/specs/",
+    "colors": [
+      "Black",
+      "White",
+      "Green",
+      "Liquid Silver"
+    ]
+  },
+  "xiaomi 15t pro": {
+    "source": "https://www.mi.com/nl/support/terms/xiaomi-fan-festival-2026/",
+    "colors": [
+      "Mocha Gold",
+      "Black"
+    ]
+  },
+  "oneplus pad 4": {
+    "source": "https://www.oneplus.com/rs/pad-4",
+    "colors": [
+      "Dune Glow",
+      "Sage Mist"
+    ]
+  },
+  "google pixel 10": {
+    "source": "https://store.google.com/us/product/pixel_10_specs",
+    "colors": [
+      "Indigo",
+      "Frost",
+      "Obsidian"
+    ]
+  },
+  "poco x8s": {
+    "source": "https://www.mi.com/sg/product/poco-x8s/specs/",
+    "colors": [
+      "Blue",
+      "White",
+      "Black"
+    ]
+  },
+  "xiaomi 15 ultra": {
+    "source": "https://www.mi.com/global/support/faq/details/KA-536389/",
+    "colors": [
+      "White",
+      "Black",
+      "Silver Chrome"
+    ]
+  },
+  "samsung galaxy tab s10 plus": {
+    "source": "https://www.samsung.com/nl/business/tablets/galaxy-tab-s/galaxy-tab-s10-plus-silver-512gb-sm-x820nzspeub/",
+    "colors": [
+      "Platinum Silver",
+      "Moonstone Gray"
+    ]
+  },
+  "samsung galaxy a16": {
+    "source": "https://www.samsung.com/ie/business/smartphones/galaxy-a/galaxy-a16-light-green-128gb-sm-a165flgbeub/",
+    "colors": [
+      "Light Green"
+    ]
+  },
+  "apple iphone 17 pro": {
+    "source": "https://support.apple.com/en-gb/125090",
+    "colors": [
+      "Cosmic Orange",
+      "Silver",
+      "Deep Blue"
+    ]
+  },
+  "apple iphone 17 pro max": {
+    "source": "https://support.apple.com/nl-nl/125091",
+    "colors": [
+      "Cosmic Orange",
+      "Silver",
+      "Deep Blue"
+    ]
+  },
+  "apple iphone 18 pro": {
+    "source": "https://support.apple.com/en-euro/148590",
+    "colors": [
+      "Glacier",
+      "Black",
+      "Silver",
+      "Burgundy"
+    ]
+  },
+  "apple iphone 18 pro max": {
+    "source": "https://support.apple.com/en-euro/148591",
+    "colors": [
+      "Glacier",
+      "Black",
+      "Silver",
+      "Burgundy"
+    ],
+    "extra": "https://macmarket.by/product/apple-iphone-18-pro-max-256gb-glacier-ledyanoj-goluboj-sim-esim/"
+  },
+  "google pixel 10 pro fold": {
+    "source": "https://store.google.com/gb/config/pixel_10_pro_fold",
+    "colors": [
+      "Moonstone",
+      "Jade"
+    ]
+  },
+  "xiaomi redmi note 17": {
+    "source": "https://www.mi.com/global/product/redmi-note-17/specs/",
+    "colors": [
+      "Black"
+    ]
+  },
+  "realme c85 pro": {
+    "source": "https://www.realme.com/global/realme-c85-pro/specs",
+    "colors": []
+  },
+  "qcy t13 anc 2": {
+    "source": "https://de.qcy.com/pages/support-center-t13-anc2",
+    "colors": []
+  }
+}

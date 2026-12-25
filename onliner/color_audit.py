@@ -172,6 +172,12 @@ def run(job_id, focus_id=None):
         log.info('COLOR_AUDIT job=%s result=%s', job_id, result)
         from . import color_review
         groups = color_review.dashboard(True)['items']
+        stats = {key:sum(bool(g.get(key)) for g in groups) for key in ('wide','covered')}
+        stats['palette'] = sum(bool(g['palette'].get('colors')) for g in groups)
+        stats['pending'] = sum(g['state']=='pending' and not g['resolved'] and not g.get('covered') for g in groups)
+        for level in ('conflict','ambiguous','verified','check'):
+            stats[level] = sum(g['level']==level for g in groups)
+        log.info('COLOR_REVIEW stats=%s', stats)
         log.info('COLOR_REVIEW groups=%s resolved=%s allowed=%s', len(groups),
                  sum(g['resolved'] for g in groups),sum(g['allowed'] for g in groups))
     except Exception as exc:

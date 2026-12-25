@@ -232,16 +232,44 @@ async function loadColors(){
  colorData=await api('colors');
  renderColors();
 }
+function displayModel(value){
+ const known={iphone:'iPhone',ipad:'iPad',airpods:'AirPods',honor:'HONOR',poco:'POCO',cmf:'CMF',jbl:'JBL',oneplus:'OnePlus',realme:'realme',xl:'XL',fe:'FE',anc:'ANC',qcy:'QCY'};
+ return value.replace(/[a-z0-9]+/gi,w=>known[w.toLowerCase()]||w[0].toUpperCase()+w.slice(1));
+}
+function paletteInfo(box,g){
+ const p=g.palette||{};
+ const labels={verified:'Совпадение по модели',conflict:'Разные заводские цвета',ambiguous:'Неоднозначное сокращение',check:'Нужна проверка'};
+ const node=make('div','','evidence '+g.level);
+ node.append(make('strong',labels[g.level]||labels.check),make('p',g.note));
+ if(p.colors?.length){
+  node.append(make('p','Известные цвета · зависят от рынка · образцы приблизительные','muted'));
+  const chips=make('div','','swatches');
+  for(const name of p.colors){
+   const el=make('span'),tone=p.swatches?.[name];
+   if(tone){const dot=make('i');dot.style.backgroundColor=tone;el.append(dot)}
+   el.append(document.createTextNode(name));chips.append(el);
+  }
+  node.append(chips);
+ }
+ for(const [url,label] of [[p.source,'Производитель'],[p.extra,'Местный каталог']]){
+  if(!url?.startsWith('https://'))continue;
+  const link=make('a',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';node.append(link);
+ }
+ box.append(node);
+}
 function renderColors(){
  const q=$('colorQuery').value.trim().toLowerCase(), mode=$('colorFilter').value;
  const all=colorData.items;
- const pending=g=>g.state==='pending'&&!g.resolved;
+ const pending=g=>g.state==='pending'&&!g.resolved&&!g.covered;
  const list=all.filter(g=>{
   if(q&&!JSON.stringify(g).toLowerCase().includes(q))return false;
   return {pending:pending(g),safe:pending(g)&&g.allowed,check:pending(g)&&!g.allowed,
-   done:g.state!=='pending',resolved:g.resolved,all:true}[mode];
+   conflict:g.level==='conflict',wide:g.wide,done:g.state!=='pending',resolved:g.resolved||g.covered,all:true}[mode];
  });
- text('colorStats',colorData.job_id?'Сверка №'+colorData.job_id+' · Групп '+all.length+' · Ожидают '+all.filter(pending).length:'Нет завершённой сверки');
+ const total=all.filter(g=>g.items.length).length, todo=all.filter(pending).length;
+ const percent=total?Math.round((total-todo)*100/total):0;
+ $('colorProgress').value=percent;
+ text('colorStats',colorData.job_id?'Сверка №'+colorData.job_id+' · Разобрано '+(total-todo)+' из '+total+' ('+percent+'%) · Осталось '+todo:'Нет завершённой сверки');
  const root=$('colorBody');root.replaceChildren();
  colorIndex=list.length?(colorIndex+list.length)%list.length:0;
  text('colorPage',list.length?(colorIndex+1)+' / '+list.length:'');
@@ -249,35 +277,38 @@ function renderColors(){
  const g=list[colorIndex];
  if(!g){root.append(make('p','Нет групп по выбранному фильтру.','muted'));return}
  const box=make('article','','panel');root.append(box);
- const scope=g.scope==='family'?'Поставщик «'+g.supplier+'» · все объёмы памяти этой модели в том же регионе и сети':'Все поставщики · только эта карточка и вариант';
- box.append(make('p',g.category+' · '+(g.resolved?'Уже распознаётся':colorStates[g.state]),'muted'),make('h2',g.model),make('p',scope));
+ const wideScope='Все поставщики этой модели · тот же регион и сеть · все объёмы памяти';
+ const scope=g.scope==='model'?wideScope:g.scope==='family'?'Поставщик «'+g.supplier+'» · все объёмы памяти этой модели в том же регионе и сети':'Все поставщики · только эта карточка и вариант';
+ box.append(make('p',g.category+' · '+(g.covered?'Действует общее правило':g.state!=='pending'?colorStates[g.state]:g.resolved?'Уже распознаётся':colorStates[g.state]),'muted'),make('h2',displayModel(g.model)),make('p',scope));
  const pair=make('div','','finish');
  for(const [label,value] of [['В прайсе',g.alt],['На карточке',g.color]]){
   const half=make('div');half.append(make('span',label,'muted'),make('strong',value));pair.append(half)
  }
- box.append(pair);
+ box.append(pair);paletteInfo(box,g);
  const details=make('details');details.open=true;
  details.append(make('summary','Карточек '+g.cards+' · Примеров '+g.items.length));
  for(const item of g.items){
   const line=make('div','','rule-row');
   line.append(make('strong',item.model+' · #'+item.pid),make('p',item.name),
-    make('div',[item.supplier,item.price?item.price+' '+item.currency:'','Доставка '+item.days+' дн.'].filter(Boolean).join(' · '),'muted'));
+    make('div',[item.supplier,item.price?item.price+' '+item.currency:''].filter(Boolean).join(' · '),'quote'),make('div','Доставка · '+item.days+' раб. дн.','delivery'));
   details.append(line);
  }
  if(g.items.length)box.append(details);else box.append(make('p','Правило из предыдущих решений.','muted'));
- if(!colorData.owner||(g.resolved&&g.state==='pending'))return;
+ if(!colorData.owner||g.covered||(g.resolved&&g.state==='pending'))return;
  const actions=make('div','','decision');
- if(!g.allowed&&pending(g))box.append(make('p','Не удалось однозначно выделить оттенок или проверить правило. Подтверждение заблокировано.','note'));
+ if(!g.allowed&&pending(g)&&g.level!=='conflict')box.append(make('p','Не удалось однозначно выделить оттенок или проверить правило. Подтверждение заблокировано.','note'));
  function button(label,action){
   const b=make('button',label,action==='accept'?'primary':'');
   b.onclick=()=>work(async()=>{
-   if(!window.confirm(label+'?\n'+g.model+' · '+g.alt+' → '+g.color+'\n'+scope))return;
+   const area=action==='model'?wideScope+'\nВ примерах: '+g.affected.join(', '):scope;
+   if(!window.confirm(label+'?\n'+g.model+' · '+g.alt+' → '+g.color+'\n'+area))return;
    await api('color_decide',{job_id:colorData.job_id,key:g.key,action});
    await loadColors();notify('Решение сохранено. Цены не публиковались.');
   });actions.append(b);
  }
+ if(g.wide)button('Один цвет для всех поставщиков модели','model');
  if(g.state!=='pending')button('Отменить решение','undo');
- else {if(g.allowed)button('Один цвет','accept');button('Разные цвета','reject')}
+ else {if(g.allowed)button(g.scope==='family'?'Только для этого поставщика':'Один цвет для этой карточки','accept');button('Разные цвета','reject')}
  box.append(actions);
 }
 for(const id of ['colorQuery','colorFilter'])$(id).oninput=()=>{colorIndex=0;renderColors()};

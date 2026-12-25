@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from catalog_knowledge import connection, exists, prepare
-from . import learning, pricing
+from . import learning, pricing, palette
 
 
 def digest(obj):
@@ -39,6 +39,10 @@ def group_rows(rows, snapshot, decisions):
             offer = dict(original_name=name, supplier_id=sid)
             args = model, color, category, lookup
             reason = pricing.offer_mismatch(offer,*args)
+            g['base'] = pricing._attrs(pricing.cat.strip_color(model,color),
+                pricing.cmp.category({'cat':category}))['base']
+            g.setdefault('other_rules',False)
+            g['other_rules'] |= any((*key,alt) in decisions for key in keys if key != scope)
             changed = learning.substitute_color(name, alt, color)
             direct = reason is None
             g['resolved'] &= direct
@@ -87,7 +91,48 @@ def read(conn, write=False):
                          scope='family' if family else 'card',color=k[-2],alt=k[-1],
                          supplier=('#'+str(k[1])) if family else None,
                          model=k[3].split('|')[0] if family else k[2]+' #'+k[0])
+    decorate(groups,decisions)
     return jid,groups
+
+
+def decorate(groups, decisions):
+    by_rule=defaultdict(list)
+    for k,g in groups.items():
+        family=k[0]=='family'
+        base = k[3].split('|')[0] if family else g.get('base',g['model'])
+        g['palette']=palette.PALETTES.get(base,{})
+        g['level'],g['note']=palette.advice(base,g['alt'],g['color'])
+        if g['level']=='conflict':
+            g['allowed']=False
+        if not family:
+            continue
+        if k[1]==0:
+            g['scope']='model'
+            g['supplier']=None
+            continue
+        broad=(*learning.all_suppliers(k[:-1]),k[-1])
+        if any(other[0]=='family' and other[1] in (0,k[1]) and other[2:4]==k[2:4]
+               and other[-1]==k[-1] and other[-2]!=k[-2] and d['state']=='accepted'
+               for other,d in decisions.items()):
+            g.update(allowed=False,level='conflict',note='Для этого обозначения уже выбран другой цвет.')
+        if broad in decisions and g['state']=='pending':
+            g['covered']=True
+            g['allowed']=False
+        by_rule[broad].append((k,g))
+    for broad, related in by_rule.items():
+        # No propagation over refusals, different destinations or stale examples.
+        clash=any(k[0]=='family' and k[2:4]==broad[2:4] and k[-1]==broad[-1]
+                  and ((k[-2]!=broad[-2] and d['state']=='accepted') or
+                       (k[-2]==broad[-2] and d['state']=='rejected'))
+                  for k,d in decisions.items())
+        ok=(broad not in decisions and not clash and all(
+            g['allowed'] and not g.get('other_rules') and g['level'] not in ('ambiguous','conflict')
+            for k,g in related if g['items']))
+        preview=sorted((g['key'],g['supplier'] or '',g['cards']) for k,g in related if g['items'])
+        for k,g in related:
+            g['wide']=bool(ok and g['items'])
+            g['affected']=[x[1] for x in preview]
+            g['key']=digest([g['key'],preview,ok])
 
 
 def dashboard(owner,connect=None):
@@ -104,7 +149,7 @@ def dashboard(owner,connect=None):
 
 def decide(data,actor,connect=None):
     action = data.get('action')
-    if action not in ('accept','reject','undo'):
+    if action not in ('accept','reject','undo','model'):
         raise ValueError('Неизвестное действие.')
     with connection(connect) as conn:
         prepare(conn,write=True)
@@ -115,7 +160,12 @@ def decide(data,actor,connect=None):
         if not jid or jid != data.get('job_id') or not match:
             raise ValueError('Данные изменились. Обновите список.')
         k,g = match
-        if (action=='undo') != (g['state']!='pending'):
+        if action=='model':
+            if not g.get('wide') or k[0]!='family' or not k[1]:
+                raise ValueError('Общее правило недоступно. Проверьте конфликты и обновите список.')
+            k=(*learning.all_suppliers(k[:-1]),k[-1])
+            action='accept'
+        elif g.get('covered') or (action=='undo') != (g['state']!='pending'):
             raise ValueError('Обновите список решений.')
         if action=='accept' and not g['allowed']:
             raise ValueError('Требуется дополнительная проверка.')

@@ -168,7 +168,9 @@ def supplier_attrs(name,model,color,kind):
 def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     from .learning import aliases_for
     if identity.is_assisst(row.get('original_name'),row.get('condition_tags'),model,color,lookup.get('title')):return 'б/у (assisst)'
-    aliases=aliases_for(learned,lookup,category,model,color,row.get('supplier_id')) if learned else ()
+    scoped = lookup.get('status')=='exact' and 'iphone' in str(model).casefold()
+    aliases=aliases_for(learned if learned is not None else {},lookup,category,model,color,
+                        row.get('supplier_id')) if learned or scoped else ()
     # Only replace an explicitly recognized color token, never bypass validation.
     if aliases:
         from .learning import supplier_color, substitute_color
@@ -425,7 +427,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
                     d['matched_rows']+=1
                     model_suppliers[i].add(offer['supplier_id'])
                     lookup=lookups[i]
-                    reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned else offer_mismatch(offer,row[1],row[2],row[0],lookup)
+                    reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned or getattr(learned,"denied",None) else offer_mismatch(offer,row[1],row[2],row[0],lookup)
                     if reason is not None:
                         d['variant']+=1
                         rejection_reasons[i][reason]+=1
