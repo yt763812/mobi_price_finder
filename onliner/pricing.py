@@ -168,15 +168,31 @@ def supplier_attrs(name,model,color,kind):
 def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     from .learning import aliases_for
     if identity.is_assisst(row.get('original_name'),row.get('condition_tags'),model,color,lookup.get('title')):return 'б/у (assisst)'
-    scoped = lookup.get('status')=='exact' and 'iphone' in str(model).casefold()
-    aliases=aliases_for(learned if learned is not None else {},lookup,category,model,color,
-                        row.get('supplier_id')) if learned or scoped else ()
-    # Only replace an explicitly recognized color token, never bypass validation.
-    if aliases:
-        from .learning import supplier_color, substitute_color
-        detected=supplier_color(row.get('original_name') or '')
-        if detected in aliases:
-            row=dict(row, original_name=substitute_color(row['original_name'],detected,color))
+    from .learning import family_scope, supplier_color, substitute_color
+    from .palette import index, relation
+    sid=row.get('supplier_id')
+    family=family_scope(lookup,category,model,color,sid) if lookup.get('status')=='exact' else None
+    detected=None
+    names={}
+    if family:
+        base=family[3].split('|')[0]
+        extra=getattr(learned,'palettes',{}).get(family[2:4],())
+        names=index(base,extra)
+        if names:
+            detected=supplier_color(row.get('original_name') or '',tuple(names))
+            if detected and relation(base,detected,family[-1],extra)=='conflict':
+                return 'разные заводские цвета'
+    if learned or family or getattr(learned,'denied',None):
+        excluded=set()
+        aliases=aliases_for(learned if learned is not None else {},lookup,category,model,color,sid,
+                            excluded=excluded)
+        if aliases or excluded:
+            if not names:
+                detected=supplier_color(row.get('original_name') or '')
+            if detected in excluded:
+                return 'отклонённое соответствие цвета'
+            if detected in aliases:
+                row=dict(row, original_name=substitute_color(row['original_name'],detected,color))
     name=row.get('original_name') or ''
     kind=cmp.category({'cat':category})
     # Official catalog title has the final SIM/network specification.
@@ -427,7 +443,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
                     d['matched_rows']+=1
                     model_suppliers[i].add(offer['supplier_id'])
                     lookup=lookups[i]
-                    reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned or getattr(learned,"denied",None) else offer_mismatch(offer,row[1],row[2],row[0],lookup)
+                    reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned or getattr(learned,"denied",None) or getattr(learned,"palettes",None) else offer_mismatch(offer,row[1],row[2],row[0],lookup)
                     if reason is not None:
                         d['variant']+=1
                         rejection_reasons[i][reason]+=1

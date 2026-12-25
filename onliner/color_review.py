@@ -11,7 +11,9 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def group_rows(rows, snapshot, decisions):
+def group_rows(rows, snapshot, decisions, palettes=None):
+    learned=learning.AcceptedRules()
+    learned.palettes=palettes or {}
     groups = {}
     seen = set()
     for row in rows:
@@ -38,7 +40,7 @@ def group_rows(rows, snapshot, decisions):
                 state=decisions.get(k,{}).get('state','pending')))
             offer = dict(original_name=name, supplier_id=sid)
             args = model, color, category, lookup
-            reason = pricing.offer_mismatch(offer,*args)
+            reason = pricing.offer_mismatch(offer,*args,learned=learned)
             g['base'] = pricing._attrs(pricing.cat.strip_color(model,color),
                 pricing.cmp.category({'cat':category}))['base']
             g.setdefault('other_rules',False)
@@ -48,7 +50,7 @@ def group_rows(rows, snapshot, decisions):
             g['resolved'] &= direct
             if (direct or reason not in ('цвет','цвет не подтверждён','цвет или характеристики')
                     or learning.supplier_color(name) != alt or learning.obvious_conflict(color, alt)
-                    or changed == name or pricing.offer_mismatch(dict(offer,original_name=changed),*args)
+                    or changed == name or pricing.offer_mismatch(dict(offer,original_name=changed),*args,learned=learned)
                     or any((*key,alt) in decisions for key in keys if key != scope)):
                 g['allowed'] = False
             g['items'].append(dict(pid=pid,model=model,name=name,supplier=e.get('supplier'),
@@ -81,7 +83,9 @@ def read(conn, write=False):
                    (r['product_id'],r['category'],r['model']))
             decisions[(*key,r['shop_color'],r['supplier_color'])] = dict(
                 state='accepted' if r['accepted'] else 'rejected', at=str(r['decided_at']))
-    groups = group_rows(rows,snap,decisions)
+    palettes={(r['category'],r['family']):tuple(r['colors']) for r in
+              conn.execute('SELECT category,family,colors FROM onliner_model_palettes').fetchall()}
+    groups = group_rows(rows,snap,decisions,palettes)
     for k,d in decisions.items():
         if k in groups:
             continue
@@ -91,19 +95,31 @@ def read(conn, write=False):
                          scope='family' if family else 'card',color=k[-2],alt=k[-1],
                          supplier=('#'+str(k[1])) if family else None,
                          model=k[3].split('|')[0] if family else k[2]+' #'+k[0])
-    decorate(groups,decisions)
+    for (category,family),colors in palettes.items():
+        key=('family',0,category,family,'','')
+        groups[key]=dict(state='palette',key=digest(key),cards=0,items=[],allowed=False,
+                         resolved=False,category=category,scope='model',color='',alt='',
+                         supplier=None,model=family.split('|')[0])
+    decorate(groups,decisions,palettes)
     return jid,groups
 
 
-def decorate(groups, decisions):
+def decorate(groups, decisions, palettes=None):
     by_rule=defaultdict(list)
     for k,g in groups.items():
         family=k[0]=='family'
         base = k[3].split('|')[0] if family else g.get('base',g['model'])
-        g['palette']=palette.PALETTES.get(base,{})
-        g['level'],g['note']=palette.advice(base,g['alt'],g['color'])
+        extra=(palettes or {}).get(k[2:4],()) if family else ()
+        g['palette']=palette.profile(base,extra)
+        if family:
+            g['market']=' · '.join(x for x in k[3].split('|')[1:] if x)
+            g['key']=digest([g['key'],extra])
+        g['level'],g['note']=palette.advice(base,g['alt'],g['color'],extra)
+        if g['state']=='palette':
+            g.update(level='saved',note='Дополнения владельца действуют для всех поставщиков этой модели.')
+            continue
         if g['level']=='conflict':
-            g['allowed']=False
+            g.update(allowed=False,resolved=False)
         if not family:
             continue
         if k[1]==0:
@@ -149,17 +165,35 @@ def dashboard(owner,connect=None):
 
 def decide(data,actor,connect=None):
     action = data.get('action')
-    if action not in ('accept','reject','undo','model'):
+    if action not in ('accept','reject','undo','model','palette'):
         raise ValueError('Неизвестное действие.')
     with connection(connect) as conn:
         prepare(conn,write=True)
         conn.execute("LOCK TABLE onliner_jobs IN SHARE MODE")
-        conn.execute("LOCK TABLE onliner_color_learning, onliner_supplier_color_learning IN SHARE ROW EXCLUSIVE MODE")
+        conn.execute("LOCK TABLE onliner_color_learning, onliner_supplier_color_learning, onliner_model_palettes IN SHARE ROW EXCLUSIVE MODE")
         jid, groups = read(conn, True)
         match = next(((k,g) for k,g in groups.items() if g['key']==data.get('key')),None)
         if not jid or jid != data.get('job_id') or not match:
             raise ValueError('Данные изменились. Обновите список.')
         k,g = match
+        if action=='palette':
+            if k[0]!='family':
+                raise ValueError('Не удалось определить точную модель.')
+            colors=palette.validate_colors(data.get('colors'))
+            base=k[3].split('|')[0]
+            standard=palette.PALETTES.get(base,{}).get('colors',())
+            if {palette.nrm(x) for x in colors} & {palette.nrm(x) for x in standard}:
+                raise ValueError('Введите только дополнительные цвета.')
+            if colors:
+                conn.execute("""INSERT INTO onliner_model_palettes(category,family,colors,actor_id)
+                    VALUES (%s,%s,%s,%s) ON CONFLICT(category,family) DO UPDATE SET
+                    colors=excluded.colors,actor_id=excluded.actor_id,updated_at=now()""",
+                    (*k[2:4],list(colors),actor))
+            else:
+                conn.execute('DELETE FROM onliner_model_palettes WHERE category=%s AND family=%s',k[2:4])
+            return {'ok':True}
+        if g['state']=='palette':
+            raise ValueError('Выберите правило цвета.')
         if action=='model':
             if not g.get('wide') or k[0]!='family' or not k[1]:
                 raise ValueError('Общее правило недоступно. Проверьте конфликты и обновите список.')

@@ -65,7 +65,7 @@ class AcceptedRules(dict):
     """Keep negative decisions available when resolving broader aliases."""
 
 
-def aliases_for(rules,lookup,category,model,color,supplier_id):
+def aliases_for(rules,lookup,category,model,color,supplier_id, *, excluded=None):
     keys = rule_keys(lookup,category,model,color,supplier_id)
     exact = set().union(*(rules.get(k,()) for k in keys))
     denied = getattr(rules,'denied',{})
@@ -74,29 +74,31 @@ def aliases_for(rules,lookup,category,model,color,supplier_id):
         local=keys[-1]
         broad=all_suppliers(local)
         exact.update(rules.get(broad,()))
-        from .palette import VERIFIED, advice
+        from .palette import VERIFIED, index, relation
         base=local[3].split('|')[0]
-        blocked.update(a for a in exact if advice(base,a,local[-1])[0]=='conflict')
+        extra=getattr(rules,'palettes',{}).get(local[2:4],())
+        names=index(base,extra)
+        if local[-1] in names:
+            exact.update(a for a in names if a!=local[-1] and
+                         relation(base,a,local[-1],extra)=='verified' and not obvious_conflict(a,local[-1]))
+        blocked.update(a for a in exact if relation(base,a,local[-1],extra)=='conflict')
         if local[3].endswith('|global'):
             exact.update(a for (m,a),c in VERIFIED.items() if m==base and c==local[-1])
         blocked.update(denied.get(broad,()))
         for key in (local,broad,keys[0]):
             other=getattr(rules,'targets',{}).get(key[:-1],{})
             blocked.update(alias for alias,colors in other.items() if colors != {key[-1]})
+    if excluded is not None:
+        excluded.update(blocked)
     return exact-blocked
 
 
-@lru_cache(maxsize=4096)
-def supplier_color(name):
+@lru_cache(maxsize=32768)
+def supplier_color(name, extra=()):
     """Return one unambiguous explicit color token; prefer longer phrases."""
     s=cmp.nrm(name)
     hits=[]
-    terms={cmp.nrm(x) for _,aliases in COLORS for x in aliases}
-    terms.update(cmp.COLOR_ALIAS)
-    terms.update(PIXEL_MOONSTONE)
-    terms.update(_BASIC_LOOKUP)
-    terms.update(a for aliases in FINISH_ALIASES.values() for a in aliases)
-    for term in sorted(terms,key=lambda x:(-len(x),x)):
+    for term in _terms(extra):
         if not term or term not in s:continue
         for match in re.finditer(r'(?<!\w)'+re.escape(term)+r'(?!\w)',s):
             if not any(match.start()<end and match.end()>start for start,end,_ in hits):
@@ -116,8 +118,12 @@ def substitute_color(name,old,new):
 def load_rules(rows):
     accepted,denied=AcceptedRules(),{}
     accepted.targets={}
+    accepted.palettes={}
     accepted.denied=denied
     for r in rows:
+        if 'colors' in r:
+            accepted.palettes[(r['category'],r['family'])]=tuple(r['colors'])
+            continue
         if r.get('family') is not None:
             key=('family',int(r['supplier_id']),r['category'],r['family'],r['shop_color'])
         else:
@@ -179,3 +185,14 @@ def obvious_conflict(first,second):
     neighboring=({'blue','light_blue'},{'purple','lilac'},{'gray','silver'},{'gold','beige'})
     neighboring += ({'teal','green'},{'teal','blue'},{'teal','light_blue'},{'ultramarine','blue'},{'ultramarine','purple'},{'black_titanium','black'},{'white_titanium','white'},{'blue_titanium','blue'},{'natural_titanium','gray'},{'natural_titanium','silver'},{'desert_titanium','gold'},{'desert_titanium','beige'},{'desert_titanium','brown'},{'burgundy','red'},{'obsidian','black'},{'moonstone','gray'},{'moonstone','blue'},{'graphite','gray'},{'graphite','black'})
     return bool(a and b and a!=b and {a,b} not in neighboring)
+
+
+@lru_cache(maxsize=1024)
+def _terms(extra):
+    terms={cmp.nrm(x) for _,aliases in COLORS for x in aliases}
+    terms.update(cmp.COLOR_ALIAS)
+    terms.update(PIXEL_MOONSTONE)
+    terms.update(_BASIC_LOOKUP)
+    terms.update(a for aliases in FINISH_ALIASES.values() for a in aliases)
+    terms.update(extra)
+    return sorted(terms,key=lambda x:(-len(x),x))

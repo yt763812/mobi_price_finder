@@ -162,7 +162,8 @@ def run(job_id, focus_id=None):
                 FROM onliner_candidates WHERE last_job_id=%s AND pricing->>'status'='no_offer'
                 AND catalog_lookup->>'status'='exact'""", (job_id,)).fetchall()
             rules = learning.load_rules(conn.execute('SELECT * FROM onliner_color_learning').fetchall()
-                        + conn.execute('SELECT * FROM onliner_supplier_color_learning').fetchall())
+                        + conn.execute('SELECT * FROM onliner_supplier_color_learning').fetchall()
+                        + conn.execute('SELECT category,family,colors FROM onliner_model_palettes').fetchall())
             with conn.cursor(name='color_audit') as cur:
                 cur.itersize = 3000
                 cur.execute(supplier_index.LEGACY_SQL)
@@ -174,8 +175,8 @@ def run(job_id, focus_id=None):
         groups = color_review.dashboard(True)['items']
         stats = {key:sum(bool(g.get(key)) for g in groups) for key in ('wide','covered')}
         stats['palette'] = sum(bool(g['palette'].get('colors')) for g in groups)
-        stats['pending'] = sum(g['state']=='pending' and not g['resolved'] and not g.get('covered') for g in groups)
-        for level in ('conflict','ambiguous','verified','check'):
+        stats['pending'] = sum(g['state']=='pending' and g['level']!='conflict' and not g['resolved'] and not g.get('covered') for g in groups)
+        for level in ('conflict','ambiguous','verified','likely','check'):
             stats[level] = sum(g['level']==level for g in groups)
         log.info('COLOR_REVIEW stats=%s', stats)
         log.info('COLOR_REVIEW groups=%s resolved=%s allowed=%s', len(groups),

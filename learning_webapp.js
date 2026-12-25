@@ -238,7 +238,7 @@ function displayModel(value){
 }
 function paletteInfo(box,g){
  const p=g.palette||{};
- const labels={verified:'Совпадение по модели',conflict:'Разные заводские цвета',ambiguous:'Неоднозначное сокращение',check:'Нужна проверка'};
+ const labels={saved:'Моя палитра',likely:'Вероятно, один цвет',verified:'Совпадение по модели',conflict:'Разные заводские цвета',ambiguous:'Неоднозначное сокращение',check:'Нужна проверка'};
  const node=make('div','','evidence '+g.level);
  node.append(make('strong',labels[g.level]||labels.check),make('p',g.note));
  if(p.colors?.length){
@@ -260,11 +260,11 @@ function paletteInfo(box,g){
 function renderColors(){
  const q=$('colorQuery').value.trim().toLowerCase(), mode=$('colorFilter').value;
  const all=colorData.items;
- const pending=g=>g.state==='pending'&&!g.resolved&&!g.covered;
+ const pending=g=>g.level!=='conflict'&&g.state==='pending'&&!g.resolved&&!g.covered;
  const list=all.filter(g=>{
   if(q&&!JSON.stringify(g).toLowerCase().includes(q))return false;
   return {pending:pending(g),safe:pending(g)&&g.allowed,check:pending(g)&&!g.allowed,
-   conflict:g.level==='conflict',wide:g.wide,done:g.state!=='pending',resolved:g.resolved||g.covered,all:true}[mode];
+   likely:pending(g)&&g.level==='likely',saved:g.state==='palette',conflict:g.level==='conflict',wide:pending(g)&&g.wide,done:['accepted','rejected'].includes(g.state),resolved:g.resolved||g.covered,all:true}[mode];
  });
  const total=all.filter(g=>g.items.length).length, todo=all.filter(pending).length;
  const percent=total?Math.round((total-todo)*100/total):0;
@@ -279,12 +279,29 @@ function renderColors(){
  const box=make('article','','panel');root.append(box);
  const wideScope='Все поставщики этой модели · тот же регион и сеть · все объёмы памяти';
  const scope=g.scope==='model'?wideScope:g.scope==='family'?'Поставщик «'+g.supplier+'» · все объёмы памяти этой модели в том же регионе и сети':'Все поставщики · только эта карточка и вариант';
- box.append(make('p',g.category+' · '+(g.covered?'Действует общее правило':g.state!=='pending'?colorStates[g.state]:g.resolved?'Уже распознаётся':colorStates[g.state]),'muted'),make('h2',displayModel(g.model)),make('p',scope));
+ box.append(make('p',g.category+' · '+(g.state==='palette'?'Моя палитра':g.level==='conflict'?'Исключено из подбора':g.covered?'Действует общее правило':g.state!=='pending'?colorStates[g.state]:g.resolved?'Уже распознаётся':colorStates[g.state]),'muted'),make('h2',displayModel(g.model)),make('p',scope));
  const pair=make('div','','finish');
  for(const [label,value] of [['В прайсе',g.alt],['На карточке',g.color]]){
   const half=make('div');half.append(make('span',label,'muted'),make('strong',value));pair.append(half)
  }
- box.append(pair);paletteInfo(box,g);
+ if(g.state!=='palette')box.append(pair);
+ paletteInfo(box,g);
+ if(colorData.owner && ['family','model'].includes(g.scope)){
+  const edit=make('details'),input=make('textarea'),save=make('button','Сохранить палитру');
+  const label=make('label','Дополнительные заводские цвета через запятую. Чтобы удалить дополнения, очистите поле и сохраните.');
+  input.value=(g.palette?.added||[]).join(', ');
+  input.placeholder='Например, Navy, Mint Green, White';
+  label.append(input);
+  edit.append(make('summary','Дополнить палитру модели'),make('p',wideScope+' · '+(g.market||'регион не указан'),'muted'),label,save);
+  save.onclick=()=>work(async()=>{
+   const colors=input.value.split(/[,;\n]/).map(s=>s.trim()).filter(Boolean);
+   if(!window.confirm(displayModel(g.model)+' · '+wideScope+'\n'+(colors.join(', ')||'Удалить дополнения?')))return;
+   await api('color_decide',{job_id:colorData.job_id,key:g.key,action:'palette',colors});
+   await loadColors();notify('Палитра обновлена. Цены не публиковались.');
+  });
+  box.append(edit);
+ }
+ if(g.state==='palette')return;
  const details=make('details');details.open=true;
  details.append(make('summary','Карточек '+g.cards+' · Примеров '+g.items.length));
  for(const item of g.items){
@@ -294,7 +311,7 @@ function renderColors(){
   details.append(line);
  }
  if(g.items.length)box.append(details);else box.append(make('p','Правило из предыдущих решений.','muted'));
- if(!colorData.owner||g.covered||(g.resolved&&g.state==='pending'))return;
+ if(!colorData.owner||g.covered||(g.level==='conflict'&&g.state==='pending')||(g.resolved&&g.state==='pending'))return;
  const actions=make('div','','decision');
  if(!g.allowed&&pending(g)&&g.level!=='conflict')box.append(make('p','Не удалось однозначно выделить оттенок или проверить правило. Подтверждение заблокировано.','note'));
  function button(label,action){

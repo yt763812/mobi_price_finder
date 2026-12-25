@@ -74,6 +74,10 @@ def init():
 
 
 def init_learning(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS onliner_model_palettes (
+        category TEXT NOT NULL, family TEXT NOT NULL, colors TEXT[] NOT NULL,
+        actor_id BIGINT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY(category,family))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_color_learning (
         product_id TEXT NOT NULL, category TEXT NOT NULL, model TEXT NOT NULL,
         shop_color TEXT NOT NULL, supplier_color TEXT NOT NULL,
@@ -94,7 +98,8 @@ def init_learning(conn):
 def learned_colors():
     with connect() as conn:
         return (conn.execute('SELECT * FROM onliner_color_learning').fetchall() +
-                conn.execute('SELECT * FROM onliner_supplier_color_learning').fetchall())
+                conn.execute('SELECT * FROM onliner_supplier_color_learning').fetchall() +
+                conn.execute('SELECT category,family,colors FROM onliner_model_palettes').fetchall())
 
 
 def decide_color(candidate_id, index, actor_id, accepted):
@@ -111,6 +116,13 @@ def decide_color(candidate_id, index, actor_id, accepted):
         if not key or not ex.get('color'):return 'missing'
         if accepted and obvious_conflict(row['color'],ex['color']):return 'conflict'
         family_key=family_scope(lookup,row['category'],row['model'],row['color'],ex.get('supplier_id'))
+        if accepted and family_key:
+            from .palette import advice
+            profile=conn.execute('SELECT colors FROM onliner_model_palettes WHERE category=%s AND family=%s',
+                                 family_key[2:4]).fetchone()
+            if advice(family_key[3].split('|')[0],ex['color'],row['color'],
+                      tuple(profile['colors']) if profile else ())[0]=='conflict':
+                return 'conflict'
         if family_key:
             # One supplier alias must not point at two different colors of the
             # same model/market. The unique index also protects concurrent edits.
@@ -371,4 +383,5 @@ def decide(candidate_id, actor_id, new_status):
             conn.execute('''INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
                 VALUES (%s,%s,%s,%s)''',(candidate_id,actor_id,row['status'],new_status))
             return 'ok'
+
 

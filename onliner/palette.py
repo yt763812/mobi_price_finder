@@ -1,5 +1,7 @@
 """Palette evidence is informational. Only named, scoped pairs can affect a quote."""
 import json
+from functools import lru_cache
+import re
 from pathlib import Path
 from .comparison import nrm
 
@@ -17,14 +19,70 @@ TERMS = {'серый':'gray','серебристый':'silver','grey':'gray','ч
          'фиолетовый':'purple','бежевый':'beige','золотистый':'gold'}
 
 
-def advice(model, alt, color):
+# Literal translations only. A model may have two similar finishes, so an
+# alias mapping to multiple entries is never used as positive evidence.
+_NAMES = {
+    'mint green': ('мятный','мятно зеленый','mint'),
+    'navy': ('темно синий','темно-синий','dark blue'),
+    'jetblack': ('jet black','глубокий черный'),
+    'icyblue': ('icy blue','ice blue','ледяной голубой'),
+    'white': ('wht',), 'red': ('красный',), 'yellow': ('желтый',),
+    'orange': ('оранжевый',), 'brown': ('коричневый',),
+    'beige': ('бежевый',), 'graphite': ('графит','графитовый'),
+}
+# These shorter terms are safe only for the listed model.
+_SHORT = {'samsung galaxy s25 fe': {'jetblack':('black','черный'), 'icyblue':('голубой',)}}
+
+
+def validate_colors(colors):
+    if not isinstance(colors,list) or len(colors)>24:
+        raise ValueError('Укажите до 24 заводских цветов.')
+    result=[]
+    for color in colors:
+        if not isinstance(color,str) or not re.fullmatch(r'[^\W\d_][^\W_]*(?:[ -][^\W_]+)*',color) or len(color)>48:
+            raise ValueError('Введите названия цветов через запятую, без артикулов и спецсимволов.')
+        if nrm(color) in {nrm(x) for x in result}:
+            raise ValueError('Цвет повторяется.')
+        result.append(color)
+    return tuple(result)
+
+
+@lru_cache(maxsize=1024)
+def index(base, extra=()):
+    names={}
+    for name in (*PALETTES.get(base,{}).get('colors',()),*extra):
+        shade=nrm(name).replace('grey','gray')
+        short=shade.removeprefix('awesome ')
+        terms={shade,short,*_NAMES.get(short,()),*_SHORT.get(base,{}).get(short,())}
+        terms.update(a for a,b in TERMS.items() if b==short)
+        for term in terms:
+            names.setdefault(nrm(term),set()).add(shade)
+    return names
+
+
+def relation(base, a, b, extra=()):
+    names=index(base,extra)
+    left,right=names.get(a),names.get(b)
+    if left and right:
+        if left.isdisjoint(right):
+            return 'conflict'
+        if len(left)==len(right)==1:
+            return 'verified'
+        return 'ambiguous'
+    return 'check'
+
+
+def advice(model, alt, color, extra=()):
     base = nrm(model)
-    card = PALETTES.get(base, {})
-    finishes = {nrm(x).replace('grey','gray') for x in card.get('colors',())}
     a, b = nrm(alt), nrm(color)
-    left, right = TERMS.get(a,a), TERMS.get(b,b)
-    if left != right and left in finishes and right in finishes:
-        return 'conflict','Производитель перечисляет эти цвета отдельно.'
+    left=TERMS.get(a,a)
+    result=relation(base,a,b,extra)
+    if result=='conflict':
+        return 'conflict','В палитре модели это разные цвета. Предложение исключено.'
+    if result=='ambiguous':
+        return 'ambiguous','Обозначение подходит нескольким оттенкам. Проверьте артикул.'
+    if base=='samsung galaxy a57' and a in ('lilac','awesome lilac') and b=='фиолетовый':
+        return 'likely','Вероятно, это Awesome Lilac (сиреневый). Сверьте цвет карточки перед подтверждением.'
     if base == 'samsung galaxy s25 ultra' and left == 'black':
         return 'ambiguous','Есть Titanium Black и Titanium Jetblack. Нужен точный оттенок.'
     if base == 'honor x9d' and a=='gold' and b=='бежевый':
@@ -32,9 +90,11 @@ def advice(model, alt, color):
     if VERIFIED.get((base,a)) == b:
         return 'verified', ('Orange — сокращение Cosmic Orange в этой палитре.' if a=='orange'
                             else 'Glacier обозначают как ледяной голубой. См. также местный каталог.')
-    if left!=right and a in GRAY and b in GRAY:
+    if result=='verified':
+        return 'verified','Оба обозначения соответствуют одному цвету в палитре модели.'
+    if left!=TERMS.get(b,b) and a in GRAY and b in GRAY:
         return 'ambiguous','Серый и серебристый могут отличаться. Уточните заводское название.'
-    if not finishes:
+    if not index(base,extra):
         return 'check','Нет проверенной палитры этой модели. Сверьте артикул и обозначение цвета.'
     return 'check','Список может отличаться для разных рынков. Проверьте оттенок по артикулу.'
 
@@ -52,8 +112,12 @@ _TONES = {
     'green':'#649477','orange':'#ea843c','brown':'#835f4b','red':'#b73f47',
     'yellow':'#f4d45c','teal':'#399694','jade':'#85a895','indigo':'#525789',
 }
-for _profile in PALETTES.values():
-    _profile['swatches'] = {
-        name: next((hex_value for term, hex_value in _TONES.items() if term in name.lower()), None)
-        for name in _profile['colors']
-    }
+def profile(base,extra=()):
+    original=PALETTES.get(base,{})
+    colors=list(original.get('colors',()))
+    colors.extend(extra)
+    return dict(original,colors=colors,added=extra,swatches={
+        name: next((tone for term,tone in _TONES.items() if term in name.lower()),None)
+        for name in colors
+    })
+
