@@ -8,15 +8,23 @@
 .analysis-line{display:grid;grid-template-columns:1fr auto;gap:3px 12px;align-items:center;margin:10px 0}.analysis-line .progress{grid-column:1/-1;margin:0}.analysis-line strong{font-variant-numeric:tabular-nums}.proposal{padding:14px 0;border-top:1px solid var(--line)}.proposal:first-child{border-top:0}.proposal-phrase{font-size:17px;font-weight:650;margin:10px 0;padding:9px 10px;background:var(--bg);border-radius:8px}.proposal details{margin:12px 0}.proposal textarea{margin-top:7px}.proposal button{width:100%}.proposal .record{margin-top:5px}.tabs{scrollbar-width:thin}
 .proposal-group{margin:10px 0;border:1px solid var(--line);border-radius:11px;padding:10px}.proposal-group>summary,.proposal>summary{cursor:pointer;min-height:36px;font-weight:650}.proposal>summary{font-size:14px;line-height:1.55}.proposal{padding:9px 0}.proposal .row button{width:auto;flex:1}.proposal textarea{min-height:60px}.proposal .muted{margin:4px 0}.proposal .proposal-phrase{font-size:15px}.proposal-summary-note{display:block;color:var(--muted);font-size:12px;font-weight:400;margin:4px 0}.proposal-group>summary{font-size:15px}
 .quality-box{padding:12px;border:1px solid var(--line);border-radius:9px;margin:12px 0}.quality-box.conflict{border-color:#c95151}.quality-box p{margin:5px 0}.quality-box .record{padding:5px 0}#qualityConflictDetails,#qualityExamples{margin-top:12px}#qualityConflicts .record button{margin-top:8px}
+
+#colors .finish{display:grid;grid-template-columns:1fr 1fr;gap:12px;background:var(--bg);border-radius:11px;padding:12px;margin:12px 0}
+#colors .finish strong{display:block;font-size:17px}
+#colors .rule-row{padding:10px 0;border-top:1px solid var(--line)}
+#colors .decision{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#colors .decision button{flex:auto}
+#colors summary{padding:10px 0;cursor:pointer}
+#colors input,#colors select{width:100%;margin-top:8px}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer src="/learning.js?v=quality1"></script>
+<script defer src="/learning.js?v=colors1"></script>
 </head><body><main>
 <header class="row spread"><div><div class="muted">PRICEFINDER · БАЗА ЗНАНИЙ</div><h1>Центр обучения</h1></div><button id="refresh">Обновить</button></header>
 <p class="muted" id="role">Проверка доступа…</p>
 <p id="message" role="status" aria-live="polite"></p>
 <div id="app" hidden>
-<nav class="tabs" aria-label="Разделы"><button data-tab="queue" aria-selected="true">Очередь</button><button data-tab="analytics" aria-selected="false">Аналитика</button><button data-tab="bulk" aria-selected="false">Массовая диагностика</button><button data-tab="rules" aria-selected="false">Правила</button><button data-tab="history" aria-selected="false">История</button></nav>
+<nav class="tabs" aria-label="Разделы"><button data-tab="queue" aria-selected="true">Очередь</button><button data-tab="colors" aria-selected="false">Цвета</button><button data-tab="analytics" aria-selected="false">Аналитика</button><button data-tab="bulk" aria-selected="false">Массовая диагностика</button><button data-tab="rules" aria-selected="false">Правила</button><button data-tab="history" aria-selected="false">История</button></nav>
 <section id="queue">
 <div class="stats"><div class="stat"><strong id="total">0</strong><span class="muted">Всего</span></div><div class="stat"><strong id="done">0</strong><span class="muted">Проверено</span></div><div class="stat"><strong id="pending">0</strong><span class="muted">Осталось</span></div></div>
 <div class="progress"><div id="progress"></div></div>
@@ -55,6 +63,14 @@
 </article>
 <p id="empty" class="panel" hidden>Нет карточек по выбранным фильтрам.</p>
 <div class="row nav"><button id="prev">Назад</button><button id="next">Пропустить / далее</button></div>
+</section>
+<section id="colors" hidden>
+<div class="panel"><h2>Обучение цветам</h2><p id="colorStats"></p>
+<p class="muted">Цены из последней проверки. Правила действуют при следующей сверке. Публикация не запускается.</p>
+<input id="colorQuery" type="search" placeholder="Модель, поставщик, цвет или ID" aria-label="Поиск по цветам">
+<select id="colorFilter" aria-label="Статус проверки"><option value="pending">Ожидают решения</option><option value="safe">Можно подтвердить</option><option value="check">Нужны сведения</option><option value="done">Сохранённые решения</option><option value="resolved">Уже распознаются</option><option value="all">Все группы</option></select>
+</div><div id="colorBody"></div>
+<div class="row nav"><button id="colorPrev">Назад</button><span id="colorPage"></span><button id="colorNext">Пропустить</button></div>
 </section>
 <section id="analytics" hidden>
 <div class="panel"><h2>Итоги обучения</h2><p class="muted" id="analysisScope"></p><div id="analysisLabels"></div>

@@ -217,7 +217,7 @@ $('bulkNext').addEventListener('click',()=>work(async()=>{if(bulkOffset+8<bulkDa
 $('bulkGroupPrev').addEventListener('click',()=>work(async()=>{bulkGroupOffset=Math.max(0,bulkGroupOffset-10);await loadBulk()}));
 $('bulkGroupNext').addEventListener('click',()=>work(async()=>{if(bulkGroupOffset+10<bulkData.groups_total){bulkGroupOffset+=10;await loadBulk()}}));
 
-async function openTab(name){tab=name;for(const id of ['queue','analytics','bulk','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='analytics')await loadAnalytics();if(name==='bulk')await loadBulk();if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
+async function openTab(name){tab=name;for(const id of ['queue','colors','analytics','bulk','rules','history'])$(id).hidden=id!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));if(name==='colors')await loadColors();if(name==='analytics')await loadAnalytics();if(name==='bulk')await loadBulk();if(name==='rules')await loadRules();if(name==='history')await loadHistory()}
 $('refresh').addEventListener('click',()=>work(async()=>{await loadQueue();await openTab(tab);notify('Данные обновлены.')}));
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>work(()=>openTab(b.dataset.tab))));
 document.querySelectorAll('[data-label]').forEach(b=>b.addEventListener('click',()=>decide(b.dataset.label)));
@@ -226,4 +226,63 @@ $('prev').addEventListener('click',()=>{if(index>0){index--;render()}});$('next'
 $('ruleKind').addEventListener('change',()=>$('attributeFields').hidden=$('ruleKind').value!=='attribute');$('saveRule').addEventListener('click',saveRule);
 $('rulePrev').addEventListener('click',()=>work(async()=>{ruleOffset=Math.max(0,ruleOffset-5);await loadRules()}));$('ruleNext').addEventListener('click',()=>work(async()=>{ruleOffset+=5;await loadRules()}));
 $('historyPrev').addEventListener('click',()=>work(async()=>{historyOffset=Math.max(0,historyOffset-20);await loadHistory()}));$('historyNext').addEventListener('click',()=>work(async()=>{historyOffset+=20;await loadHistory()}));
+let colorData={items:[]}, colorIndex=0;
+const colorStates={accepted:'Подтверждено',rejected:'Отклонено',pending:'Ожидает решения'};
+async function loadColors(){
+ colorData=await api('colors');
+ renderColors();
+}
+function renderColors(){
+ const q=$('colorQuery').value.trim().toLowerCase(), mode=$('colorFilter').value;
+ const all=colorData.items;
+ const pending=g=>g.state==='pending'&&!g.resolved;
+ const list=all.filter(g=>{
+  if(q&&!JSON.stringify(g).toLowerCase().includes(q))return false;
+  return {pending:pending(g),safe:pending(g)&&g.allowed,check:pending(g)&&!g.allowed,
+   done:g.state!=='pending',resolved:g.resolved,all:true}[mode];
+ });
+ text('colorStats',colorData.job_id?'Сверка №'+colorData.job_id+' · Групп '+all.length+' · Ожидают '+all.filter(pending).length:'Нет завершённой сверки');
+ const root=$('colorBody');root.replaceChildren();
+ colorIndex=list.length?(colorIndex+list.length)%list.length:0;
+ text('colorPage',list.length?(colorIndex+1)+' / '+list.length:'');
+ $('colorPrev').hidden=list.length<2;$('colorNext').hidden=list.length<2;
+ const g=list[colorIndex];
+ if(!g){root.append(make('p','Нет групп по выбранному фильтру.','muted'));return}
+ const box=make('article','','panel');root.append(box);
+ const scope=g.scope==='family'?'Поставщик «'+g.supplier+'» · все объёмы памяти этой модели в том же регионе и сети':'Все поставщики · только эта карточка и вариант';
+ box.append(make('p',g.category+' · '+(g.resolved?'Уже распознаётся':colorStates[g.state]),'muted'),make('h2',g.model),make('p',scope));
+ const pair=make('div','','finish');
+ for(const [label,value] of [['В прайсе',g.alt],['На карточке',g.color]]){
+  const half=make('div');half.append(make('span',label,'muted'),make('strong',value));pair.append(half)
+ }
+ box.append(pair);
+ const details=make('details');details.open=true;
+ details.append(make('summary','Карточек '+g.cards+' · Примеров '+g.items.length));
+ for(const item of g.items){
+  const line=make('div','','rule-row');
+  line.append(make('strong',item.model+' · #'+item.pid),make('p',item.name),
+    make('div',[item.supplier,item.price?item.price+' '+item.currency:'','Доставка '+item.days+' дн.'].filter(Boolean).join(' · '),'muted'));
+  details.append(line);
+ }
+ if(g.items.length)box.append(details);else box.append(make('p','Правило из предыдущих решений.','muted'));
+ if(!colorData.owner||(g.resolved&&g.state==='pending'))return;
+ const actions=make('div','','decision');
+ if(!g.allowed&&pending(g))box.append(make('p','Не удалось однозначно выделить оттенок или проверить правило. Подтверждение заблокировано.','note'));
+ function button(label,action){
+  const b=make('button',label,action==='accept'?'primary':'');
+  b.onclick=()=>work(async()=>{
+   if(!window.confirm(label+'?\n'+g.model+' · '+g.alt+' → '+g.color+'\n'+scope))return;
+   await api('color_decide',{job_id:colorData.job_id,key:g.key,action});
+   await loadColors();notify('Решение сохранено. Цены не публиковались.');
+  });actions.append(b);
+ }
+ if(g.state!=='pending')button('Отменить решение','undo');
+ else {if(g.allowed)button('Один цвет','accept');button('Разные цвета','reject')}
+ box.append(actions);
+}
+for(const id of ['colorQuery','colorFilter'])$(id).oninput=()=>{colorIndex=0;renderColors()};
+$('colorNext').onclick=()=>{colorIndex++;renderColors()};
+$('colorPrev').onclick=()=>{colorIndex--;renderColors()};
+
 tg?.ready();tg?.expand();work(loadQueue);
+

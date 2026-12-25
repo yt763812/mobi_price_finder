@@ -109,6 +109,8 @@ def _color_candidates(model,color,kind,supplier_radio):
         if cmp.nrm(color) in {cmp.nrm(x) for x in aliases}:
             candidates.update(cmp.nrm(x) for x in aliases)
     target=_attrs(model,kind)
+    from .finish_names import synonyms
+    candidates.update(synonyms(target['base'], color))
     for alias in set(cmp.COLOR_ALIAS) | set(identity.MODEL_COLORS.get(target['base'],{})) | {'темно синий','dark blue','navy blue','синий'}:
         if (identity.color_matches(target['base'],color,alias,target.get('radio'),supplier_radio) if kind=='smartphone' else cat.exact_color(color,alias)): candidates.add(alias)
     return tuple(sorted(candidates,key=len,reverse=True))

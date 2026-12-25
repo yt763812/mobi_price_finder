@@ -135,7 +135,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404,{'error':'Not found'})
     def do_POST(self):
         try:
-            learning=self.path in ('/api/learning/queue','/api/learning/history','/api/learning/rules','/api/learning/decide','/api/learning/rule','/api/learning/revoke','/api/learning/analytics','/api/learning/approve_proposal','/api/learning/dismiss_proposal','/api/learning/bulk','/api/learning/bulk_approve')
+            learning=self.path in ('/api/learning/colors','/api/learning/color_decide','/api/learning/queue','/api/learning/history','/api/learning/rules','/api/learning/decide','/api/learning/rule','/api/learning/revoke','/api/learning/analytics','/api/learning/approve_proposal','/api/learning/dismiss_proposal','/api/learning/bulk','/api/learning/bulk_approve')
             publication=self.path in ('/api/publication/list','/api/publication/approve','/api/publication/competitor','/api/publication/preview','/api/publication/confirm','/api/publication/journal','/api/publication/cancel','/api/publication/lock','/api/publication/price','/api/publication/progress','/api/publication/profile','/api/publication/run','/api/publication/shop','/api/publication/withdraw','/api/publication/locked','/api/publication/unlock','/api/publication/diagnostic')
             if not learning and not publication and self.path not in ('/api/session','/api/history'):
                 return self.reply(404,{'error':'Not found'})
@@ -194,4 +194,5 @@ def start_server():
     threading.Thread(target=server.serve_forever,name='price-history-webapp',daemon=True).start()
     log.info('Price history Mini App listening on port %s',port)
     return server
+
 

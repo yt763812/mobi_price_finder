@@ -161,6 +161,13 @@ def save_rule(data,actor_id,*,connect=None):
 
 
 def dispatch(path,data,uid,owner):
+    if path in ('/api/learning/colors','/api/learning/color_decide'):
+        from onliner import color_review
+        if path.endswith('/colors'):
+            return color_review.dashboard(owner)
+        if not owner:
+            raise PermissionError('Правила цветов может менять только владелец.')
+        return color_review.decide(data,int(uid))
     if path=='/api/learning/bulk':
         from onliner.bulk_procurement import dashboard
         return dashboard(data.get('offset',0),data.get('group_offset',0))
@@ -194,3 +201,4 @@ def dispatch(path,data,uid,owner):
         row=knowledge.revoke(integer(data.get('rule_id')),int(uid))
         return {'id':row['id']}
     raise ValueError('Неизвестное действие.')
+

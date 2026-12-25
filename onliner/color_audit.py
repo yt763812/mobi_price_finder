@@ -170,5 +170,9 @@ def run(job_id, focus_id=None):
         if examples is not None and not result.get('partial'):
             save_review(store.connect, job_id, examples)
         log.info('COLOR_AUDIT job=%s result=%s', job_id, result)
+        from . import color_review
+        groups = color_review.dashboard(True)['items']
+        log.info('COLOR_REVIEW groups=%s resolved=%s allowed=%s', len(groups),
+                 sum(g['resolved'] for g in groups),sum(g['allowed'] for g in groups))
     except Exception as exc:
         log.warning('COLOR_AUDIT failed: %s', type(exc).__name__)

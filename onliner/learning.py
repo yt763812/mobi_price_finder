@@ -2,6 +2,7 @@
 import re
 from functools import lru_cache
 from . import comparison as cmp
+from .finish_names import TRANSLATIONS
 from product_parser import COLORS, PIXEL_MOONSTONE
 
 def scope(lookup,category,model,color):
@@ -131,6 +132,16 @@ BASIC_COLORS = {
     'graphite': ('graphite','графитовый','графитовый серый','графит'),
 }
 _BASIC_LOOKUP = {cmp.nrm(alias):key for key,aliases in BASIC_COLORS.items() for alias in aliases}
+
+# Model-scoped translations are applied only by pricing. Here the vocabulary
+# can veto conflicting decisions; sharing a family is never approval.
+for _palette in TRANSLATIONS.values():
+    for _original, _localized in _palette.items():
+        _group = _BASIC_LOOKUP.get(_original, _original)
+        _BASIC_LOOKUP.setdefault(_original, _group)
+        _BASIC_LOOKUP.setdefault(_localized, _group)
+_BASIC_LOOKUP['лавандовый'] = 'lavender'
+
 
 def obvious_conflict(first,second):
     a,b=_BASIC_LOOKUP.get(cmp.nrm(first)),_BASIC_LOOKUP.get(cmp.nrm(second))
