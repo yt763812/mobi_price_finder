@@ -13,6 +13,7 @@ def run_full_store(max_pages=100, report=None):
     import psycopg
     from web_worker import LOCK_KEY
     from mts_full_store_snapshot import replace_full_store
+    from scrapers.core import RobotsUnavailable, RobotsRestricted
 
     dsn = os.environ['DATABASE_URL']
 
@@ -29,10 +30,10 @@ def run_full_store(max_pages=100, report=None):
             # Diagnostic modes are always read-only, regardless of COMMIT flag.
             if os.getenv('MTS_FAST_PROBE', '0') == '1':
                 from mts_fast_probe import run_fast_probe
-                return run_fast_probe(emit=emit)
+                return 5 if run_fast_probe(emit=emit)==0 else 2
             if os.getenv('MTS_DIAGNOSTIC_ONLY', '0') == '1':
                 from mts_diagnostic import run_diagnostic
-                return run_diagnostic(emit=emit)
+                return 5 if run_diagnostic(emit=emit)==0 else 2
 
             from mts_full_store import collect_full_store
             merged, summary = collect_full_store(max_pages=max_pages, emit=emit)
@@ -47,11 +48,19 @@ def run_full_store(max_pages=100, report=None):
 
             if os.getenv('MTS_FULL_STORE_COMMIT', '0') != '1':
                 emit('PREVIEW ONLY: full replacement candidate built; set MTS_FULL_STORE_COMMIT=1 after reviewing summary')
-                return 0
+                return 5
 
             saved = replace_full_store(merged)
             emit('MTS_FULL_REPLACED ' + str(saved))
             return 0
+        except RobotsUnavailable as exc:
+            emit('MTS_NETWORK_UNAVAILABLE '+str(exc))
+            emit('NOT SAVED: public site unreachable; previous supplier snapshot remains intact')
+            return 4
+        except RobotsRestricted as exc:
+            emit('MTS_ROBOTS_RESTRICTED '+str(exc))
+            emit('NOT SAVED: crawl policy unavailable or restrictive; previous supplier snapshot remains intact')
+            return 2
         except Exception:
             traceback.print_exc()
             emit('NOT SAVED: full-store failure; previous supplier snapshot remains intact')
@@ -143,3 +152,4 @@ def run_watches_check(max_pages=100, report=None):
             return 2
         finally:
             conn.execute('SELECT pg_advisory_unlock(%s)', (LOCK_KEY,))
+

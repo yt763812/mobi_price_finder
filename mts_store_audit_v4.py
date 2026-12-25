@@ -63,6 +63,8 @@ def normalize_url(url):
 
 
 def transient(exc):
+    if isinstance(exc, (PermissionError, ValueError)):
+        return False
     if isinstance(exc, HTTPError):
         return exc.code in (408, 429, 500, 502, 503, 504)
     return isinstance(exc, (TimeoutError, ConnectionResetError, ConnectionAbortedError,
@@ -230,3 +232,4 @@ def main():
 
 if __name__ == '__main__':
     raise SystemExit(main())
+

@@ -24,14 +24,14 @@ class StoredOffer:
 
 
 def run(categories, max_pages=50, report=None):
-    """Return 0 on success, 2 on validation/error, 3 when already running."""
+    """0 saved, 2 validation error, 3 busy, 4 network unavailable, 5 preview."""
     # Full-store mode is opt-in. Existing five-category behavior is unchanged.
     if (os.getenv('MTS_FULL_STORE_ENABLED', '0') == '1'
             and set(categories) == set(CATEGORIES)):
         from mts_full_store_worker import run_full_store
         return run_full_store(max_pages=max_pages, report=report)
     import psycopg
-    from scrapers.core import PublicFetcher
+    from scrapers.core import PublicFetcher, RobotsUnavailable, RobotsRestricted
     from scrapers.mts_catalog import crawl_mts_catalog
     from scrapers.shops import SHOPS
     from scrapers.storage import init, save_observations
@@ -41,8 +41,6 @@ def run(categories, max_pages=50, report=None):
         raise RuntimeError('DATABASE_URL is not configured')
     shop = SHOPS['mts']
     delay = float(os.getenv('SCRAPER_DELAY_SECONDS', '2'))
-    fetcher = PublicFetcher(shop.domain, delay=delay,
-                            user_agent=os.getenv('SCRAPER_USER_AGENT', 'MobiPriceFinder/0.1'))
     def emit(message):
         print(message, flush=True)
         if report:
@@ -54,6 +52,15 @@ def run(categories, max_pages=50, report=None):
             emit('MTS: другой сбор уже выполняется')
             return 3
         try:
+            try:
+                fetcher = PublicFetcher(shop.domain, delay=delay,
+                            user_agent=os.getenv('SCRAPER_USER_AGENT', 'MobiPriceFinder/0.1'))
+            except RobotsUnavailable as exc:
+                emit('MTS_NETWORK_UNAVAILABLE '+str(exc))
+                return 4
+            except RobotsRestricted as exc:
+                emit('MTS_ROBOTS_RESTRICTED '+str(exc))
+                return 2
             with psycopg.connect(dsn, connect_timeout=10) as conn:
                 init(conn)
                 failed = False
@@ -120,3 +127,4 @@ def main():
 
 if __name__ == '__main__':
     raise SystemExit(main())
+

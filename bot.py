@@ -2372,9 +2372,11 @@ async def mts_update_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             from web_worker import CATEGORIES, run
             result = await asyncio.to_thread(run, CATEGORIES, int(os.getenv('MTS_MAX_PAGES', '50')))
             descriptions = {
-                0: '✅ Сбор МТС завершён; результаты сохранены в web_offers.',
-                2: '⚠️ Сбор завершился с ошибками. Проверь Deploy Logs; часть категорий могла сохраниться.',
+                0: '✅ Сбор МТС завершён; прайс поставщика обновлён.',
+                2: '⚠️ Сбор завершился с ошибками. Полный прайс не заменён. Подробности в Deploy Logs.',
                 3: '⏳ Другой сбор МТС уже выполняется. Новый не запущен.',
+                4: '❌ Не удалось установить соединение с интернет-магазином МТС. Прайс не обновлён.',
+                5: 'ℹ️ Диагностика/предпросмотр завершены. Прайс поставщика не обновлялся.',
             }
             await context.bot.send_message(chat_id, descriptions.get(result, f'MTS: код завершения {result}'))
         except Exception:
@@ -2383,6 +2385,28 @@ async def mts_update_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         finally:
             state['running'] = False
     context.application.create_task(perform(), name='mts_manual_update')
+
+
+async def mts_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only status of the real supplier snapshot, not an import trigger."""
+    if not is_owner(update):
+        await update.effective_message.reply_text('🔒 Диагностика доступна только владельцу.')
+        return
+    try:
+        import asyncio
+        from mts_daily_scheduler import snapshot_status
+        row=await asyncio.to_thread(snapshot_status)
+        stamp=_price_import_time(row['last_price_import_at'])
+        warning='\n⚠️ Нет актуальных закупочных предложений МТС.' if not row['fresh'] else ''
+        await update.effective_message.reply_text(
+            f"МТС — состояние прайса\nПоследняя запись в базу: {stamp}\n"
+            f"Сохранено товаров: {row['stored']}\nАктуальных по сроку прайса: {row['fresh']}\n"
+            f"Срок действия: {row['validity_hours'] or '—'} ч\n"
+            f"Расписание: 07:00 и 15:00 (Минск){warning}"
+        )
+    except Exception:
+        logger.exception('MTS status failed')
+        await update.effective_message.reply_text('Не удалось прочитать состояние прайса МТС.')
 
 
 async def mts_home_check_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2501,6 +2525,7 @@ def main():
         app.add_handler(CommandHandler(command, handler))
     app.add_handler(CommandHandler('cancelrate', cancelrate))
     app.add_handler(CommandHandler('mtsupdate', mts_update_command))
+    app.add_handler(CommandHandler('mtsstatus', mts_status_command))
     app.add_handler(CommandHandler('mtshomecheck', mts_home_check_command))
     app.add_handler(CommandHandler('mtswatchescheck', mts_watches_check_command))
     a1_bot_integration.register(app)
