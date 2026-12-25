@@ -274,6 +274,10 @@ def main():
         from threading import Thread
         from . import color_audit
         Thread(target=color_audit.run, args=(int(audit_job), os.getenv('ONLINER_COLOR_AUDIT_PRODUCT')), daemon=True).start()
+    if os.getenv('ONLINER_RETAIL_PROBE')=='1':
+        from threading import Thread
+        from . import retail_probe
+        Thread(target=retail_probe.run,daemon=True).start()
     last_schedule_check=0
     while True:
         try:
@@ -316,3 +320,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

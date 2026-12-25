@@ -85,6 +85,8 @@ def build_payload(item, discounts=None, *, quote_only=False):
     pid=str(lookup.get('product_id') or '')
     if lookup.get('status')!='exact' or p.get('status')!='ok' or not pid.isdigit() or int(pid)<=0 or not lookup.get('title'):
         raise ValueError('Нет точного productId или закупки.')
+    from .retail_stock import require_snapshot
+    require_snapshot(p)
     if lookup.get('existing_count',0)>1 or item.get('publication_duplicate'):
         raise ValueError('Несколько предложений одного productId; нужна ручная проверка.')
     if not is_iphone(item):
@@ -344,6 +346,8 @@ def verify_purchase(item, payload=None, *, strict_tax=False):
     from .store import learned_colors
     from price_history import get_bsb_usd_sale_rate
     lookup=item['catalog_lookup']; p=item['pricing']
+    from .retail_stock import require_snapshot
+    require_snapshot(p)
     rate=get_bsb_usd_sale_rate()
     rules,_=load_rules(learned_colors())
     proof=p.get('manufacturer_proof')

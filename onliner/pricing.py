@@ -84,6 +84,7 @@ def quote(p,section_id,rate):
         acquiring_percent='4',acquiring_byn=money(sale*ACQUIRING),
         recommended_byn=money(sale),rate=str(rate))
     if p.get('offer_updated_at'):result['offer_updated_at']=str(p['offer_updated_at'])
+    if p.get('retail_stock'):result['retail_stock']=p['retail_stock']
     return result
 
 @lru_cache(maxsize=4096)
@@ -396,6 +397,8 @@ def _annotate(sheets, *, combined=False, job_id=None):
             trial_stats = {'error': type(exc).__name__}
     color_suggestions=defaultdict(dict)
     best={}
+    from . import retail_stock
+    retail=defaultdict(dict)
     diagnostics=defaultdict(Counter)
     model_suppliers=defaultdict(set)
     confirmed=defaultdict(set)
@@ -495,18 +498,51 @@ def _annotate(sheets, *, combined=False, job_id=None):
                     if not p:
                         d['tax_or_price']+=1
                         continue
+                    if retail_stock.is_retail(offer.get('supplier_name')):
+                        # All ordinary supplier quotes take precedence. No HTTP
+                        # calls inside the streaming database scan.
+                        url=offer.get('source_url')
+                        retail[i][(sid,url)]=dict(offer)
+                        continue
                     d['eligible']+=1
                     eligible[i].add(offer['supplier_id'])
                     if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
                         best[i]=p
             progress.report(done=True)
     index_stats=discovery.finish()
+    # Retail is considered only when the exact variant has no ordinary
+    # purchase candidate. Unknown stock is never priced.
+    for i, offers in retail.items():
+        if i in best:
+            continue
+        for offer in offers.values():
+            status=retail_stock.check(offer)
+            if not status['ok']:
+                reason=status['reason']
+                diagnostics[i]['retail_stock']+=1
+                rejection_reasons[i][reason]+=1
+                fast_rejections[i][reason]+=1
+                example=dict(name=offer['original_name'][:180],supplier=offer['supplier_name'],
+                    reason=reason,days=offer['delivery_workdays'],price=str(offer['price']),currency=offer['currency'])
+                if len(fast_examples[i])<3:fast_examples[i].append(example)
+                if len(rejection_examples[i])<5:rejection_examples[i].append(example)
+                continue
+            p=purchase(offer,rate)
+            if p is None:continue
+            p['retail_stock']=status
+            diagnostics[i]['eligible']+=1
+            eligible[i].add(offer['supplier_id'])
+            if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
+                best[i]=p
     for i,p in best.items():
         row=rows[i]
         results[id(row)]=quote(p,lookups[i]['section_id'],rate) or {'status':'no_offer'}
     for i,row in enumerate(rows):
         result=results[id(row)]
         if result['status'] in ('no_tariff','no_rate'):continue
+        if result['status']=='no_offer' and diagnostics[i]['retail_stock']:
+            result['reason']='Закупка в А1/МТС: '+next((r for r in fast_rejections[i] if r in
+                (retail_stock.UNKNOWN,retail_stock.ONE,retail_stock.ZERO)),retail_stock.UNKNOWN)
         result['diagnostics']=dict(diagnostics[i])
         result['supplier_counts']={'model':len(model_suppliers[i]),'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
         result['rejection_reasons']=dict(rejection_reasons[i])

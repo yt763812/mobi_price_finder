@@ -122,7 +122,10 @@ def color_rewrite(t,offer,rule):
 
 
 def evaluate(t,offer,rate,learned,*,review=None,rule=None,facts=None,fact_only=False,conflict_fields=None):
-    from . import fact_procurement as fp
+    from . import fact_procurement as fp, retail_stock
+    # The secondary verifier may enrich identity, not bypass live retail stock.
+    if retail_stock.is_retail(offer.get('supplier_name')):
+        return 'retail_stock_unconfirmed',None
     if facts is not None:
         contradictions=fp.conflicts(t,offer['original_name'],facts)
         if contradictions:
@@ -297,4 +300,5 @@ def run(sheets,rate,learned,connect,*,verified=None):
     result=sorted(best.values(),key=lambda x:(priority[x['kind']],Decimal(x['cost_byn']),x['product_id']))
     return dict(targets=len(targets),counts=dict(counts),independent_conflicts=dict(independent),cards=dict(totals),examples=result[:20],
                 examples_total=len(result),seconds=round(time.monotonic()-start,2))
+
 
