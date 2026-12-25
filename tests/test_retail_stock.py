@@ -50,21 +50,19 @@ class RetailPolicyTests(unittest.TestCase):
         for url in ('https://shop.a1.by.evil.com/catalog/p/test','http://shop.a1.by/catalog/p/test','https://evil@shop.a1.by/catalog/p/test'):
             self.assertFalse(retail_stock.valid_url('shop.a1.by',url))
 
-    def test_inventory_threshold_and_unrestricted_price(self):
+    def test_online_order_and_unrestricted_price(self):
         for net in retail_stock.NETWORKS:
             url='https://'+net+('/catalog/p/test' if net=='shop.a1.by' else '/audio/test/')
             item=dict(supplier_name=net,source_url=url,price='109.00',currency='BYN')
-            minsk=lambda address,**kw:dict(city='Минск',address=address,available=True,**kw)
             record=dict(network=net,url=url,complete=True,unrestricted_price=True,currency='BYN',price='109.00',
-                        stores=[minsk('ул. Первая, 1'),minsk('ул. Вторая, 2')])
-            def assess(stores=None,**changes):
-                return retail_stock.evaluate(item,dict(record,**changes,**({'stores':stores} if stores is not None else {})))
+                        online_available=True,city='Минск',method='delivery')
+            def assess(**changes):return retail_stock.evaluate(item,dict(record,**changes))
             self.assertTrue(assess()['ok'])
-            self.assertEqual(assess([minsk('ул. Первая, 1')])['reason'],retail_stock.ONE)
-            self.assertEqual(assess([dict(city='Гродно',address='ул. Третья, 3',available=True)])['reason'],retail_stock.ZERO)
-            self.assertEqual(assess([minsk('ул. Первая, 1'),minsk('ул. Первая 1')])['reason'],retail_stock.ONE)
-            self.assertEqual(assess([minsk('ул. Первая, 1',display=True),minsk('ул. Вторая, 2')])['reason'],retail_stock.ONE)
-            self.assertEqual(assess([minsk('ул. Первая, 1',quantity=1),minsk('ул. Вторая, 2')])['reason'],retail_stock.ONE)
+            self.assertTrue(assess(method='pickup')['ok'])
+            self.assertEqual(assess(online_available=False)['reason'],retail_stock.OFFLINE)
+            self.assertEqual(assess(online_available=None)['reason'],retail_stock.UNKNOWN)
+            self.assertEqual(assess(city='Гродно')['reason'],retail_stock.UNKNOWN)
+            self.assertEqual(assess(method=None)['reason'],retail_stock.UNKNOWN)
             self.assertEqual(assess(complete=False)['reason'],retail_stock.UNKNOWN)
             self.assertEqual(assess(url='https://'+net+'/other')['reason'],retail_stock.UNKNOWN)
             self.assertEqual(assess(unrestricted_price=False)['reason'],retail_stock.CONDITIONAL)
@@ -73,15 +71,25 @@ class RetailPolicyTests(unittest.TestCase):
             retail_stock.require_snapshot(quote)
             with patch.object(retail_stock,'read_live',return_value=record):
                 retail_stock.require_live(item,quote)
-            with patch.object(retail_stock,'read_live',return_value=dict(record,stores=[record['stores'][0]])):
-                with self.assertRaisesRegex(ValueError,'один магазин'):
+            with patch.object(retail_stock,'read_live',return_value=dict(record,online_available=False)):
+                with self.assertRaisesRegex(ValueError,'отсутствует в интернет-магазине'):
                     retail_stock.require_live(item,quote)
+            with self.assertRaises(ValueError):
+                retail_stock.require_snapshot(dict(quote,retail_stock=dict(assess(),policy=None,stores=['1','2'])))
+
+    def test_limited_network_errors(self):
+        gate=retail_stock.ScanGate()
+        item={'supplier_name':'shop.a1.by'}
+        with patch.object(retail_stock,'check',return_value={'ok':False,'reason':retail_stock.FETCH_FAILED}) as check, patch.object(retail_stock.time,'sleep'):
+            gate.check(item);gate.check(item)
+            self.assertEqual(gate.check(item)['reason'],retail_stock.DEFERRED)
+            self.assertEqual(check.call_count,2)
 
     def test_retail_can_be_chosen_only_with_valid_evidence(self):
         url='https://shop.a1.by/catalog/p/test'
         item=dict(offers()[0],supplier_name='shop.a1.by',price='109',currency='BYN',source_url=url)
         data=dict(network='shop.a1.by',url=url,complete=True,unrestricted_price=True,currency='BYN',price='109',
-                  stores=[dict(city='Минск',address='ул. Первая, 1',available=True),dict(city='Минск',address='ул. Вторая, 2',available=True)])
+                  online_available=True,city='Минск',method='delivery')
         with patch.object(retail_stock,'read_live',return_value=data):
             q=self.scan([item])
         self.assertEqual(q['status'],'ok')

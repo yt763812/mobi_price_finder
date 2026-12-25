@@ -20,6 +20,8 @@ def prepare_snapshot(results):
     warnings = []
     selected = {}
     stats = []
+    offline_urls = {item['url'] for result in results.values() for item in result.get('products', [])
+                    if item.get('offline_only') is True}
     for section in SECTIONS:
         result = results.get(section)
         if result is None:
@@ -41,8 +43,12 @@ def prepare_snapshot(results):
             errors.append(f'{section}: empty catalog')
         priced = 0
         unpriced = 0
+        offline = 0
         for item in result.get('products', []):
             url = item['url']
+            if url in offline_urls:
+                offline += 1
+                continue
             p = item.get('price_byn')
             if p is None:
                 unpriced += 1
@@ -64,11 +70,13 @@ def prepare_snapshot(results):
                 continue
             selected[url] = {**item, 'price_byn':str(amount), 'section':section}
         stats.append({'section': section, 'found':found, 'expected':expected,
-                      'priced':priced, 'without_price':unpriced})
+                      'priced':priced, 'without_price':unpriced, 'offline_only':offline})
+    # A contradictory online/offline observation never rescues an excluded URL.
+    for url in offline_urls:selected.pop(url,None)
     if not selected:
         errors.append('no priced products')
     return {'ready_to_commit':not errors, 'errors':errors, 'warnings':warnings, 'statistics':stats,
-            'unique_priced':len(selected), 'selected':selected}
+            'unique_priced':len(selected), 'offline_excluded':len(offline_urls), 'selected':selected}
 
 
 def save_supplier(snapshot):
@@ -179,3 +187,4 @@ if __name__=='__main__':
     args=ap.parse_args()
     if not 1<=args.max_pages<=100: ap.error('max-pages must be 1..100')
     raise SystemExit(run(args.max_pages,args.pause,args.timeout,args.commit))
+

@@ -125,7 +125,7 @@ class PublicFetcher:
         self.robot.read()
         if self.robot.disallow_all or self.robot.default_entry is None and not self.robot.entries and not self.robot.allow_all:
             raise RuntimeError(f'robots.txt unavailable or restrictive: {domain}')
-    def get(self, url: str) -> str:
+    def get(self, url: str, *, exact_product=False) -> str:
         parsed = urlparse(url)
         if parsed.scheme != 'https' or parsed.netloc != self.domain:
             raise ValueError('URL outside allowed domain')
@@ -139,6 +139,8 @@ class PublicFetcher:
             self.last_request = time.monotonic()
         request = urllib.request.Request(url, headers={'User-Agent': self.agent, 'Accept': 'text/html'})
         with urllib.request.urlopen(request, timeout=20) as response:
+            if exact_product and response.geturl().rstrip('/') != url.rstrip('/'):
+                raise ValueError('Product detail redirected to a different offer')
             content_type = response.headers.get('Content-Type', '')
             if 'text/html' not in content_type:
                 raise ValueError('Unexpected content type')
@@ -146,3 +148,4 @@ class PublicFetcher:
             if len(payload) > 4_000_000:
                 raise ValueError('Response too large')
             return payload.decode(response.headers.get_content_charset() or 'utf-8', errors='replace')
+

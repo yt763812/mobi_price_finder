@@ -513,6 +513,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
     def apply_retail():
         """Resolve retail only after ordinary and manufacturer-assisted quotes."""
         checked={}
+        gate=retail_stock.ScanGate()
         for i, offers in retail.items():
             row=rows[i]
             result=row[-1]
@@ -521,7 +522,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
             review=[]
             for offer in offers.values():
                 k=(offer['supplier_id'],offer.get('source_url'),offer['original_name'],str(offer['price']),offer['currency'])
-                if k not in checked:checked[k]=retail_stock.check(offer)
+                if k not in checked:checked[k]=gate.check(offer)
                 status=checked[k]
                 if not status['ok']:
                     reason=status['reason']

@@ -13,6 +13,7 @@ from threading import Lock
 from html.parser import HTMLParser
 from decimal import Decimal
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit, parse_qsl, urlencode
+from retail_web import offline_label, mts_detail_offline
 from scrapers.mts import CardsParser, read_price
 from scrapers.mts_crawl import PaginationLinks, page_number
 from scrapers.mts_modern import discover_cards, detail_offer, _product_link
@@ -62,7 +63,8 @@ class CatalogResult:
     pagination_anomalies: list = None
     preorder_skipped: int = 0
     graded_skipped: int = 0
-    excluded_urls: tuple = ()  # explicit preorder / graded URL; never a network error
+    excluded_urls: tuple = ()  # explicit exclusion URL; never a network error
+    online_unavailable_skipped: int = 0
 
 
 class _VisiblePrices(HTMLParser):
@@ -127,16 +129,15 @@ def _verify_conflict(fetcher, offer, alternatives):
 
 
 
-def discover_catalogue_preorders(html, page_url):
-    """Identify preorder-only product tiles across MTS card markup generations.
+def _discover_catalogue_labels(html, page_url, predicate):
+    """Identify explicit status labels in MTS product tiles across markup generations.
 
-    Match an explicit preorder CTA/status to the nearest compact product tile.
+    Match a CTA/status to the nearest compact product tile.
     Repeated image/title links to the same URL count as one product. Prices are
     deliberately ignored: MTS may display indicative prices for preorder items.
     """
     soup = BeautifulSoup(html, 'lxml')
     main = soup.select_one('main') or soup.select_one('[role=main]') or soup
-    preorder_word = re.compile(r'\bпредзаказ\w*\b', re.I)
     found = {}
 
     def product_links(container):
@@ -152,7 +153,7 @@ def discover_catalogue_preorders(html, page_url):
 
     # MTS has used plain buttons, nested spans, anchors, and accessible labels
     # for the same action. Inspect visible labels and common accessibility attrs.
-    action_nodes = main.find_all(['button', 'a', 'input', 'span', 'div'])
+    action_nodes = main.find_all(['button', 'a', 'input', 'span', 'div', 'p'])
     for action in action_nodes:
         values = [
             action.get_text(' ', strip=True),
@@ -162,7 +163,7 @@ def discover_catalogue_preorders(html, page_url):
             action.get('data-availability', ''),
             action.get('data-action', ''),
         ]
-        if not any(preorder_word.search(str(value or '')) for value in values):
+        if not any(predicate(str(value or '')) for value in values):
             continue
 
         for ancestor in list(action.parents)[:12]:
@@ -178,6 +179,14 @@ def discover_catalogue_preorders(html, page_url):
                 found.update(candidates)
                 break
     return found
+
+
+def discover_catalogue_preorders(html, page_url):
+    return _discover_catalogue_labels(html,page_url,lambda text: bool(re.search(r'\bпредзаказ\w*\b',text,re.I)))
+
+
+def discover_catalogue_offline(html,page_url):
+    return _discover_catalogue_labels(html,page_url,offline_label)
 
 
 # Only explicitly labelled condition-grade product slugs are excluded.
@@ -265,6 +274,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
     graded_skipped = 0
     seen_preorder_urls = set()
     seen_graded_urls = set()
+    offline_urls = set()
     explicitly_excluded_urls = set()
     incomplete = False
     pagination_probe_count = 0
@@ -300,7 +310,10 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             return cached
         try:
             detail_html = fetcher.get(url)
-            answer = detail_offer(detail_html, url, card.name)
+            if mts_detail_offline(detail_html,card.name,url):
+                answer=(None,None,'MTS_OFFLINE_SKIP')
+            else:
+                answer = detail_offer(detail_html, url, card.name)
             # Only skip a confirmed pre-order that has no verified single-payment
             # price. This is never used to mask timeouts or parser failures.
             if isinstance(answer, tuple) and len(answer) == 3:
@@ -326,7 +339,10 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
         sku, exact, error = future.result()  # get_verified always returns a 3-tuple
         if error is None and (not sku or not isinstance(exact, Decimal) or exact <= 0):
             error = 'detail returned missing/invalid verified SKU or price'
-        if error == 'MTS_PREORDER_SKIP':
+        if error == 'MTS_OFFLINE_SKIP':
+            offline_urls.add(card.url)
+            explicitly_excluded_urls.add(card.url)
+        elif error == 'MTS_PREORDER_SKIP':
             preorder_skipped += 1
             explicitly_excluded_urls.add(card.url)
         elif error is not None:
@@ -397,11 +413,21 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             # CTA status overrides any displayed BYN amount: MTS can show an
             # indicative price even though the only action is "Предзаказ".
             preorder_urls = set(preorders)
-            excluded_urls = preorder_urls | graded_urls
+            catalogue_offline = set(discover_catalogue_offline(html,page_url))
+            catalogue_offline.update(urljoin(page_url,c.url) for c in parser.cards
+                                     if c.url and offline_label(c.availability)
+                                     and valid_store_product_url(urljoin(page_url,c.url),catalogue_url))
+            catalogue_offline -= preorder_urls | graded_urls
+            # Explicit observations override prior priced observations even on
+            # overlapping/repeated pages; still keep coverage accounting intact.
+            unseen_offline = catalogue_offline - offline_urls
+            offline_urls.update(catalogue_offline)
+            explicitly_excluded_urls.update(catalogue_offline)
+            excluded_urls = preorder_urls | graded_urls | catalogue_offline
             parser.cards = [c for c in parser.cards
                             if urljoin(page_url, c.url or '') not in excluded_urls]
             modern = [c for c in modern if c.url not in excluded_urls]
-            if not parser.cards and not modern and not preorders and not graded_urls:
+            if not parser.cards and not modern and not preorders and not graded_urls and not catalogue_offline:
                 if category in {'home_all', 'watches'}:
                     forensic = inspect_unparsed_catalogue_page(html, page_url)
                     print(
@@ -460,6 +486,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             page_urls.update(c.url for c in modern)
             page_urls.update(preorders)
             page_urls.update(graded_urls)
+            page_urls.update(catalogue_offline)
             if page_urls and page_urls.issubset(seen_urls):
                 if expected_page_count is not None and n <= expected_page_count:
                     incomplete = True
@@ -478,7 +505,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             preorder_skipped += len(unseen_preorders)
             graded_skipped += len(unseen_graded)
             seen_urls.update(page_urls)
-            cards_total += len(parser.cards) + len(modern) + len(unseen_preorders) + len(unseen_graded)
+            cards_total += len(parser.cards) + len(modern) + len(unseen_preorders) + len(unseen_graded) + len(unseen_offline)
             if unseen_preorders:
                 print(f'MTS_PREORDER_PAGE section={category} page={n} '
                       f'preorders_on_page={len(unseen_preorders)} '
@@ -496,6 +523,10 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
                 if not (card.sku and card.name and card.url and dest.scheme == 'https'
                         and valid_store_product_url(url, catalogue_url)):
                     issues.append((card.sku or '?', 'invalid SKU/name/link'))
+                    continue
+                if offline_label(card.availability):
+                    offline_urls.add(url)
+                    explicitly_excluded_urls.add(url)
                     continue
                 price = read_price(card.displayed_price)
                 if price is None:
@@ -550,13 +581,13 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             drain_details(block=False)
             print(f'MTS catalog-only {category}: pages={len(visited)}, cards={cards_total}, '
                   f'priced={len(products)}, preorders_skipped={preorder_skipped}, '
-                  f'graded_skipped={graded_skipped}, issues={len(issues)}, pending={len(futures)}, page_seconds={time.monotonic() - started_page:.1f}', flush=True)
+                  f'graded_skipped={graded_skipped}, offline_skipped={len(offline_urls)}, issues={len(issues)}, pending={len(futures)}, page_seconds={time.monotonic() - started_page:.1f}', flush=True)
             links = PaginationLinks()
             links.feed(html)
             last_page_links = {p for href in links.hrefs
                                if (p := page_number(urljoin(page_url, href), catalogue_url))}
             last_page_card_count = (len(parser.cards) + len(modern)
-                                    + len(unseen_preorders) + len(unseen_graded))
+                                    + len(unseen_preorders) + len(unseen_graded) + len(unseen_offline))
             for href in links.hrefs:
                 next_url = urljoin(page_url, href)
                 next_n = page_number(next_url, catalogue_url)
@@ -604,6 +635,9 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
                                                  'BYN', False, '', '')
                     print(f'MTS_DETAIL_RECOVERED section={category} round={round_no} '
                           f'url={card.url}', flush=True)
+                elif error == 'MTS_OFFLINE_SKIP':
+                    offline_urls.add(card.url)
+                    explicitly_excluded_urls.add(card.url)
                 elif error == 'MTS_PREORDER_SKIP':
                     preorder_skipped += 1
                     explicitly_excluded_urls.add(card.url)
@@ -629,7 +663,7 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
         counter_note = (
             f'advertised {advertised_total} cards, {cards_total} accounted for '
             f'(including {preorder_skipped} confirmed preorders and '
-            f'{graded_skipped} graded exclusions)')
+            f'{graded_skipped} graded and {len(offline_urls)} offline exclusions)')
         # A mutable catalogue counter can be stale or include cards not exposed
         # in the public listing. If every advertised page was fetched, this is a
         # coverage warning, not by itself a reason to preserve yesterday's price.
@@ -654,6 +688,8 @@ def crawl_mts_catalog(fetcher, catalogue_url, category, max_pages=50, max_produc
             products[key] = replace(original, price=resolved)
             print(f'MTS catalog-only {category}: CONFLICT RESOLVED sku={sku} url={url} '
                   f'price={resolved}; {reason}', flush=True)
-    result = CatalogResult(list(products.values()), len(visited), cards_total, issues, incomplete, conflicts, pagination_probe_count, pagination_anomalies, preorder_skipped, graded_skipped, tuple(sorted(explicitly_excluded_urls)))
-    print(f'MTS_CRAWLER_RETURN {CRAWLER_VERSION} section={category} pages={result.pages} cards={result.cards} priced={len(result.products)} preorders_skipped={result.preorder_skipped} graded_skipped={result.graded_skipped} issues={len(result.issues)} incomplete={result.incomplete}', flush=True)
+    products={key: item for key,item in products.items() if item.url not in offline_urls}
+    result = CatalogResult(list(products.values()), len(visited), cards_total, issues, incomplete, conflicts, pagination_probe_count, pagination_anomalies, preorder_skipped, graded_skipped, tuple(sorted(explicitly_excluded_urls)), len(offline_urls))
+    print(f'MTS_CRAWLER_RETURN {CRAWLER_VERSION} section={category} pages={result.pages} cards={result.cards} priced={len(result.products)} preorders_skipped={result.preorder_skipped} graded_skipped={result.graded_skipped} offline_skipped={result.online_unavailable_skipped} issues={len(result.issues)} incomplete={result.incomplete}', flush=True)
     return result
+

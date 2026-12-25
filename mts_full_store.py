@@ -9,6 +9,7 @@ import unicodedata
 from collections import defaultdict
 from decimal import Decimal
 from urllib.parse import urlsplit
+from retail_web import offline_label
 from mts_store_audit_v4 import SECTIONS, BASELINE_MIN_PAGES, RetryingFetcher, normalize_url
 
 # More specific sections take precedence over their parent categories.
@@ -137,6 +138,10 @@ def collect_full_store(*, max_pages=100, delay=2.0, emit=print, sections=ALL_SEC
                 emit(f'COVERAGE_WARNING MTS {section}: {baseline_message}; '
                      'historical baseline alone does not block save')
             excluded_urls.update(getattr(result, 'excluded_urls', ()) or ())
+            offline_urls={normalize_url(item.url) for item in result.products
+                          if offline_label(getattr(item,'availability',''))}
+            excluded_urls.update(offline_urls)
+            row['online_unavailable_skipped']=getattr(result,'online_unavailable_skipped',0)+len(offline_urls)
             if missing_404:
                 emit(f'MTS_MISSING_DETAIL_404 section={section} skipped={len(missing_404)} URLs=' + json.dumps(missing_404, ensure_ascii=False))
             if result.incomplete or blocking_issues or not result.products:
@@ -161,7 +166,7 @@ def collect_full_store(*, max_pages=100, delay=2.0, emit=print, sections=ALL_SEC
     merged = merge_catalogue(results, sections) if results else None
     if merged is not None:
         merged["excluded_urls"] = sorted(excluded_urls)
-        # Never upsert an item declared a preorder/graded elsewhere.
+        # Never upsert an item explicitly declared unavailable/preorder/graded elsewhere.
         merged["selected"] = {k: v for k, v in merged["selected"].items()
                               if v["url"] not in excluded_urls}
     summary = {'sections': rows, 'failed': failures,
@@ -197,3 +202,4 @@ def main():
 
 if __name__ == '__main__':
     raise SystemExit(main())
+

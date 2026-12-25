@@ -15,6 +15,7 @@ from decimal import Decimal
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qs, urlencode
 from urllib.request import Request, urlopen
+from retail_web import a1_offline_urls
 
 BASE = 'https://shop.a1.by'
 SECTIONS = {
@@ -100,6 +101,8 @@ def _single_fetch(url, timeout):
     with urlopen(request, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError('HTTP ' + str(response.status))
+        if '/catalog/p/' in urlsplit(url).path and canonical_url(response.geturl()) != canonical_url(url):
+            raise RuntimeError('Product detail redirected to a different offer')
         data = response.read(10_000_001)
         if len(data) > 10_000_000:
             raise RuntimeError('HTML exceeds 10 MB safety limit')
@@ -157,6 +160,7 @@ def _page_choices(raw):
         text = anchor['text']
         if url not in choices or len(text) > len(choices[url]):
             choices[url] = text
+    parsed.offline_urls = a1_offline_urls(raw)
     return parsed, choices
 
 
@@ -178,7 +182,7 @@ def reconcile_missing(section, path, items, pages, expected, timeout, pause, iss
         url = page_url(path, page)
         print(f'A1 {section}: reconcile page={page}/{pages} found={len(items)}', flush=True)
         try:
-            _, choices = _page_choices(fetch(url, timeout))
+            parsed, choices = _page_choices(fetch(url, timeout))
         except Exception as exc:
             failed_pages.append(page)
             warnings.append(f'Reconcile page {page} fetch failed: {type(exc).__name__}: {exc}')
@@ -190,7 +194,9 @@ def reconcile_missing(section, path, items, pages, expected, timeout, pause, iss
         for product_url, txt in choices.items():
             price, amounts, flags = parse_advertised_price(txt)
             value = str(price) if price is not None else None
+            offline = product_url in parsed.offline_urls
             if product_url in items:
+                items[product_url]['offline_only'] = bool(items[product_url].get('offline_only') or offline)
                 # Only contradictory *known* prices are a hard conflict.
                 old_value = items[product_url]['price_byn']
                 if old_value is not None and value is not None and old_value != value:
@@ -203,7 +209,7 @@ def reconcile_missing(section, path, items, pages, expected, timeout, pause, iss
                         flags=flags.split(',') if flags else [])
                 continue
             items[product_url] = {
-                'url': product_url, 'text': txt, 'price_byn': value,
+                'url': product_url, 'text': txt, 'price_byn': value, 'offline_only': offline,
                 'full_price_candidates': [str(v) for v in amounts],
                 'flags': flags.split(',') if flags else [], 'section': section,
             }
@@ -256,6 +262,7 @@ def crawl(section, max_pages, timeout, pause):
         # single response; never merge partial/stale page responses.
         suspicious = has_next and (len(choices) < 20 or overlap > 0)
         if suspicious:
+            observed_offline=set(parsed.offline_urls)
             best = (parsed, choices, has_next)
             def quality(candidate):
                 _, links, _ = candidate
@@ -269,12 +276,14 @@ def crawl(section, max_pages, timeout, pause):
                     warnings.append(f'Page {page} reread {attempt + 1} failed: {type(exc).__name__}')
                     continue
                 page_retries += 1
+                observed_offline.update(alternative_parsed.offline_urls)
                 candidate = (alternative_parsed, alternative_choices, next_link(alternative_parsed))
                 if quality(candidate) > quality(best):
                     best = candidate
                 if len(set(best[1]) - set(items)) >= 20:
                     break
             parsed, choices, has_next = best
+            parsed.offline_urls.update(observed_offline)
             if len(choices) < 20 or len(set(choices) & set(items)) > 0:
                 warnings.append(
                     f'Page {page}: {len(choices)} products, '
@@ -293,14 +302,17 @@ def crawl(section, max_pages, timeout, pause):
         for product_url, txt in choices.items():
             price, amounts, flags = parse_advertised_price(txt)
             normalized_price = str(price) if price is not None else None
+            offline = product_url in parsed.offline_urls
             if product_url not in items:
                 items[product_url] = {
-                    'url': product_url, 'text': txt, 'price_byn': normalized_price,
+                    'url': product_url, 'text': txt, 'price_byn': normalized_price, 'offline_only': offline,
                     'full_price_candidates': [str(p) for p in amounts],
                     'flags': flags.split(',') if flags else [], 'section': section,
                 }
-            elif items[product_url]['price_byn'] != normalized_price:
-                issues.append('Conflicting price for ' + product_url)
+            else:
+                items[product_url]['offline_only'] = bool(items[product_url].get('offline_only') or offline)
+                if items[product_url]['price_byn'] != normalized_price:
+                    issues.append('Conflicting price for ' + product_url)
         print(
             f'A1 {section}: pages={pages} unique={len(items)} '
             f'priced={sum(x["price_byn"] is not None for x in items.values())} '
@@ -329,6 +341,7 @@ def crawl(section, max_pages, timeout, pause):
     return {
         'section': section, 'pages': pages, 'expected_items': expected,
         'found': len(items), 'priced': len(items) - missing,
+        'offline_only': sum(bool(x.get('offline_only')) for x in items.values()),
         'page_retries': page_retries,
         'issues': issues, 'warnings': warnings, 'products': list(items.values()),
     }
@@ -371,4 +384,5 @@ if __name__ == '__main__':
             sys.exit(2)
     else:
         main()
+
 

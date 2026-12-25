@@ -184,7 +184,7 @@ function renderList(){
    }
    content.append(details);
   }
-  if(item.retail_stock?.ok)content.append(el('p','Минск · подтверждено магазинов: '+item.retail_stock.stores.length,'muted'));
+  if(item.retail_stock?.ok)content.append(el('p',item.retail_stock.policy==='online_minsk_v1'?'Минск · интернет-заказ подтверждён':'А1 / МТС · требуется новая сверка','muted'));
   priceChanges(content,item);competitorNote(content,item);itemActions(content,item);
   if(!selectable(item)&&!item.reason&&!item.review_reason)content.append(el('p',item.locked?'Публикация заблокирована':item.publication_state?'Недоступно: '+(states[item.publication_state]||item.publication_state):'Требуется согласование или проверка готовности товара','muted'));if(item.review_reason)content.append(el('p',item.review_reason,'muted'));if(item.reason)content.append(el('p',item.reason,'error'));main.append(content);row.append(main);root.append(row)
  }

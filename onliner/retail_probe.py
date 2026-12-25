@@ -1,53 +1,37 @@
 """One-off read-only diagnostic of public stock data, no publication."""
 import logging
-import re
-from html import unescape
 from . import retail_stock
 
 log = logging.getLogger(__name__)
 
 
 def run():
+    """Probe two observed A1 SKU URLs and one MTS SKU; no DB writes/orders."""
     from .store import connect
-    from a1_catalog_dryrun import fetch
     try:
         with connect() as conn:
             conn.execute('SET TRANSACTION READ ONLY')
-            rows = conn.execute("""SELECT DISTINCT ON (s.name)
-                s.name AS network, o.original_name, to_jsonb(o)->>'source_url' AS url
+            rows=conn.execute("""SELECT DISTINCT ON (o.source_url)
+                s.name AS supplier_name,o.original_name,o.source_url,o.price,o.currency
                 FROM offers o JOIN suppliers s ON s.id=o.supplier_id
-                WHERE s.name IN ('shop.a1.by','shop.mts.by')
-                AND to_jsonb(o)->>'source_url' IS NOT NULL
-                ORDER BY s.name, CASE WHEN lower(o.original_name) LIKE '%freebuds 6i%' THEN 0
-                                      WHEN lower(o.original_name) LIKE '%freebuds 7i%' THEN 1 ELSE 2 END,
-                                      o.updated_at DESC, o.original_name""").fetchall()
-        for row in rows:
-            net,url=row['network'],row['url']
-            if not retail_stock.valid_url(net,url):
-                log.info('RETAIL_PROBE invalid public URL network=%s',net)
-                continue
-            try:
-                html=fetch(url,timeout=12,retries=1)
-                # Record bounded public HTML contexts around inventory fields only.
-                pattern=r'наличие в магазинах|наличие в салонах|самовывоз|Минск|stock(?:s|Level|Status|Quantity)?|pickup|storeAvailability|warehouse|pointOfService|showroom|availableForPickup'
-                hits=list(re.finditer(pattern,html,re.I))
-                log.info('RETAIL_PROBE network=%s url=%s bytes=%s hits=%s',net,url,len(html),len(hits))
-                seen=set()
-                for hit in hits:
-                    label=hit.group().lower()
-                    if label in seen:continue
-                    seen.add(label)
-                    snippet=unescape(html[max(0,hit.start()-130):min(len(html),hit.end()+230)])
-                    snippet=re.sub(r'\s+',' ',snippet)
-                    # No body dumps; never write request headers, cookies or credentials.
-                    if re.search(r'password|token|secret|sessionid|authorization|cookie',snippet,re.I):continue
-                    log.info('RETAIL_PROBE field network=%s %s',net,snippet[:360])
-                    if len(seen)>=12:break
-            except Exception as exc:
-                log.info('RETAIL_PROBE fetch failed network=%s type=%s',net,type(exc).__name__)
-        log.info('RETAIL_PROBE done networks=%s',len(rows))
+                WHERE s.name='shop.a1.by' AND o.source_url IN (%s,%s)
+                ORDER BY o.source_url,o.updated_at DESC LIMIT 2""",(
+                    'https://shop.a1.by/catalog/p/accessories/headphones/wireless-headphones/earphones_huawei_freebuds_6i_black_1022570',
+                    'https://shop.a1.by/catalog/p/phones/smartphones/apple_iphone_17_256_white_1028205',
+                )).fetchall()
+            mts=conn.execute("""SELECT s.name AS supplier_name,o.original_name,o.source_url,o.price,o.currency
+                FROM offers o JOIN suppliers s ON s.id=o.supplier_id
+                WHERE s.name='shop.mts.by' AND o.source_url IS NOT NULL
+                ORDER BY CASE WHEN lower(o.original_name) LIKE '%%freebuds%%7i%%' THEN 0 ELSE 1 END,
+                    o.updated_at DESC LIMIT 1""").fetchall()
+        for row in [*rows,*mts]:
+            result=retail_stock.check(dict(row))
+            log.info('RETAIL_ONLINE_PROBE supplier=%s url=%s price=%s status=%s',
+                row['supplier_name'],row['source_url'],row['price'],
+                'online_minsk_verified' if result.get('ok') else result.get('reason'))
+        log.info('RETAIL_ONLINE_PROBE done products=%s',len(rows)+len(mts))
     except Exception as exc:
-        log.warning('RETAIL_PROBE unavailable type=%s',type(exc).__name__)
+        log.warning('RETAIL_ONLINE_PROBE unavailable type=%s',type(exc).__name__)
 
 
 def audit():

@@ -1,18 +1,18 @@
-"""Conservative acquisition policy for the two retail networks.
-
-Catalogue listings only prove advertised prices. A local stock check must
-prove two distinct Minsk stores for the exact offer before it can be bought.
-"""
+"""Retail fallback: exact product must be orderable online in Minsk."""
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
-import re
+import logging
+import time
 
 NETWORKS = frozenset(('shop.a1.by', 'shop.mts.by'))
-UNKNOWN = 'Наличие в Минске не подтверждено'
-ONE = 'Только один магазин в Минске — риск витринного экземпляра'
-ZERO = 'Нет наличия в магазинах Минска'
+UNKNOWN = 'Возможность интернет-заказа в Минск не подтверждена'
+OFFLINE = 'Товар отсутствует в интернет-магазине (только офлайн или нет в наличии)'
 CONDITIONAL = 'Цена А1/МТС для всех покупателей не подтверждена'
+FETCH_FAILED = 'Не удалось прочитать карточку интернет-магазина'
+DEFERRED = 'Проверка интернет-магазина отложена: лимит времени или ошибки доступа'
+POLICY = 'online_minsk_v1'
+log = logging.getLogger(__name__)
 
 
 def is_retail(name):
@@ -24,13 +24,10 @@ def valid_url(network, url):
         p = urlsplit(url or '')
         return (network in NETWORKS and p.scheme == 'https' and p.hostname == network
                 and not p.username and not p.password and p.port in (None, 443)
+                and not p.query and not p.fragment
                 and p.path not in ('', '/') and (network != 'shop.a1.by' or p.path.startswith('/catalog/p/')))
     except (ValueError, TypeError):
         return False
-
-
-def normalize(value):
-    return ' '.join(re.sub(r'[^\w]+',' ',str(value or '').casefold().replace('ё','е')).split())
 
 
 def same_price(first, second):
@@ -42,55 +39,76 @@ def same_price(first, second):
 
 
 def evaluate(offer, record):
-    """Validate a normalized, live response from a trusted network adapter.
+    """Only explicit online order and delivery/pickup in Minsk suffice.
 
-    An adapter must identify the exact product, complete stock list and
-    unrestricted full-payment price; do not infer availability from city
-    names in the HTML, a delivery banner, or global InStock metadata.
+    Offline stores, generic InStock metadata or delivery banners alone are
+    not sufficient. Older two-store proofs must be recalculated.
     """
     net=str(offer.get('supplier_name') or '').strip().casefold()
     url=offer.get('source_url')
     if not valid_url(net,url) or not isinstance(record,dict) or record.get('network')!=net or record.get('url')!=url or record.get('complete') is not True:
         return dict(ok=False,reason=UNKNOWN)
-    stores=record.get('stores')
-    if not isinstance(stores,list) or not all(isinstance(s,dict) and normalize(s.get('city')) and normalize(s.get('address')) and type(s.get('available')) is bool for s in stores):
+    if record.get('online_available') is False:
+        return dict(ok=False,reason=OFFLINE)
+    if (record.get('online_available') is not True or record.get('city')!='Минск'
+            or record.get('method') not in ('delivery','pickup')):
         return dict(ok=False,reason=UNKNOWN)
-    addresses={}
-    listed=set()
-    for s in stores:
-        city=normalize(s['city'])
-        if city not in ('минск','г минск','город минск','minsk'):continue
-        key=normalize(s['address'])
-        if s['available']:listed.add(key)
-        # Duplicate/contradictory entries never establish extra stock.
-        good=(s['available'] and s.get('display') is not True and s.get('last') is not True
-              and (s.get('quantity') is None or type(s['quantity']) is int and s['quantity']>=2))
-        if key in addresses:addresses[key]=(addresses[key][0] and good,addresses[key][1])
-        else:addresses[key]=(good,s['address'])
-    available=sorted({address for good,address in addresses.values() if good})
-    if len(available)<2:
-        return dict(ok=False,reason=ONE if listed else ZERO,stores=available)
     if (str(offer.get('currency')).upper()!='BYN' or record.get('unrestricted_price') is not True
             or record.get('currency')!='BYN' or not same_price(offer.get('price'),record.get('price'))):
-        return dict(ok=False,reason=CONDITIONAL,stores=available)
-    return dict(ok=True,network=net,url=url,stores=available,price=str(offer['price']),
+        return dict(ok=False,reason=CONDITIONAL)
+    return dict(ok=True,policy=POLICY,network=net,url=url,city='Минск',
+                online_available=True,method=record['method'],price=str(offer['price']),
                 currency='BYN',checked_at=datetime.now(timezone.utc).isoformat())
 
 
 def read_live(offer):
-    """Reserved for verified store-specific adapters.
-
-    The current public detail requests did not return verifiable inventory.
-    Until a source is validated, the catalogue offers must stay excluded.
-    """
-    return None
+    net=str(offer.get('supplier_name') or '').strip().casefold()
+    url=offer.get('source_url')
+    if not valid_url(net,url):return None
+    if net=='shop.a1.by':
+        from a1_catalog_dryrun import fetch
+        from retail_web import a1_detail
+        return a1_detail(fetch(url,timeout=5,retries=1),offer)
+    # Reuse the existing MTS public fetcher and exact single-payment parser.
+    # Strict product-local labels must prove online ordering and Minsk.
+    import subprocess
+    import sys
+    from pathlib import Path
+    from retail_web import mts_detail
+    script=Path(__file__).resolve().parent.parent/'retail_web.py'
+    result=subprocess.run([sys.executable,str(script),'--mts-detail',url],
+                          capture_output=True,timeout=12,check=True)
+    return mts_detail(result.stdout.decode('utf-8'),offer)
 
 
 def check(offer):
     try:
         return evaluate(offer,read_live(offer))
-    except Exception:
-        return dict(ok=False,reason=UNKNOWN)
+    except Exception as exc:
+        log.info('RETAIL_ONLINE_CHECK error supplier=%s type=%s',offer.get('supplier_name'),type(exc).__name__)
+        return dict(ok=False,reason=FETCH_FAILED)
+
+
+class ScanGate:
+    """One bounded lookup phase after ordinary suppliers have been matched."""
+    def __init__(self, budget=90):
+        self.deadline=time.monotonic()+budget
+        self.errors={}
+        self.last={}
+        self.count=0
+    def check(self,offer):
+        net=str(offer.get('supplier_name') or '').strip().casefold()
+        if time.monotonic()>=self.deadline or self.errors.get(net,0)>=2:
+            return dict(ok=False,reason=DEFERRED)
+        # Keep at least one second between requests to a network.
+        if net in self.last:
+            time.sleep(max(0,1-(time.monotonic()-self.last[net])))
+        self.last[net]=time.monotonic()
+        result=check(offer)
+        self.count+=1
+        self.errors[net]=self.errors.get(net,0)+1 if result.get('reason')==FETCH_FAILED else 0
+        if self.count%10==0:log.info('RETAIL_ONLINE_SCAN checked=%s errors=%s',self.count,self.errors)
+        return result
 
 
 def require_snapshot(pricing):
@@ -98,8 +116,9 @@ def require_snapshot(pricing):
     proof=pricing.get('retail_stock')
     net=str(pricing['supplier_name']).strip().casefold()
     if (not isinstance(proof,dict) or proof.get('ok') is not True or proof.get('network')!=net
-            or not valid_url(net,proof.get('url')) or not isinstance(proof.get('stores'),list)
-            or len({normalize(a) for a in proof['stores'] if isinstance(a,str) and normalize(a)})<2
+            or proof.get('policy')!=POLICY or proof.get('online_available') is not True
+            or proof.get('city')!='Минск' or proof.get('method') not in ('delivery','pickup')
+            or not valid_url(net,proof.get('url'))
             or proof.get('currency')!='BYN' or pricing.get('currency')!='BYN'
             or not same_price(pricing.get('raw'),proof.get('price')) or not proof.get('checked_at')):
         raise ValueError(UNKNOWN + '. Нужна проверенная закупка и новая сверка.')
