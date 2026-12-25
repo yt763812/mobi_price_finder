@@ -353,6 +353,15 @@ def _annotate(sheets, *, combined=False, job_id=None):
     # Existing unit-test doubles may provide only connect().
     from . import store
     learned,denied=load_rules(store.learned_colors()) if rows and rate_ok and hasattr(store,'learned_colors') else ({},{})
+    import os
+    name_trial = None
+    trial_stats = {}
+    if combined and rows and rate_ok and os.getenv('ONLINER_NAME_SHADOW') == '1':
+        try:
+            from .name_shadow import NameShadow
+            name_trial = NameShadow(rows, lookups, rate, learned)
+        except Exception as exc:
+            trial_stats = {'error': type(exc).__name__}
     color_suggestions=defaultdict(dict)
     best={}
     diagnostics=defaultdict(Counter)
@@ -381,6 +390,8 @@ def _annotate(sheets, *, combined=False, job_id=None):
             for offer in cur:
                 progress.tick()
                 if not av.eligible_offer(offer):continue
+                if name_trial is not None:
+                    name_trial.observe(offer)
                 key,normalized_names=discovery.get(offer,need_names=bool(rate_ok and rows))
                 available=availability_index.add(key,offer['supplier_id']) if combined else False
                 if available:preliminary_rows+=1
@@ -522,9 +533,16 @@ def _annotate(sheets, *, combined=False, job_id=None):
                 import logging
                 logging.getLogger(__name__).warning('BULK_PROCUREMENT failed: %s',type(exc).__name__)
                 bulk={'error':type(exc).__name__}
+        if name_trial is not None:
+            try:
+                trial_stats = name_trial.summary()
+                trial_stats['sql_filter'] = bool(index_stats.get('sql_filter'))
+            except Exception as exc:
+                trial_stats = {'error': type(exc).__name__}
+        if trial_stats:
+            scan_stats['name_shadow'] = trial_stats
         return {'availability':availability_stats,'pricing':pricing_stats,'procurement_shadow':shadow,'bulk_procurement':bulk,
                 'supplier_index':index_stats,'supplier_scan':{**scan_stats,'passes':1 if progress.rows else 0,
                                  'preliminary_matched_rows':preliminary_rows,
                                  'pricing_candidate_rows':pricing_rows}}
     return pricing_stats
-
