@@ -235,6 +235,28 @@ def reap_stale_jobs():
         notify(f'⚠️ Сверка Onlíner #{row["id"]} прервана при перезапуске Worker. Запусти её заново через /onliner.')
 
 
+def retry_scheduled_preparation():
+    """Opt-in recovery for one interrupted schedule. Never clear a queue or retry a send."""
+    requested = os.getenv('ONLINER_RETRY_SCHEDULED_JOB', '')
+    if not requested.isascii() or not requested.isdigit() or len(requested) > 18:
+        return
+    with store.connect() as conn:
+        conn.execute("SET LOCAL lock_timeout = '2s'")
+        conn.execute('LOCK TABLE onliner_publication_attempts IN SHARE ROW EXCLUSIVE MODE')
+        conn.execute('LOCK TABLE onliner_jobs IN SHARE ROW EXCLUSIVE MODE')
+        row = conn.execute("""INSERT INTO onliner_jobs(started_by)
+            SELECT NULL FROM onliner_jobs j
+            WHERE j.id=%s AND j.id=(SELECT max(id) FROM onliner_jobs)
+              AND j.state='failed' AND j.stage='worker_interrupted' AND j.started_by IS NULL
+              AND j.finished_at > now() - interval '3 hours'
+              AND EXISTS (SELECT 1 FROM onliner_preparation_slots WHERE job_id=j.id)
+              AND NOT EXISTS (SELECT 1 FROM onliner_candidates)
+              AND NOT EXISTS (SELECT 1 FROM onliner_publication_attempts
+                              WHERE state IN ('queued','checking','sending','accepted','uncertain'))
+            RETURNING id""", (int(requested),)).fetchone()
+    log.info('Scheduled preparation recovery %s: %s', requested, row['id'] if row else 'skipped')
+
+
 def main():
     store.init()
     if not store.launch_ids() or not store.approval_ids():
@@ -243,6 +265,10 @@ def main():
     publication.recover_interrupted()
     publication.disable_automatic()
     log.info('Onliner worker started. Scheduled preparation, manual publication only.')
+    try:
+        retry_scheduled_preparation()
+    except Exception as exc:
+        log.warning('Scheduled recovery skipped: %s', type(exc).__name__)
     last_schedule_check=0
     while True:
         try:
@@ -285,4 +311,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-

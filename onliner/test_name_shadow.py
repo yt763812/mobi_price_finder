@@ -82,3 +82,20 @@ class NameTests(unittest.TestCase):
         self.assertEqual(trial.summary()['additional_cards'], 1)
         row[-1]['status'] = 'ok'
         self.assertEqual(trial.summary()['additional_cards'], 0)
+
+    def test_supplier_separators_and_brands(self):
+        for short in ['Самсунг А56', 'SAMSUNG-A56', 'Смартфон: Galaxy A-56',
+                      'Mobile phone Samsung Galaxy A56', 'Смартфон Самсунг A56']:
+            with self.subTest(short=short):
+                result = self.compare('Samsung Galaxy A56 5G 8/256GB', short+' 5G 8/256 Black')
+                expected = 0 if short in ('SAMSUNG-A56', 'Mobile phone Samsung Galaxy A56') else 1
+                self.assertEqual(result['additional_cards'], expected, result)
+        result = self.compare('Xiaomi Redmi Note 14 5G 8/256GB', 'Редми Note-14 5G 8/256 Black')
+        self.assertEqual(result['additional_cards'], 1)
+
+    def test_bad_prefixes_and_variants(self):
+        for short in ['Чехол Samsung-A56', 'Samsung/A56', 'Galaxy A56+', 'Galaxy A56 Pro',
+                      'Galaxy A56 FE', 'Samsung-A56 assisst', 'Galaxy A56 Ultra']:
+            with self.subTest(short=short):
+                result = self.compare('Samsung Galaxy A56 5G 8/256GB', short+' 5G 8/256 Black')
+                self.assertEqual(result['additional_cards'], 0)
