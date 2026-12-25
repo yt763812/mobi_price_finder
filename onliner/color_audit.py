@@ -1,6 +1,8 @@
 """Read-only replay of color failures. No changes to review or publication."""
 from collections import Counter, defaultdict
 import logging
+import os
+import json
 import re
 import time
 
@@ -22,7 +24,7 @@ def alternative(name):
     return None, None
 
 
-def audit(rows, offers, rules, rate, deadline, focus_id=None):
+def audit(rows, offers, rules, rate, deadline, focus_id=None, examples=None):
     accepted, denied = rules
     prefixes = ModelPrefixIndex()
     models = defaultdict(set)
@@ -108,14 +110,39 @@ def audit(rows, offers, rules, rate, deadline, focus_id=None):
                                                          model, color, category, lookup) is not None:
                 counts['other_difference'] += 1
                 continue
+            if examples is not None and len(examples) < 5000 and len(name) <= 220:
+                examples.append(dict(candidate_id=rows[i]['id'], pid=pid, base=base, target=color,
+                                     color=alt, source=source, name=name,
+                                     supplier_id=offer['supplier_id'], supplier=offer['supplier_name'],
+                                     days=offer['delivery_workdays'], price=str(offer['price']),
+                                     currency=offer['currency']))
             counts[source] += 1
             groups[source].add(pid)
     review = (groups['known'] | groups['unverified_phrase']) - groups['eligible_now']
+    if examples is not None:
+        examples[:] = [e for e in examples if e['pid'] in review]
     return dict(counts, focus=dict(focus), eligible_cards=len(groups['eligible_now']),
                 review_cards=len(review), sample_ids=sorted(review)[:15])
 
 
+def save_review(connect, job_id, examples):
+    # Separate diagnostic snapshot, never update live approvals or supplier offers.
+    with connect() as conn:
+        conn.execute("SET LOCAL lock_timeout='3s'")
+        conn.execute('''CREATE TABLE IF NOT EXISTS onliner_color_review_snapshot (
+            job_id bigint PRIMARY KEY REFERENCES onliner_jobs(id) ON DELETE CASCADE,
+            examples jsonb NOT NULL)''')
+        conn.execute('''INSERT INTO onliner_color_review_snapshot(job_id,examples)
+            VALUES (%s,%s::jsonb) ON CONFLICT(job_id) DO UPDATE SET examples=excluded.examples''',
+            (job_id, json.dumps(examples)))
+    pairs = Counter((e['base'],e['target'],e['color'],e['source']) for e in examples)
+    for i in range(0,len(pairs),12):
+        log.info('FINISH_PAIRS %s %s',job_id,json.dumps(pairs.most_common()[i:i+12],ensure_ascii=False))
+
+
 def run(job_id, focus_id=None):
+    time.sleep(15)
+    examples = [] if os.getenv('ONLINER_COLOR_REVIEW_JOB') == str(job_id) else None
     from . import store
     try:
         with store.connect() as conn:
@@ -131,7 +158,7 @@ def run(job_id, focus_id=None):
             if not rate:
                 log.info('COLOR_AUDIT skipped: no current quote')
                 return
-            rows = conn.execute("""SELECT category,model,color,catalog_lookup,pricing
+            rows = conn.execute("""SELECT id,category,model,color,catalog_lookup,pricing
                 FROM onliner_candidates WHERE last_job_id=%s AND pricing->>'status'='no_offer'
                 AND catalog_lookup->>'status'='exact'""", (job_id,)).fetchall()
             rules = learning.load_rules(conn.execute('SELECT * FROM onliner_color_learning').fetchall()
@@ -139,7 +166,9 @@ def run(job_id, focus_id=None):
             with conn.cursor(name='color_audit') as cur:
                 cur.itersize = 3000
                 cur.execute(supplier_index.LEGACY_SQL)
-                result = audit(rows, cur, rules, rate['usd_sale_byn'], time.monotonic()+1200, focus_id)
+                result = audit(rows, cur, rules, rate['usd_sale_byn'], time.monotonic()+1200, focus_id, examples)
+        if examples is not None and not result.get('partial'):
+            save_review(store.connect, job_id, examples)
         log.info('COLOR_AUDIT job=%s result=%s', job_id, result)
     except Exception as exc:
         log.warning('COLOR_AUDIT failed: %s', type(exc).__name__)
