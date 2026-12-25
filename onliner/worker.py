@@ -269,6 +269,11 @@ def main():
         retry_scheduled_preparation()
     except Exception as exc:
         log.warning('Scheduled recovery skipped: %s', type(exc).__name__)
+    audit_job = os.getenv('ONLINER_COLOR_AUDIT_JOB', '')
+    if audit_job.isascii() and audit_job.isdigit() and len(audit_job) <= 18:
+        from threading import Thread
+        from . import color_audit
+        Thread(target=color_audit.run, args=(int(audit_job), os.getenv('ONLINER_COLOR_AUDIT_PRODUCT')), daemon=True).start()
     last_schedule_check=0
     while True:
         try:

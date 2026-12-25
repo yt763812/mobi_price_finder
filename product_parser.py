@@ -58,8 +58,14 @@ def _contains(text, term):
     return term in text and bool(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text))
 
 
+PIXEL_MOONSTONE = ("moonstone", "moon stone", "лунный камень")
+
+
 def detect_color(text):
     t = normalize(text)
+    if re.search(r"\bpixel\s*10\s*pro(?:\s*(?:fold|xl))?\b", t) and any(
+            _contains(t, alias) for alias in PIXEL_MOONSTONE):
+        return "moonstone"
     for canonical, variants in COLORS:
         if any(_contains(t, v) for v in variants):
             return canonical
@@ -212,7 +218,7 @@ DEVICE_PATTERNS = [
     ("Samsung", r"(?:samsung\s*)?(?:galaxy\s*)?(s(?:2[0-9]|3[0-9])\s*(?:ultra|plus|\+|fe)?)", "Galaxy"),
     ("Samsung", r"(?:samsung\s*)?(?:galaxy\s*)?(a[0-9]{2}\s*(?:5g)?)", "Galaxy"),
     ("Samsung", r"(?:samsung\s*)?(?:galaxy\s*)?(z\s*(?:fold|flip)\s*[0-9]+)", "Galaxy"),
-    ("Google", r"(?:google\s*)?(pixel\s*[0-9]+(?:\s*(?:pro\s*xl|pro|xl|a))?)", ""),
+    ("Google", r"(?:google\s*)?(pixel\s*[0-9]+(?:\s*(?:pro\s*fold|pro\s*xl|fold|pro|xl|a))?)", ""),
     ("Xiaomi", r"(?:xiaomi\s*)?((?:redmi\s*)?note\s*[0-9]+\s*(?:pro\s*\+?|pro|plus|5g)?)", ""),
     ("Xiaomi", r"(?:xiaomi\s*)([0-9]{1,2}\s*(?:ultra|pro|t\s*pro|t)?)", ""),
     ("POCO", r"(?:poco\s*)([xfm][0-9]+\s*(?:pro|ultra)?)", ""),
@@ -261,6 +267,9 @@ def detect_other_model(text):
             if brand == "Xiaomi" and not re.search(r"\b(xiaomi|redmi|сяоми|ксиаоми)\b", t):
                 continue
             name = re.sub(r"\s+", " ", match.group(1).upper()).strip()
+            if brand == "Google":
+                name = re.sub(r"^PIXEL\s*(\d+)\s*(?:PRO\s*)?FOLD$",
+                              lambda m: "PIXEL " + m[1] + (" PRO" if "PRO" in name else "") + " FOLD", name)
             return brand, (prefix + " " + name).strip()
     return detect_extra_model(text)
 

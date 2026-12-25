@@ -2,7 +2,7 @@
 import re
 from functools import lru_cache
 from . import comparison as cmp
-from product_parser import COLORS
+from product_parser import COLORS, PIXEL_MOONSTONE
 
 def scope(lookup,category,model,color):
     pid=str((lookup or {}).get('product_id') or '')
@@ -66,6 +66,7 @@ def supplier_color(name):
     hits=[]
     terms={cmp.nrm(x) for _,aliases in COLORS for x in aliases}
     terms.update(cmp.COLOR_ALIAS)
+    terms.update(PIXEL_MOONSTONE)
     terms.update(_BASIC_LOOKUP)
     terms.update(a for aliases in FINISH_ALIASES.values() for a in aliases)
     for term in sorted(terms,key=lambda x:(-len(x),x)):

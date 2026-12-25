@@ -1648,7 +1648,7 @@ def _display(value, labels=None):
 SIM_LABELS = {'esim': 'eSIM', 'sim_esim': 'Nano-SIM + eSIM',
               'nano_sim': 'Nano-SIM', 'dual_nano_sim': '2 Nano-SIM',
               'physical_sim': 'Physical SIM', 'dual_sim': '2 SIM', 'dual_esim': '2 eSIM'}
-COLOR_LABELS = {'black': 'Black', 'white': 'White', 'blue': 'Blue',
+COLOR_LABELS = {'moonstone': 'Moonstone (лунный камень)', 'black': 'Black', 'white': 'White', 'blue': 'Blue',
                 'deep_blue': 'Deep Blue', 'sky_blue': 'Sky Blue',
                 'silver': 'Silver', 'green': 'Green', 'orange': 'Orange',
                 'purple': 'Purple', 'cosmic_orange': 'Cosmic Orange',
