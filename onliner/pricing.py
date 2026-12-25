@@ -502,7 +502,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
                         # All ordinary supplier quotes take precedence. No HTTP
                         # calls inside the streaming database scan.
                         url=offer.get('source_url')
-                        retail[i][(sid,url)]=dict(offer)
+                        retail[i][(sid,url,offer['original_name'],str(offer['price']),offer['currency'])]=dict(offer)
                         continue
                     d['eligible']+=1
                     eligible[i].add(offer['supplier_id'])
@@ -510,39 +510,60 @@ def _annotate(sheets, *, combined=False, job_id=None):
                         best[i]=p
             progress.report(done=True)
     index_stats=discovery.finish()
-    # Retail is considered only when the exact variant has no ordinary
-    # purchase candidate. Unknown stock is never priced.
-    for i, offers in retail.items():
-        if i in best:
-            continue
-        for offer in offers.values():
-            status=retail_stock.check(offer)
-            if not status['ok']:
-                reason=status['reason']
-                diagnostics[i]['retail_stock']+=1
-                rejection_reasons[i][reason]+=1
-                fast_rejections[i][reason]+=1
-                example=dict(name=offer['original_name'][:180],supplier=offer['supplier_name'],
-                    reason=reason,days=offer['delivery_workdays'],price=str(offer['price']),currency=offer['currency'])
-                if len(fast_examples[i])<3:fast_examples[i].append(example)
-                if len(rejection_examples[i])<5:rejection_examples[i].append(example)
-                continue
-            p=purchase(offer,rate)
-            if p is None:continue
-            p['retail_stock']=status
-            diagnostics[i]['eligible']+=1
-            eligible[i].add(offer['supplier_id'])
-            if i not in best or (p['cost'],p['delivery_workdays'],str(p['supplier_id']))<(best[i]['cost'],best[i]['delivery_workdays'],str(best[i]['supplier_id'])):
-                best[i]=p
+    def apply_retail():
+        """Resolve retail only after ordinary and manufacturer-assisted quotes."""
+        checked={}
+        for i, offers in retail.items():
+            row=rows[i]
+            result=row[-1]
+            if result.get('status')!='no_offer':continue
+            choices=[]
+            review=[]
+            for offer in offers.values():
+                k=(offer['supplier_id'],offer.get('source_url'),offer['original_name'],str(offer['price']),offer['currency'])
+                if k not in checked:checked[k]=retail_stock.check(offer)
+                status=checked[k]
+                if not status['ok']:
+                    reason=status['reason']
+                    diagnostics[i]['retail_stock']+=1
+                    rejection_reasons[i][reason]+=1
+                    fast_rejections[i][reason]+=1
+                    example=dict(name=offer['original_name'][:180],supplier=offer['supplier_name'],
+                        reason=reason,days=offer['delivery_workdays'],price=str(offer['price']),currency=offer['currency'])
+                    if len(review)<8:
+                        net=str(offer['supplier_name']).strip().casefold()
+                        url=offer.get('source_url')
+                        review.append(dict(example,url=url if retail_stock.valid_url(net,url) else None))
+                    if len(fast_examples[i])<3:fast_examples[i].append(example)
+                    if len(rejection_examples[i])<5:rejection_examples[i].append(example)
+                    continue
+                p=purchase(offer,rate)
+                if p is None:continue
+                p['retail_stock']=status
+                q=quote(p,lookups[i]['section_id'],rate)
+                if not q:continue
+                diagnostics[i]['eligible']+=1
+                eligible[i].add(offer['supplier_id'])
+                choices.append((p['cost'],p['delivery_workdays'],str(p['supplier_id']),p['original_name'],q))
+            result.update(diagnostics=dict(diagnostics[i]),rejection_reasons=dict(rejection_reasons[i]),
+                          rejection_examples=rejection_examples[i],fast_rejection_reasons=dict(fast_rejections[i]),
+                          fast_rejection_examples=fast_examples[i])
+            if review:result['retail_review']=review
+            if choices:
+                result.update(min(choices,key=lambda x:x[:4])[-1])
+                result['supplier_counts']['eligible']=len(eligible[i])
+                result['color_suggestions']=[]
+                result.pop('reason',None);result.pop('failure_stage',None)
+            elif review:
+                result['reason']='Закупка в А1/МТС: '+review[0]['reason']
+        return dict(Counter(row[-1]['status'] for row in rows))
+
     for i,p in best.items():
         row=rows[i]
         results[id(row)]=quote(p,lookups[i]['section_id'],rate) or {'status':'no_offer'}
     for i,row in enumerate(rows):
         result=results[id(row)]
         if result['status'] in ('no_tariff','no_rate'):continue
-        if result['status']=='no_offer' and diagnostics[i]['retail_stock']:
-            result['reason']='Закупка в А1/МТС: '+next((r for r in fast_rejections[i] if r in
-                (retail_stock.UNKNOWN,retail_stock.ONE,retail_stock.ZERO)),retail_stock.UNKNOWN)
         result['diagnostics']=dict(diagnostics[i])
         result['supplier_counts']={'model':len(model_suppliers[i]),'confirmed':len(confirmed[i]),'fast':len(fast[i]),'eligible':len(eligible[i])}
         result['rejection_reasons']=dict(rejection_reasons[i])
@@ -592,10 +613,11 @@ def _annotate(sheets, *, combined=False, job_id=None):
                 import logging
                 logging.getLogger(__name__).warning('PROCUREMENT_SHADOW failed: %s',type(exc).__name__)
                 shadow={'error':type(exc).__name__}
+        pricing_stats=apply_retail()
         bulk={}
         if sampler is not None:
             try:
-                sample_rows={id(row):sampler.get(i) for i,row in enumerate(rows) if results[id(row)].get('status')=='no_offer'}
+                sample_rows={id(row):sampler.get(i) for i,row in enumerate(rows) if row[-1].get('status')=='no_offer'}
                 bulk=bulk_procurement.run(job_id,sheets,sample_rows,rate,connect)
             except Exception as exc:
                 import logging
@@ -613,4 +635,4 @@ def _annotate(sheets, *, combined=False, job_id=None):
                 'supplier_index':index_stats,'supplier_scan':{**scan_stats,'passes':1 if progress.rows else 0,
                                  'preliminary_matched_rows':preliminary_rows,
                                  'pricing_candidate_rows':pricing_rows}}
-    return pricing_stats
+    return apply_retail()

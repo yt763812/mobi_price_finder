@@ -173,6 +173,18 @@ function renderList(){
   content.append(el('div',item.model+' · '+(item.color||''),'name'),el('p','productId '+item.pid+' · '+(item.brand||'—'),'muted'));content.append(el('p',({found:'Карточка Onlíner найдена',not_found:'Карточка Onlíner не найдена',unknown:'Карточка требует проверки'}[item.catalog_presence]||'Карточка требует проверки'),'muted'));supplierInfo(content,item);cardStatus(content,item);
   if(item.intent)content.append(el('span',item.intent==='update'?(Number(item.old_price)===Number(item.price)&&Number(item.old_promo||0)===Number(item.promo||0)?'Цена без изменений':'Обновление цены'):'Новое предложение','tag'));
   money(content,[['На Onlíner сейчас',item.old_price],['Закупка',item.cost],['Рекомендовано',item.recommended],['НВ Техно',item.competitor?.price],[item.manager_price!=null?'Своя цена':'Итоговая цена',item.price],['Промо',item.promo]]);
+  if(item.retail_review?.length){
+   const details=el('details',null,'muted');
+   details.append(el('summary','А1 / МТС — закупка не подтверждена'));
+   for(const r of item.retail_review){
+    const line=el('div',null,'record');
+    line.append(el('p',r.supplier+' · '+r.price+' '+r.currency),el('p',r.name),el('p',r.reason));
+    if(r.url){try{const u=new URL(r.url);if(u.protocol==='https:'&&['shop.a1.by','shop.mts.by'].includes(u.hostname)){const a=el('a','Наличие и цена на сайте');a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';line.append(a)}}catch(_){}}
+    details.append(line);
+   }
+   content.append(details);
+  }
+  if(item.retail_stock?.ok)content.append(el('p','Минск · подтверждено магазинов: '+item.retail_stock.stores.length,'muted'));
   priceChanges(content,item);competitorNote(content,item);itemActions(content,item);
   if(!selectable(item)&&!item.reason&&!item.review_reason)content.append(el('p',item.locked?'Публикация заблокирована':item.publication_state?'Недоступно: '+(states[item.publication_state]||item.publication_state):'Требуется согласование или проверка готовности товара','muted'));if(item.review_reason)content.append(el('p',item.review_reason,'muted'));if(item.reason)content.append(el('p',item.reason,'error'));main.append(content);row.append(main);root.append(row)
  }
@@ -354,3 +366,4 @@ async function showDiagnostic(start=false){
 }
 $('diagnostic').onclick=()=>work(()=>showDiagnostic(true));
 setInterval(()=>{if(!$('diagnosticResult').hidden&&!busy)showDiagnostic().catch(()=>{});},5000);
+

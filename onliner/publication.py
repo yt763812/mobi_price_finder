@@ -360,7 +360,8 @@ def verify_purchase(item, payload=None, *, strict_tax=False):
         except Exception as exc:raise ValueError('Не удалось перечитать технические факты. Закупка не подтверждена.') from exc
     with connect() as conn:
         rows=conn.execute("""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
-            o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays
+            o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays,
+            CASE WHEN lower(trim(s.name)) IN ('shop.a1.by','shop.mts.by') THEN to_jsonb(o)->>'source_url' END AS source_url
             FROM offers o JOIN suppliers s ON s.id=o.supplier_id
             WHERE o.supplier_id=%s AND o.original_name=%s
             AND o.updated_at >= now()-s.validity_hours*INTERVAL '1 hour'""",
@@ -382,6 +383,8 @@ def verify_purchase(item, payload=None, *, strict_tax=False):
                 promo=Decimal(str((payload or {}).get('pricePromo','0.00')))
                 if promo>0:price=min(price,promo)
                 if margin_valid(item,price):
+                    from .retail_stock import require_live
+                    require_live(offer,p)
                     return
     raise ValueError('Закупка изменилась, устарела или итоговая цена ниже себестоимости с комиссиями. Нужна новая сверка.')
 

@@ -88,6 +88,7 @@ def item_view(item,discounts,reason=None):
                 profile_scope=pub.profile_scope(item),supplier_updated=item.get('supplier_last_import_at'),
                 offer_updated=p.get('offer_updated_at'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
+                retail_review=p.get('retail_review',[]),retail_stock=p.get('retail_stock'),
                 competitor=competitor_view(item),locked=bool(item.get('publication_locked')),
                 can_lock=bool(confirmed_pid(item)),editable=price_editable(item),
                 manager_price=number(item.get('manager_price_byn')),price_fixed=bool(item.get('price_fixed')),publication_state=item.get('publication_state'),publication_detail=item.get('publication_detail'))
@@ -429,4 +430,5 @@ def dispatch(path,data,uid):
     if path=='/api/publication/journal':return journal(actor,data.get('batch_id'),data.get('offset',0))
     if path=='/api/publication/cancel':return cancel(actor,data.get('batch_id'))
     raise ValueError('Неизвестное действие.')
+
 
