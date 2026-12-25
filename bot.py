@@ -19,7 +19,7 @@ from telegram.ext import (
     ApplicationBuilder, CallbackQueryHandler, CommandHandler,
     ContextTypes, MessageHandler, TypeHandler, filters,
 )
-from myfin_rate import MYFIN_URL, fetch_bsb_usd_sale
+from bsb_rate import get_quote, today as rate_today
 from mts_daily_scheduler import post_init as mts_post_init
 import a1_bot_integration
 from onliner import telegram_ui as onliner_ui
@@ -29,7 +29,7 @@ from database import (
     add_supplier, get_supplier, get_supplier_offers, get_offers, search_offers, init_db, list_suppliers,
     save_price_list, save_excel_rows, update_supplier_settings, rename_supplier, delete_supplier,
     get_excel_profiles, save_excel_profiles, export_supplier_offers,
-    get_usd_byn_rate, set_usd_byn_rate, set_supplier_delivery_days, set_supplier_validity,
+    set_usd_byn_rate, set_supplier_delivery_days, set_supplier_validity,
 )
 from product_parser import parse_product, section_brand, contextual_name, detect_catalog_model
 from price_history_webapp import register_search, start_server
@@ -969,36 +969,43 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         labels = {'auto': 'Авто', 'search': 'Поиск', 'import': 'Загрузка прайса'}
         await query.message.reply_text(f"✅ Режим: {labels[mode_name]}")
     elif action == 'fx:menu':
-        rate = get_usd_byn_rate()
-        buttons = [
-            [InlineKeyboardButton('✏️ Установить курс вручную', callback_data='fx:edit')],
-            [InlineKeyboardButton('🏦 Получить курс БСБ Банка (Myfin)', callback_data='fx:myfin')],
-        ]
+        quote = await asyncio.to_thread(get_quote, fetch=False)
+        buttons = [[InlineKeyboardButton('🏦 Обновить курс БСБ Банка', callback_data='fx:myfin')]]
+        if is_owner(update):
+            buttons.insert(0, [InlineKeyboardButton('✏️ Подтвердить курс вручную', callback_data='fx:edit')])
+        status = (f'💱 Текущий курс: 1 USD = {quote.rate.normalize():f} BYN\n'
+                  f'Дата: {quote.day:%d.%m.%Y} (Минск)\nИсточник: {quote.source}'
+                  if quote else f'⚠️ Нет подтверждённого курса на {rate_today():%d.%m.%Y} (Минск).')
         await query.message.reply_text(
-            f'💱 Текущий курс: 1 USD = {rate} BYN\n'
-            'Источник для загрузки: Myfin, БСБ Банк, продажа USD.\n'
-            'Курс меняется только по нажатию кнопки; исходные цены товаров не меняются.',
+            status + '\nКурс продажи USD БСБ Банка — общий для поиска и сверки Onlíner. '
+            'Ручное подтверждение действует до конца дня по Минску. Цены поставщиков не меняются.',
             reply_markup=InlineKeyboardMarkup(buttons))
     elif action == 'fx:edit':
-        context.user_data['await_fx_rate'] = True
-        await query.message.reply_text('Введи новый курс: сколько BYN за 1 USD, например 3,05. /cancelrate — отмена.')
+        if not is_owner(update):
+            await query.message.reply_text('Ручное подтверждение курса доступно только владельцу.')
+            return
+        context.user_data['await_fx_rate'] = rate_today().isoformat()
+        await query.message.reply_text(
+            f'Введи проверенный курс ПРОДАЖИ USD БСБ Банка на {rate_today():%d.%m.%Y}: '
+            'сколько BYN за 1 USD, например 3,05. Он будет использован для поиска и следующей '
+            'сверки Onlíner. /cancelrate — отмена.')
     elif action == 'fx:myfin':
-        # Fetch the website off the event loop: do not stall the Telegram bot.
-        await query.message.reply_text('🏦 Получаю курс продажи USD БСБ Банка с Myfin...')
+        # Read both public sources off the Telegram event loop.
+        await query.message.reply_text('🏦 Получаю актуальный курс продажи USD БСБ Банка...')
         try:
-            rate = await asyncio.to_thread(fetch_bsb_usd_sale)
-            # Only write after the bank has been identified and validated.
-            saved = await asyncio.to_thread(set_usd_byn_rate, rate)
+            quote = await asyncio.to_thread(get_quote, refresh=True)
         except Exception:
-            logger.exception('Failed to update USD/BYN from Myfin')
+            logger.exception('Failed to update daily BSB USD/BYN')
+            quote = None
+        if quote is None:
             await query.message.reply_text(
-                '⚠️ Не удалось получить и проверить курс БСБ Банка. '
-                'Прежний курс сохранён. Попробуй позднее или установи вручную.')
+                '⚠️ Ни один источник не подтвердил сегодняшний курс БСБ Банка. '
+                'Ранее сохранённые данные не изменены. Если на сегодня курса нет, сверка не начнётся. '
+                'Владелец может подтвердить актуальный курс вручную через меню «Курс USD/BYN».')
             return
         await query.message.reply_text(
-            f'✅ Курс обновлён: 1 USD = {saved} BYN\n'
-            '🏦 БСБ Банк — продажа USD\n'
-            f'Источник: {MYFIN_URL}')
+            f'✅ Курс на {quote.day:%d.%m.%Y}: 1 USD = {quote.rate.normalize():f} BYN\n'
+            f'Источник: {quote.source}\nОбщий для поиска и сверки Onlíner.')
     elif action == 'nav:suppliers':
         await query.message.reply_text('Выбери поставщика:', reply_markup=keyboard_suppliers())
     elif action == 'nav:settings':
@@ -1283,14 +1290,27 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop('await_fx_rate', None)
             await update.effective_message.reply_text('Изменение курса отменено.')
             return
+        if not is_owner(update) or context.user_data['await_fx_rate'] != rate_today().isoformat():
+            context.user_data.pop('await_fx_rate', None)
+            await update.effective_message.reply_text('Подтверждение устарело или недоступно. Открой меню курса заново.')
+            return
         try:
             value = Decimal(text.replace(',', '.').strip())
-            rate = set_usd_byn_rate(value)
+            day = rate_today()
+            if context.user_data['await_fx_rate'] != day.isoformat():
+                raise ValueError('Дата изменилась')
+            rate = await asyncio.to_thread(set_usd_byn_rate, value, actor_id=_user_id(update), day=day)
         except (InvalidOperation, ValueError):
-            await update.effective_message.reply_text('Некорректный курс. Введи число, например 3,05.')
+            await update.effective_message.reply_text('Некорректный курс или изменилась дата. Проверь курс на сегодня, например 3,05.')
+            return
+        except Exception:
+            logger.exception('Failed to store manually confirmed BSB rate')
+            await update.effective_message.reply_text('Не удалось сохранить курс. Попробуй ещё раз; сверка не использует непроверенный курс.')
             return
         context.user_data.pop('await_fx_rate', None)
-        await update.effective_message.reply_text(f'✅ Новый курс: 1 USD = {rate} BYN')
+        await update.effective_message.reply_text(
+            f'✅ Курс подтверждён на {day:%d.%m.%Y}: 1 USD = {rate.normalize():f} BYN. '
+            'Будет применён в поиске и следующей сверке Onlíner.')
         return
     rename_sid = context.user_data.get('await_rename_id')
     if rename_sid is not None:
@@ -2036,10 +2056,15 @@ async def _execute_search(message, query_text, context, vat_mode):
         await run_search(message, query_text, context,
                          notice=f'НДС: {SEARCH_VAT_LABELS[vat_mode]}. Подходящих предложений нет. Можно выбрать другой фильтр.')
         return
-    rate = await asyncio.to_thread(get_usd_byn_rate)
+    quote = await asyncio.to_thread(get_quote)
+    if quote is None:
+        await message.reply_text('⚠️ Нет подтверждённого курса USD/BYN на сегодня. Обнови курс в меню «Курс USD/BYN»; '
+                                 'владелец может подтвердить его вручную. Поиск не использует вчерашний курс.')
+        return
+    rate = quote.rate.normalize()
     token = int(time.time_ns() % 1000000000000)
     snapshot = {
-        'token': token, 'query': query_text, 'all': matches, 'rate': rate,
+        'token': token, 'query': query_text, 'all': matches, 'rate': rate, 'rate_date': quote.day.isoformat(),
         'vat_matches': vat_matches, 'vat_mode': vat_mode,
         'history_user_id': context._user_id,
         'category': category, 'diagonal': diagonal, 'mode': 'price',
@@ -2064,6 +2089,9 @@ def _filtered_search_offers(snapshot):
 
 
 async def _show_search_page(message, snapshot, page):
+    if snapshot.get('rate_date') != rate_today().isoformat():
+        await message.reply_text('Дата курса изменилась. Повтори поиск, чтобы получить актуальные цены.')
+        return
     rate = snapshot['rate']
     filtered = _filtered_search_offers(snapshot)
     mark_search(filtered, rate)

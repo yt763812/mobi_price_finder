@@ -62,6 +62,13 @@ def notify(message):
 
 async def process(job_id):
     stages = SyncStages(job_id, store.stage)
+    stages.advance('check_exchange_rate')
+    from bsb_rate import get_quote
+    exchange_quote = await asyncio.to_thread(get_quote)
+    if exchange_quote is None:
+        raise RuntimeError('Нет актуального курса продажи USD БСБ Банка. Обнови курс или подтверди его вручную в меню бота; затем запусти сверку заново.')
+    log.info('Job %s exchange rate %s BYN/USD, date=%s, source=%s',
+             job_id, exchange_quote.rate, exchange_quote.day, exchange_quote.source)
     stages.advance('fetch_onliner')
     online = await asyncio.to_thread(fetch_positions)
     log.info('Job %s: Onliner offers %s',job_id,len(online))
@@ -92,6 +99,8 @@ async def process(job_id):
     # make_report returns Counter; job summary contains nested mappings as well.
     # Counter.update adds counts and cannot merge nested dicts.
     stats = dict(report_counts)
+    stats['exchange_rate'] = {'date': str(exchange_quote.day), 'rate': str(exchange_quote.rate),
+                              'source': exchange_quote.source}
     stats['onliner_positions_total'] = len(online)
     from .product_identity import excluded_iphone
     skipped=0
@@ -168,7 +177,7 @@ async def process(job_id):
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
     stages.advance('supplier_scan')
     log.info('Job %s starting combined supplier availability and pricing scan',job_id)
-    combined = await asyncio.to_thread(pricing.annotate, sheets, combined=True, job_id=job_id)
+    combined = await asyncio.to_thread(pricing.annotate, sheets, combined=True, job_id=job_id, exchange_rate=exchange_quote.rate)
     stats.update(combined)
     log.info('Job %s supplier availability: %s',job_id,stats['availability'])
     log.info('Job %s pricing: %s',job_id,stats['pricing'])

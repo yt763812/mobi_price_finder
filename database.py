@@ -592,20 +592,11 @@ def save_excel_profiles(supplier_id, profiles):
 
 
 def get_usd_byn_rate():
-    """BYN per 1 USD; persisted across Railway restarts."""
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT value FROM app_settings WHERE key='usd_byn_rate'")
-            row = cur.fetchone()
-    return Decimal(row['value']) if row else Decimal('3.01')
+    """Today's verified quote, shared with Onlíner; never use the legacy default."""
+    return get_bsb_usd_sale_rate()
 
 
-def set_usd_byn_rate(value):
-    rate = Decimal(str(value))
-    if not rate.is_finite() or rate <= 0 or rate > 1000:
-        raise ValueError('Курс должен быть положительным и не более 1000')
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""INSERT INTO app_settings(key, value) VALUES ('usd_byn_rate', %s)
-                ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()""", (str(rate),))
-    return rate
+def set_usd_byn_rate(value, *, actor_id=None, day=None):
+    """An explicit manual confirmation writes today's authoritative quote."""
+    from bsb_rate import set_manual_rate
+    return set_manual_rate(value, actor_id=actor_id, day=day).rate

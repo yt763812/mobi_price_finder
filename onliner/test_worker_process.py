@@ -2,6 +2,8 @@
 import ast
 import asyncio
 from collections import Counter
+from datetime import date
+from decimal import Decimal
 import logging
 import os
 from pathlib import Path
@@ -15,7 +17,7 @@ from onliner.scan_performance import SyncStages
 
 
 class WorkerProcessTests(unittest.IsolatedAsyncioTestCase):
-    async def run_job(self, status):
+    async def run_job(self, status, *, available_rate=True):
         source = Path(__file__).with_name('worker.py')
         # Isolate process() from worker startup imports: every I/O dependency
         # below is a controlled fixture, but the executed body is real code.
@@ -37,9 +39,10 @@ class WorkerProcessTests(unittest.IsolatedAsyncioTestCase):
         catalog = dict(products_discovered=1, products_priced=1, products_processed=1,
                        problems=0, rows=[row[:5]], api_variants_priced=1)
 
-        def annotate(report, *, combined, job_id):
+        def annotate(report, *, combined, job_id, exchange_rate):
             self.assertTrue(combined)
             self.assertEqual(job_id, 105)
+            self.assertEqual(exchange_rate, Decimal('3.009'))
             for title, lines in report:
                 lines[0].append('Рекомендация цены')
                 for item in lines[1:]:
@@ -52,12 +55,14 @@ class WorkerProcessTests(unittest.IsolatedAsyncioTestCase):
             return {'availability': {'normal': 1}, 'pricing': {status: 1},
                     'supplier_scan': {'rows': 1}}
 
+        fetch_positions = Mock(return_value=[{'productId': '123', 'price': '2500'}])
+        collect_catalog = Mock(return_value=catalog)
         namespace = dict(
             __name__='onliner.worker', __package__='onliner',
             asyncio=asyncio, os=os, time=time, log=logging.getLogger(__name__),
             SyncStages=SyncStages, store=SimpleNamespace(stage=stage, complete=completed),
-            fetch_positions=lambda: [{'productId': '123', 'price': '2500'}],
-            mobistore_api=SimpleNamespace(collect_catalog=lambda **kw: catalog),
+            fetch_positions=fetch_positions,
+            mobistore_api=SimpleNamespace(collect_catalog=collect_catalog),
             product_identity=product_identity, shop_table=lambda rows: rows,
             onliner_table=lambda rows: rows,
             comparison=SimpleNamespace(get_aliases=lambda _: {}, build=lambda *a: ([], [], []),
@@ -68,14 +73,25 @@ class WorkerProcessTests(unittest.IsolatedAsyncioTestCase):
             notify=notify,
         )
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), namespace)
+        quote = SimpleNamespace(day=date(2026, 12, 26), rate=Decimal('3.009'), source='TheMoney')
         with patch.dict(os.environ, {'PRODUCT_REFERENCE_ENABLED': '0'}), \
-             patch.object(matching_shadow, 'summarize', return_value=({}, {}, [])):
+             patch.object(matching_shadow, 'summarize', return_value=({}, {}, [])), \
+             patch('bsb_rate.get_quote', return_value=quote if available_rate else None):
+            if not available_rate:
+                with self.assertRaisesRegex(RuntimeError, 'Нет актуального курса'):
+                    await namespace['process'](105)
+                fetch_positions.assert_not_called()
+                collect_catalog.assert_not_called()
+                completed.assert_not_called()
+                self.assertIn((105, 'check_exchange_rate'), [c.args for c in stage.call_args_list])
+                return
             await namespace['process'](105)
         completed.assert_called_once()
         self.assertIn((105, 'save_results'), [c.args for c in stage.call_args_list])
         notify.assert_called_once()
         saved = completed.call_args.args[2]
         self.assertEqual(saved['pricing'], {status: 1})
+        self.assertEqual(saved['exchange_rate'], {'date':'2026-12-26','rate':'3.009','source':'TheMoney'})
         return saved
 
     async def test_unmatched_product_reaches_atomic_storage_with_diagnostics(self):
@@ -90,3 +106,6 @@ class WorkerProcessTests(unittest.IsolatedAsyncioTestCase):
                 saved = await self.run_job(status)
                 self.assertEqual(saved['procurement_diagnostics']['stages'], {})
                 self.assertEqual(saved['Можно добавить'], int(status == 'ok'))
+
+    async def test_missing_current_rate_stops_before_catalog_or_summary(self):
+        await self.run_job('no_rate', available_rate=False)

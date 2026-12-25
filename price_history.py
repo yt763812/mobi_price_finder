@@ -156,42 +156,12 @@ def _local_now():
 
 
 def get_bsb_usd_sale_rate(day=None):
-    """Cache one BSB USD selling quote per Minsk day; never invent old rates."""
-    import psycopg
-    target = day or _local_now().date()
-    dsn = os.getenv("DATABASE_URL")
-    if not dsn:
+    """Compatibility entry point: use the common authoritative daily rate."""
+    from bsb_rate import get_quote
+    if not os.getenv("DATABASE_URL"):
         return None
-    with psycopg.connect(dsn, connect_timeout=10) as conn:
-        conn.execute("""CREATE TABLE IF NOT EXISTS bsb_exchange_rates (
-            rate_date DATE PRIMARY KEY, usd_sale_byn NUMERIC(16,6) NOT NULL,
-            source TEXT NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )""")
-        row = conn.execute(
-            "SELECT usd_sale_byn FROM bsb_exchange_rates WHERE rate_date=%s", (target,)
-        ).fetchone()
-        if row:
-            return Decimal(str(row[0]))
-    if target != _local_now().date():
-        return None
-    try:
-        from myfin_rate import fetch_bsb_usd_sale
-        rate = _decimal(fetch_bsb_usd_sale())
-        if rate is None:
-            return None
-        with psycopg.connect(dsn, connect_timeout=10) as conn:
-            conn.execute(
-                """INSERT INTO bsb_exchange_rates(rate_date,usd_sale_byn,source)
-                   VALUES (%s,%s,'Myfin: БСБ Банк, курс продажи USD')
-                   ON CONFLICT(rate_date) DO NOTHING""", (target, rate)
-            )
-            row = conn.execute(
-                "SELECT usd_sale_byn FROM bsb_exchange_rates WHERE rate_date=%s", (target,)
-            ).fetchone()
-        return Decimal(str(row[0])) if row else rate
-    except Exception:
-        log.exception("Could not cache BSB USD sale rate for %s", target)
-        return None
+    quote = get_quote(day)
+    return quote.rate if quote is not None else None
 
 
 def record_supplier_snapshot_history(cur, supplier_id, supplier_name, offers, bsb_rate=None):

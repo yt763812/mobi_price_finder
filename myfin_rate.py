@@ -1,13 +1,25 @@
-"""On-demand USD selling rate from BSB Bank on Myfin Minsk.
-
-No background polling. Fail closed if the bank quote cannot be identified safely.
-"""
+"""Read public BSB cash USD sell quotes. Reject ambiguous and stale data."""
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
+import logging
 import re
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
+log = logging.getLogger(__name__)
+MINSK = ZoneInfo('Europe/Minsk')
 MYFIN_URL = 'https://myfin.by/currency/minsk'
+THEMONEY_URL = 'https://themoney.by/banks/bsb-bank/'
+MONTHS = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
+
+
+@dataclass(frozen=True)
+class SourceQuote:
+    rate: Decimal
+    source: str
+    observed_at: datetime | None = None
 
 
 class _VisibleText(HTMLParser):
@@ -19,56 +31,146 @@ class _VisibleText(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in ('script', 'style', 'noscript'):
             self.skip += 1
-        elif tag in ('tr', 'section', 'article'):
-            self.parts.append('\n')
-        elif tag in ('td', 'th', 'div', 'span', 'a', 'p', 'br'):
+        elif not self.skip and tag in ('th', 'td', 'div', 'span', 'a', 'p', 'br', 'tr'):
             self.parts.append(' ')
 
     def handle_endtag(self, tag):
         if tag in ('script', 'style', 'noscript'):
             self.skip = max(0, self.skip - 1)
-        elif tag in ('tr', 'section', 'article'):
-            self.parts.append('\n')
 
     def handle_data(self, data):
         if not self.skip:
             self.parts.append(data)
 
 
-def parse_bsb_usd_sale(html: str) -> Decimal:
+def _text(html):
     parser = _VisibleText()
     parser.feed(html)
-    text = re.sub(r'[ \t\xa0]+', ' ', ''.join(parser.parts))
-    # Bank summary row: name, USD buy/sell, EUR buy/sell, RUB buy/sell.
-    # Locate the bank name precisely; NEVER use another bank or a best market rate.
-    names = list(re.finditer(r'(?<!\w)БСБ\s*Банк(?!\w)', text, re.IGNORECASE))
-    for match in names:
-        segment = text[match.end(): match.end() + 320].split('\n', 1)[0]
-        # Ignore navigation/filter entries, which do not have a quote.
-        # Only decimals between plausible bounds for BYN per 1 USD qualify.
-        nums = []
-        for item in re.finditer(r'(?<![\d.,])(\d+[.,]\d{2,4})(?![\d.,])', segment):
-            try:
-                price = Decimal(item.group(1).replace(',', '.'))
-            except InvalidOperation:
+    return ' '.join(''.join(parser.parts).split())
+
+
+def _elements(html, tag):
+    return re.findall(r'<' + tag + r'\b[^>]*>(.*?)</' + tag + r'\s*>', html, re.I | re.S)
+
+
+def _cells(row):
+    return re.findall(r'<(?:td|th)\b[^>]*>(.*?)</(?:td|th)\s*>', row, re.I | re.S)
+
+
+def validate_rate(value):
+    try:
+        rate = Decimal(str(value).replace(',', '.'))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError('Некорректный курс USD/BYN') from exc
+    if not rate.is_finite() or not Decimal('1') < rate < Decimal('20'):
+        raise ValueError('Курс USD/BYN вне допустимого диапазона (1–20)')
+    if rate != rate.quantize(Decimal('0.000001')):
+        raise ValueError('Курс должен содержать не более 6 знаков после запятой')
+    return rate
+
+
+def _pair(buy, sell):
+    # Only complete numeric cells, with an optional Myfin best-rate asterisk.
+    if not all(re.fullmatch(r'\d+[.,]\d{2,6}\*?', _text(x)) for x in (buy, sell)):
+        raise ValueError('Курс отсутствует или формат изменился')
+    b, s = (validate_rate(_text(x).rstrip('*')) for x in (buy, sell))
+    if not b <= s or s - b >= Decimal('1'):
+        raise ValueError('Не подтверждено направление покупки/продажи USD')
+    return s
+
+
+def _unique(quotes):
+    if not quotes or len(set(quotes)) != 1:
+        raise ValueError('Не найден единственный однозначный курс продажи USD БСБ Банка')
+    return quotes[0]
+
+
+def parse_bsb_usd_sale(html: str, *, day=None) -> Decimal:
+    """Myfin Minsk summary row: bank, USD buy/sell, EUR buy/sell, RUB buy/sell."""
+    if day is not None:
+        date_text = f'{day.day} {MONTHS[day.month - 1]} {day.year}'
+        if not any(re.search(r'Курсы валют банков Минска на ' + re.escape(date_text) + r'\b',
+                             _text(h), re.I) for h in _elements(html, 'h1')):
+            raise ValueError('Myfin не подтвердил курсы Минска на сегодняшнюю дату')
+    quotes = []
+    for row in _elements(html, 'tr'):
+        cells = _cells(row)
+        if len(cells) < 3 or not re.match(r'^БСБ\s*Банк(?:\s*\*|$)', _text(cells[0]), re.I):
+            continue
+        # First two currency cells are USD in the verified Minsk summary.
+        try:
+            quotes.append(_pair(cells[1], cells[2]))
+        except ValueError:
+            continue
+    return _unique(quotes)
+
+
+def parse_themoney_bsb_usd_sale(html, *, now=None):
+    """TheMoney BSB cash row with explicit USD, buy/sell and timezone-aware timestamp."""
+    now = now or datetime.now(timezone.utc)
+    if not any(re.fullmatch(r'БСБ\s*Банк', _text(h), re.I) for h in _elements(html, 'h1')):
+        raise ValueError('TheMoney: не подтверждён банк')
+    quotes = []
+    # Require the verified cash table, not a card rate/market quote or history.
+    for match in re.finditer(r'<table\b[^>]*>(.*?)</table\s*>', html, re.I | re.S):
+        table = match.group(1)
+        opening = match.group(0).split('>', 1)[0]
+        if not re.search(r'\bdata-bank-today=[\"\']cash[\"\']', opening, re.I):
+            continue
+        if not any(re.fullmatch(r'БСБ\s*Банк\s*·\s*В кассе', _text(c), re.I)
+                   for c in _elements(table, 'caption')):
+            continue
+        headers = [_text(c).casefold().replace('ё', 'е') for row in _elements(table, 'thead')
+                   for c in _cells(row)]
+        if headers != ['валюта', 'банк покупает, byn', 'банк продает, byn', 'обновлено']:
+            continue
+        for row in _elements(table, 'tr'):
+            cells = _cells(row)
+            if len(cells) != 4 or not re.fullmatch(r'USD\s+Доллар США', _text(cells[0]), re.I):
                 continue
-            if Decimal('1') < price < Decimal('20'):
-                nums.append(price)
-            if len(nums) >= 2:
-                break
-        if len(nums) == 2 and nums[0] <= nums[1] and nums[1] - nums[0] < Decimal('1'):
-            return nums[1]  # USD: bank sells (BYN for buying one dollar)
-    raise ValueError('Не удалось надёжно найти курс продажи USD БСБ Банка на Myfin.')
+            stamp = re.search(r'<time\b[^>]*\bdatetime=[\"\']([^\"\']+)[\"\']', cells[3], re.I)
+            if not stamp:
+                raise ValueError('TheMoney: отсутствует время обновления курса')
+            observed = datetime.fromisoformat(stamp.group(1).replace('Z', '+00:00'))
+            if observed.tzinfo is None or observed.astimezone(MINSK).date() != now.astimezone(MINSK).date() or observed > now + timedelta(minutes=5):
+                raise ValueError('TheMoney: курс не подтверждён на сегодня по Минску')
+            quotes.append((_pair(cells[1], cells[2]), observed))
+    rate, observed = _unique(quotes)
+    return SourceQuote(rate, 'TheMoney: БСБ Банк, продажа USD (касса)', observed)
 
 
-def fetch_bsb_usd_sale() -> Decimal:
-    request = Request(MYFIN_URL, headers={
+def _fetch(url):
+    request = Request(url, headers={
         'User-Agent': 'Mozilla/5.0 (compatible; PriceFinder/1.0)',
-        'Accept': 'text/html',
-        'Accept-Language': 'ru-RU,ru;q=0.9',
+        'Accept': 'text/html', 'Accept-Language': 'ru-RU,ru;q=0.9',
     })
     with urlopen(request, timeout=12) as response:
         if response.status != 200:
-            raise ValueError(f'Myfin ответил HTTP {response.status}')
-        html = response.read(3_000_000).decode('utf-8', errors='replace')
-    return parse_bsb_usd_sale(html)
+            raise ValueError(f'HTTP {response.status}')
+        return response.read(3_000_000).decode('utf-8', errors='replace')
+
+
+def fetch_bsb_usd_sale() -> Decimal:
+    """Myfin-only compatibility entry point, with current Minsk date validation."""
+    html = _fetch(MYFIN_URL)
+    return parse_bsb_usd_sale(html, day=datetime.now(MINSK).date())
+
+
+def fetch_themoney_bsb_usd_sale():
+    return parse_themoney_bsb_usd_sale(_fetch(THEMONEY_URL))
+
+
+def fetch_supported_rate():
+    """Try independently verified sources, never an old quote or another bank."""
+    for name, fetch in (
+        ('Myfin', lambda: SourceQuote(fetch_bsb_usd_sale(), 'Myfin: БСБ Банк, курс продажи USD')),
+        ('TheMoney', fetch_themoney_bsb_usd_sale),
+    ):
+        try:
+            quote = fetch()
+            validate_rate(quote.rate)
+            log.info('BSB_RATE source=%s rate=%s observed_at=%s', name, quote.rate, quote.observed_at)
+            return quote
+        except Exception as exc:
+            log.warning('BSB_RATE source=%s unavailable: %s (%s)', name, type(exc).__name__, str(exc)[:180])
+    raise ValueError('Не удалось получить актуальный курс продажи USD БСБ Банка ни из одного источника')

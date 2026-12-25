@@ -314,20 +314,20 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
 def verified_offer(row,model,color,category,lookup):
     return offer_mismatch(row,model,color,category,lookup) is None
 
-def annotate(sheets, *, combined=False, job_id=None):
+def annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     # Cache only within this pricing run; clear any previous-job data.
     _attrs_cached.cache_clear()
     _parse_cached.cache_clear()
     _color_candidates.cache_clear()
     try:
-        return _annotate(sheets, combined=combined, job_id=job_id)
+        return _annotate(sheets, combined=combined, job_id=job_id, exchange_rate=exchange_rate)
     finally:
         _attrs_cached.cache_clear()
         _parse_cached.cache_clear()
         _color_candidates.cache_clear()
 
 
-def _annotate(sheets, *, combined=False, job_id=None):
+def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     from .store import connect
     from .learning import rule_keys, supplier_color, substitute_color, load_rules, obvious_conflict
     from price_history import get_bsb_usd_sale_rate
@@ -351,7 +351,7 @@ def _annotate(sheets, *, combined=False, job_id=None):
                     lookups.append(lookup)
                     results[id(row)]={'status':'no_offer'}
     availability_index=av.AvailabilityIndex(targets) if combined else None
-    rate=get_bsb_usd_sale_rate() if rows else None
+    rate=(exchange_rate if exchange_rate is not None else get_bsb_usd_sale_rate()) if rows else None
     rate_ok=bool(positive(rate))
     if not rate_ok:
         for row in rows:results[id(row)]={'status':'no_rate'}
