@@ -3,7 +3,7 @@ import re
 import unittest
 from unittest.mock import patch
 
-from onliner.scan_performance import ModelPrefixIndex, ScanProgress
+from onliner.scan_performance import ModelPrefixIndex, ScanProgress, SyncStages
 from onliner import pricing
 from product_parser import _contains
 
@@ -51,3 +51,28 @@ class ScanPerformanceTests(unittest.TestCase):
             with self.assertLogs('onliner.scan_performance',level='INFO') as logs:
                 p.report(now=12,done=True)
             self.assertIn('rows=10 matched_rows=3 rate=5.0',logs.output[0])
+
+    def test_sync_progress_coalesces_but_keeps_final_and_stage_change(self):
+        now = [0]
+        calls = []
+        s = SyncStages(104, lambda job, label: calls.append((job, label)),
+                       interval=15, clock=lambda: now[0])
+        with self.assertLogs('onliner.scan_performance', level='INFO') as logs:
+            s.advance('lookup_product_ids')
+            s.progress(0, 200)
+            for i in range(1, 150):
+                s.progress(i, 200)
+            now[0] = 15
+            s.progress(150, 200)
+            s.progress(151, 200)
+            s.progress(200, 200)
+            s.progress(200, 200)
+            s.advance('supplier_scan')
+            s.finish()
+        self.assertEqual(calls, [(104, 'lookup_product_ids'),
+                                 (104, 'lookup_product_ids 0/200'),
+                                 (104, 'lookup_product_ids 150/200'),
+                                 (104, 'lookup_product_ids 200/200'),
+                                 (104, 'supplier_scan')])
+        self.assertIn('coalesced=151', logs.output[0])
+

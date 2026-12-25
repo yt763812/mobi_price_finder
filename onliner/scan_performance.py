@@ -35,6 +35,48 @@ class ScanProgress:
         self.last = now
 
 
+class SyncStages:
+    """Keep live stages, but coalesce frequent database heartbeat updates."""
+    def __init__(self, job_id, update, interval=15, clock=None):
+        self.job_id = job_id
+        self.update = update
+        self.interval = interval
+        self.clock = clock or time.monotonic
+        self.current = None
+
+    def advance(self, stage):
+        self.finish()
+        self.current = stage
+        self.started = self.clock()
+        self.last = None
+        self.last_value = None
+        self.writes = self.skipped = 0
+        self.update(self.job_id, stage)
+        self.writes += 1
+
+    def progress(self, done, total):
+        now = self.clock()
+        value = (done, total)
+        final = isinstance(total, int) and total > 0 and done >= total
+        if value == self.last_value or (
+            self.last is not None and not final and now - self.last < self.interval
+        ):
+            self.skipped += 1
+            return
+        self.update(self.job_id, f'{self.current} {done}/{total or "?"}')
+        self.last = self.clock()
+        self.last_value = value
+        self.writes += 1
+
+    def finish(self):
+        if self.current is None:
+            return
+        log.info('SYNC_STAGE job=%s stage=%s seconds=%.2f progress_writes=%s coalesced=%s',
+                 self.job_id, self.current, self.clock()-self.started,
+                 self.writes, self.skipped)
+        self.current = None
+
+
 class ModelPrefixIndex:
     """Find ordered token subsequences without scanning every model of a brand.
 
@@ -66,3 +108,4 @@ class ModelPrefixIndex:
                 if all(any(token == part for token in tokens) for part in prefix):
                     selected.update(indices)
         return selected
+

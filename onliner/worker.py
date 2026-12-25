@@ -9,6 +9,7 @@ import requests
 
 from . import comparison, mobistore_api, exporter, store, availability, catalog_lookup, pricing
 from . import review_pipeline, publication, public_catalog, autopilot, product_identity
+from .scan_performance import SyncStages
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
 log = logging.getLogger(__name__)
@@ -60,14 +61,13 @@ def notify(message):
 
 
 async def process(job_id):
-    store.stage(job_id,'fetch_onliner')
+    stages = SyncStages(job_id, store.stage)
+    stages.advance('fetch_onliner')
     online = await asyncio.to_thread(fetch_positions)
     log.info('Job %s: Onliner offers %s',job_id,len(online))
-    store.stage(job_id,'fetch_mobistore_api')
+    stages.advance('fetch_mobistore_api')
     log.info('Job %s: fetching MobiStore REST API only',job_id)
-    def progress(page,total):
-        store.stage(job_id,f'fetch_mobistore_api {page}/{total or "?"}')
-    catalog = await asyncio.to_thread(mobistore_api.collect_catalog, progress=progress, max_seconds=600)
+    catalog = await asyncio.to_thread(mobistore_api.collect_catalog, progress=stages.progress, max_seconds=600)
     log.info('Job %s: MobiStore source=%s pages=%s products=%s priced_products=%s priced_variants=%s skipped_unpriced_variants=%s issues=%s',
              job_id,catalog.get('source','web_scraper'),catalog.get('api_pages','—'),
              catalog['products_discovered'],catalog['products_priced'],
@@ -85,7 +85,7 @@ async def process(job_id):
         marker in str(r[4]).lower() for marker in ('цвет не проверен','цвет не определён'))]
     if not valid_rows:
         raise RuntimeError('Нет достаточно проверенных позиций MobiStore')
-    store.stage(job_id,'compare')
+    stages.advance('compare')
     aliases = comparison.get_aliases(None)
     shops, positions, excluded = comparison.build(shop_table(valid_rows),onliner_table(online),aliases)
     sheets,report_counts,_ = comparison.make_report(shops,positions,excluded,{}, {})
@@ -102,17 +102,15 @@ async def process(job_id):
             rows[1:]=kept
             stats[title]=len(kept)
     stats['excluded_legacy_iphone']=skipped
-    store.stage(job_id,'lookup_product_ids')
-    def lookup_progress(done,total):
-        store.stage(job_id,f'lookup_product_ids {done}/{total}')
+    stages.advance('lookup_product_ids')
     reference_directories=[]
     stats['catalog_lookup'] = await asyncio.to_thread(catalog_lookup.annotate, sheets, True,
-        progress=lookup_progress,reference_directories=reference_directories,published=online)
+        progress=stages.progress,reference_directories=reference_directories,published=online)
     # Independent knowledge store: never influence legacy matching or publication.
     if os.getenv('PRODUCT_REFERENCE_ENABLED','1')=='1':
         from reference_catalog import persist
         started=time.monotonic()
-        store.stage(job_id,'reference_catalog')
+        stages.advance('reference_catalog')
         try:
             stats['reference_catalog']=await asyncio.to_thread(
                 persist,job_id,catalog.get('reference_records',[]),reference_directories)
@@ -127,7 +125,7 @@ async def process(job_id):
         from canonical_catalog import build as build_drafts
         started=time.monotonic()
         try:
-            store.stage(job_id,'draft_catalog')
+            stages.advance('draft_catalog')
             stats['draft_catalog']=await asyncio.to_thread(build_drafts)
             stats['draft_catalog']['seconds']=round(time.monotonic()-started,2)
             log.info('DRAFT_CATALOG job=%s %s',job_id,stats['draft_catalog'])
@@ -137,7 +135,7 @@ async def process(job_id):
     if 'observed' in stats.get('reference_catalog',{}) and os.getenv('CATALOG_TECHNICAL_HINTS_ENABLED','1')=='1':
         from catalog_fact_candidates import refresh
         try:
-            store.stage(job_id,'catalog_technical_hints')
+            stages.advance('catalog_technical_hints')
             stats['catalog_technical_hints']=await asyncio.to_thread(refresh)
             log.info('CATALOG_TECHNICAL_HINTS job=%s %s',job_id,stats['catalog_technical_hints'])
         except Exception as exc:
@@ -154,11 +152,9 @@ async def process(job_id):
                 log.info('MATCHING_SHADOW_EXAMPLE job=%s %s',job_id,example)
     except Exception:
         log.exception('Matching shadow summary failed; retaining legacy results')
-    store.stage(job_id,'public_catalog_lookup')
-    def public_progress(done,total):
-        store.stage(job_id,f'public_catalog_lookup {done}/{total}')
+    stages.advance('public_catalog_lookup')
     try:
-        stats['public_catalog']=await asyncio.to_thread(public_catalog.annotate,sheets,progress=public_progress)
+        stats['public_catalog']=await asyncio.to_thread(public_catalog.annotate,sheets,progress=stages.progress)
     except Exception as exc:
         log.warning('Public catalog fallback failed: %s',type(exc).__name__)
         stats['public_catalog']={'error':type(exc).__name__}
@@ -170,7 +166,7 @@ async def process(job_id):
         data['count']+=1
     stats['coverage'] = review_pipeline.reconcile(sheets,set(existing),publication=True,existing=existing)
     log.info('Job %s catalog coverage: %s',job_id,stats['coverage'])
-    store.stage(job_id,'supplier_scan')
+    stages.advance('supplier_scan')
     log.info('Job %s starting combined supplier availability and pricing scan',job_id)
     combined = await asyncio.to_thread(pricing.annotate, sheets, combined=True, job_id=job_id)
     stats.update(combined)
@@ -207,9 +203,10 @@ async def process(job_id):
         if title in ('Можно добавить','Проверить'):
             stats[title] = len(rows)-1
     stats['competitor']={'mode':'on_demand'}
-    store.stage(job_id,'save_results')
+    stages.advance('save_results')
     summary = store.complete(job_id,sheets,stats,{
         key:catalog[key] for key in ('products_discovered','products_priced','products_processed','problems','api_pages','api_variants_priced','api_variants_skipped_no_price','source') if key in catalog})
+    stages.finish()
     log.info('Job %s completed: %s',job_id,summary)
     parser_summary = summary.get('parser', {})
     notify(f'✅ Сверка Onlíner #{job_id} завершена.\n'

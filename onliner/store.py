@@ -1,11 +1,23 @@
 """Dedicated Onliner job and approval storage; no writes to supplier tables."""
 import hashlib
 import json
+import logging
 import os
 import re
+import time
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+
+log = logging.getLogger(__name__)
+RESULT_BATCH_SIZE = 500
+RESULT_UPSERT = '''INSERT INTO onliner_candidates
+    (fingerprint,first_job_id,last_job_id,category,model,color,price_byn,reason,candidate_product_ids,review_kind,status,supplier_count,assortment_priority,catalog_lookup,pricing)
+    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+    ON CONFLICT (fingerprint) DO UPDATE SET last_job_id=EXCLUDED.last_job_id,
+    price_byn=EXCLUDED.price_byn,reason=EXCLUDED.reason,
+    candidate_product_ids=EXCLUDED.candidate_product_ids,
+    review_kind=EXCLUDED.review_kind,supplier_count=EXCLUDED.supplier_count,assortment_priority=EXCLUDED.assortment_priority,catalog_lookup=EXCLUDED.catalog_lookup,pricing=EXCLUDED.pricing,last_seen_at=now()'''
 
 
 def connect():
@@ -219,9 +231,24 @@ def fail(job_id, error):
 
 def complete(job_id, sheets, stats, parser_stats):
     """Atomic result commit; never publish; never reset prior administrator decisions."""
+    started = time.monotonic()
     pending = 0
     review = 0
+    batch = []
+    batches = proof_checks = 0
     with connect() as conn:
+        def flush():
+            nonlocal batches
+            if not batch:
+                return
+            # Psycopg 3.2 pipelines executemany; avoid one network round trip
+            # per product while preserving statement order, including repeated
+            # fingerprints. All batches share the original transaction.
+            with conn.cursor() as cur:
+                cur.executemany(RESULT_UPSERT, batch)
+            batches += 1
+            batch.clear()
+
         profiles={x['product_id']:x for x in conn.execute('SELECT * FROM onliner_publication_profiles').fetchall()}
         for title, kind in (('Можно добавить','candidate'),('Проверить','uncertain')):
             rows = next((r for name,r in sheets if name == title), [])
@@ -254,6 +281,10 @@ def complete(job_id, sheets, stats, parser_stats):
                 if new_pricing.get('manufacturer_proof'):
                     # Do not silently carry an old approval to a new fact-backed
                     # quote. Preserve rejected rows and record system re-review.
+                    # The prior ordered upserts must already be visible to this
+                    # check (including a previous row with the same fingerprint).
+                    flush()
+                    proof_checks += 1
                     previous=conn.execute("""SELECT id,status,pricing,catalog_lookup FROM onliner_candidates
                         WHERE fingerprint=%s AND status='approved' FOR UPDATE""",(fingerprint,)).fetchone()
                     if previous:
@@ -266,17 +297,13 @@ def complete(job_id, sheets, stats, parser_stats):
                                 WHERE id=%s""",(reset,previous['id']))
                             conn.execute("""INSERT INTO onliner_decisions(candidate_id,actor_id,previous_status,new_status)
                                 VALUES (%s,0,'approved',%s)""",(previous['id'],reset))
-                conn.execute('''INSERT INTO onliner_candidates
-                    (fingerprint,first_job_id,last_job_id,category,model,color,price_byn,reason,candidate_product_ids,review_kind,status,supplier_count,assortment_priority,catalog_lookup,pricing)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                    ON CONFLICT (fingerprint) DO UPDATE SET last_job_id=EXCLUDED.last_job_id,
-                    price_byn=EXCLUDED.price_byn,reason=EXCLUDED.reason,
-                    candidate_product_ids=EXCLUDED.candidate_product_ids,
-                    review_kind=EXCLUDED.review_kind,supplier_count=EXCLUDED.supplier_count,assortment_priority=EXCLUDED.assortment_priority,catalog_lookup=EXCLUDED.catalog_lookup,pricing=EXCLUDED.pricing,last_seen_at=now()''',
-                    (fingerprint,job_id,job_id,category,model,color,price,reason,candidates,kind,
+                batch.append((fingerprint,job_id,job_id,category,model,color,price,reason,candidates,kind,
                      'pending' if kind == 'candidate' else 'needs_review',int(data.get('Актуальных поставщиков') or 0),str(data.get('Приоритет ассортимента') or 'normal'),Jsonb(new_lookup),Jsonb(new_pricing)))
+                if len(batch) >= RESULT_BATCH_SIZE:
+                    flush()
                 if kind == 'candidate': pending += 1
                 else: review += 1
+        flush()
         # Reapply persistent product-level prices only to exact catalog matches.
         conn.execute("""UPDATE onliner_candidates c SET manager_price_byn=f.price,
             manager_price_by=f.actor_id,manager_price_at=f.updated_at,price_fixed=TRUE
@@ -284,8 +311,11 @@ def complete(job_id, sheets, stats, parser_stats):
             AND c.catalog_lookup->>'status'='exact'
             AND c.catalog_lookup->>'product_id'=f.product_id""",(job_id,))
         summary = dict(stats)
-        summary.update({'candidate_rows': pending, 'uncertain_rows':review, 'parser':parser_stats})
+        summary.update({'candidate_rows': pending, 'uncertain_rows':review, 'parser':parser_stats,
+                        'result_storage': {'rows':pending+review,'batches':batches,'proof_checks':proof_checks}})
         conn.execute("UPDATE onliner_jobs SET state='completed',stage='done',finished_at=now(),summary=%s WHERE id=%s",(Jsonb(summary),job_id))
+    log.info('RESULT_STORAGE job=%s rows=%s batches=%s proof_checks=%s seconds=%.2f',
+             job_id,pending+review,batches,proof_checks,time.monotonic()-started)
     return summary
 
 

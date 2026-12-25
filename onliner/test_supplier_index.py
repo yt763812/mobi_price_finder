@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import MagicMock,patch
 from onliner import supplier_index as si, availability as av, comparison as cmp, product_identity as identity
+from onliner.name_memo import NameMemo
+from onliner import supplier_prefilter as sf
 
 
 class SupplierIndexTests(unittest.TestCase):
@@ -70,3 +72,58 @@ class SupplierIndexTests(unittest.TestCase):
         index.get({'original_name':'iPhone 16 128GB Black'})
         conn.assert_not_called()
         self.assertEqual(index.finish()['mode'],'legacy')
+
+    def test_bounded_memory_cache_is_versioned_and_returns_independent_values(self):
+        memo=NameMemo(2000)
+        name='Apple iPad Air 11 256GB Silver'
+        derived=si.derive(name)
+        memo.bind('v1')
+        memo.put(name,derived)
+        self.assertGreater(memo.estimated_bytes,0)
+        memo.get(name)['names'].clear()
+        self.assertEqual(memo.get(name),derived)
+        for i in range(50):
+            memo.put(str(i)+name,derived)
+        self.assertLessEqual(memo.estimated_bytes,memo.budget)
+        self.assertEqual(memo.get(name),derived)
+        memo.bind('v1')
+        self.assertEqual(memo.get(name),derived)
+        memo.bind('v2')
+        self.assertIsNone(memo.get(name))
+        self.assertEqual(memo.estimated_bytes,0)
+
+    def test_memory_reuses_only_name_without_persistent_writes(self):
+        connect=MagicMock()
+        conn=connect.return_value.__enter__.return_value
+        conn.execute.return_value.fetchone.return_value={'n':0}
+        memo=NameMemo(5000)
+        name='iPhone 16 128GB Pink A3286'
+        expected=si.derive(name)
+        with patch.object(si,'version',return_value='v'), \
+             patch.object(si,'setting',side_effect=lambda key,d,a,b:0 if key=='SUPPLIER_INDEX_WRITE_LIMIT' else d), \
+             patch.object(si,'derive', wraps=si.derive) as derive:
+            first=si.Discovery(connect,active=True,memo=memo)
+            first.get({'original_name':name,'supplier_id':1,'price':100})
+            self.assertEqual(first.finish()['parsed'],1)
+            second=si.Discovery(connect,active=True,memo=memo)
+            self.assertEqual(second.get({'original_name':name,'supplier_id':2,'price':999}),
+                             (expected['variant'],set(expected['names'])))
+            self.assertEqual(second.finish()['memory_hits'],1)
+            self.assertEqual(second.finish()['parsed'],0)
+            self.assertEqual(second.finish()['written'],0)
+            derive.assert_called_once_with(name)
+        conn.cursor.assert_not_called()
+
+    def test_cold_prefilter_reads_all_fresh_offers_without_obsolete_join(self):
+        connect=MagicMock()
+        conn=connect.return_value.__enter__.return_value
+        conn.execute.return_value.fetchone.side_effect=[{'n':750000},{'n':0}]
+        with patch.object(si,'version',return_value='v'), \
+             patch.object(sf,'memory_memo',return_value=None):
+            index=sf.FilteredDiscovery(connect,active=True,model_keys=['iphone 16'])
+        cur=MagicMock()
+        index.query(cur)
+        cur.execute.assert_called_once_with(si.LEGACY_SQL)
+        self.assertEqual(index.finish()['mode'],'indexed_cold')
+        self.assertFalse(index.finish()['sql_filter'])
+

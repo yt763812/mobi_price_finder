@@ -6,6 +6,17 @@ The existing Python exact key and ordered subsequence tests still run.
 """
 import os
 from . import supplier_index as si
+from .name_memo import NameMemo
+
+_memo = None
+
+
+def memory_memo():
+    global _memo
+    budget = si.setting('SUPPLIER_NAME_MEMO_MIB', 64, 0, 256) * 1024 * 1024
+    if _memo is None or _memo.budget != budget:
+        _memo = NameMemo(budget)
+    return _memo if budget else None
 
 # Every exact-key hit needs the cached model key. Every prefix hit needs
 # the first token of at least one normalized name. No other rule is used.
@@ -49,18 +60,26 @@ def enabled():
 
 class FilteredDiscovery(si.Discovery):
     def __init__(self,connect,*,active=False,model_keys=(),first_words=()):
-        super().__init__(connect,active=active)
+        super().__init__(connect,active=active,memo=memory_memo() if active else None)
         self.model_keys=sorted(set(model_keys))
         self.first_words=sorted(set(first_words))
-        self.filtered=self.active and enabled()
+        # No current-version rows exist: scanning fresh offers with the
+        # original SELECT avoids a useless join to a large obsolete index.
+        # Missing evidence always follows the normal name derivation path.
+        self.cold=self.active and self.stats.get('current_before') == 0
+        self.filtered=self.active and not self.cold and enabled()
         self.stats['sql_filter']=self.filtered
-        if self.filtered:
+        if self.cold:
+            self.stats['mode']='indexed_cold'
+        elif self.filtered:
             self.stats['mode']='indexed_filtered'
             self.stats['filter_models']=len(self.model_keys)
             self.stats['filter_first_words']=len(self.first_words)
 
     def query(self,cur):
-        if self.active and self.filtered:
+        if self.active and self.cold:
+            cur.execute(si.LEGACY_SQL)
+        elif self.active and self.filtered:
             cur.execute(FILTER_SQL,(self.parser_version,self.model_keys,self.first_words,self.first_words))
         else:
             super().query(cur)
@@ -76,3 +95,4 @@ class FilteredDiscovery(si.Discovery):
             # fresh offers. Never compare directly to full-scan hit_pct.
             result['hit_pct_scope']='transferred_eligible'
         return result
+

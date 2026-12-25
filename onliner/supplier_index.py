@@ -96,12 +96,13 @@ UPSERT="""INSERT INTO supplier_name_discovery
 
 
 class Discovery:
-    def __init__(self,connect,*,active=False):
+    def __init__(self,connect,*,active=False,memo=None):
         self.connect=connect
         self.active=False
         self.write_enabled=False
         self.parser_version=None
         self.pending={}
+        self.memo=memo
         self.stats=dict(enabled=active,mode='legacy',hits=0,misses=0,parsed=0,
                         queued=0,written=0,invalid=0,write_errors=0,read_fallback=0,
                         write_seconds=0.0,setup_seconds=0.0)
@@ -109,6 +110,10 @@ class Discovery:
         started=time.monotonic()
         try:
             self.parser_version=version()
+            if self.memo is not None:
+                self.memo.bind(self.parser_version)
+                self.stats.update(memory_hits=0,memory_before=len(self.memo.entries),
+                                  memory_budget_bytes=self.memo.budget)
             self.write_limit=setting('SUPPLIER_INDEX_WRITE_LIMIT',250000,0,2000000)
             max_entries=setting('SUPPLIER_INDEX_MAX_ENTRIES',2000000,1000,10000000)
             with connect() as conn:
@@ -179,7 +184,13 @@ class Discovery:
             self.stats['misses']+=1
             payload=self.pending.get(name)
             if payload is None:
-                payload=derive(name);self.stats['parsed']+=1
+                payload=self.memo.get(name) if self.memo is not None else None
+                if payload is None:
+                    payload=derive(name);self.stats['parsed']+=1
+                    if self.memo is not None:
+                        self.memo.put(name,payload)
+                else:
+                    self.stats['memory_hits']+=1
                 if self.write_enabled and len(name)<=MAX_NAME and self.remaining>0:
                     self.pending[name]=payload;self.remaining-=1;self.stats['queued']+=1
                     if len(self.pending)>=BATCH:self.flush()
@@ -215,5 +226,8 @@ class Discovery:
         if self.active:
             n=result['hits']+result['misses']
             result['hit_pct']=round(100*result['hits']/n,2) if n else 0
+            if self.memo is not None:
+                result.update(memory_entries=len(self.memo.entries),
+                              memory_estimated_bytes=self.memo.estimated_bytes)
         return result
 
