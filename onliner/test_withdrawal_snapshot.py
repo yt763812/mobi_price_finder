@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from onliner import withdrawal as w
 
@@ -102,3 +102,87 @@ class ShopSnapshotTests(unittest.TestCase):
                  patch.object(w.store,'connect') as connect:
                 with self.assertRaises(ValueError):w.shop_snapshot()
                 connect.assert_not_called()
+
+
+class WithdrawalTests(unittest.TestCase):
+    def run_withdraw(self, status=202, remaining=(), *, entries=None, active=False, error=None):
+        entries = entries if entries is not None else [{'id':'1','product_id':'10001'}]
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.execute.return_value.fetchone.return_value = (1,) if active else None
+        session = MagicMock()
+        session.__enter__.return_value = session
+        session.delete.return_value.status_code = status
+        session.delete.side_effect = error
+        with patch.object(w.requests,'Session',return_value=session), \
+             patch.object(w.pub,'publication_mode',return_value='on'), \
+             patch.object(w.pub,'authorize'), \
+             patch.object(w.pub,'read_positions',side_effect=[[offer(1),offer(2)],remaining]) as read, \
+             patch.object(w.store,'connect',return_value=conn), \
+             patch.object(w,'record') as record:
+            result = w.withdraw(42,entries)
+            return result,session,record,read
+
+    def test_exact_documented_b2b_delete_and_confirmation(self):
+        result,session,record,read = self.run_withdraw(remaining=[offer(2)])
+        session.delete.assert_called_once_with('https://b2bapi.onliner.by/pricelists',
+                                               json=['1'],timeout=30,allow_redirects=False)
+        self.assertEqual(result['state'],'removed')
+        self.assertEqual(result['removed_count'],1)
+        self.assertEqual(read.call_count,2)
+        self.assertEqual([x.args[2] for x in record.call_args_list],['sending','pending','removed'])
+
+    def test_rejection_retains_lock_and_does_not_retry(self):
+        result,session,record,read = self.run_withdraw(status=405)
+        session.delete.assert_called_once()
+        self.assertEqual(result['state'],'error')
+        self.assertIn('HTTP 405',result['detail'])
+        self.assertEqual(read.call_count,1)
+        self.assertEqual([x.args[2] for x in record.call_args_list],['sending','error'])
+
+    def test_partial_confirmation_distinguishes_selected_ids(self):
+        result,session,record,_ = self.run_withdraw(remaining=[offer(2)],entries=[
+            {'id':'1','product_id':'10001'},{'id':'2','product_id':'10002'}])
+        self.assertEqual(session.delete.call_args.kwargs['json'],['1','2'])
+        self.assertEqual((result['state'],result['removed_count'],result['pending_count']),('pending',1,1))
+        self.assertEqual(record.call_args.args[1],{'1':'10001'})
+
+    def test_accepted_but_read_unavailable_is_pending(self):
+        result,session,record,_ = self.run_withdraw(remaining=ValueError('bad export'))
+        session.delete.assert_called_once()
+        self.assertEqual(result['state'],'pending')
+        self.assertEqual([x.args[2] for x in record.call_args_list],['sending','pending'])
+
+    def test_active_publication_never_sends_delete(self):
+        result,session,record,_ = self.run_withdraw(active=True)
+        session.delete.assert_not_called()
+        self.assertEqual(result['state'],'blocked')
+        self.assertEqual(record.call_args.args[2],'blocked')
+
+    def test_wrong_offer_product_rejected_before_any_mutation(self):
+        with patch.object(w.requests,'Session') as session, \
+             patch.object(w.pub,'publication_mode',return_value='on'), \
+             patch.object(w.pub,'authorize'), \
+             patch.object(w.pub,'read_positions',return_value=[offer(1)]), \
+             patch.object(w.store,'connect') as connect:
+            with self.assertRaises(ValueError):
+                w.withdraw(42,[{'id':'1','product_id':'10002'}])
+            connect.assert_not_called()
+            session.return_value.__enter__.return_value.delete.assert_not_called()
+
+    def test_locked_status_is_live_and_exact_per_offer(self):
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        now=datetime.now(timezone.utc)
+        conn.execute.return_value.fetchall.return_value = [
+            dict(product_id='10001',locked_at=now,offer_id='1'),
+            dict(product_id='10002',locked_at=now,offer_id='2')]
+        with patch.object(w.store,'connect',return_value=conn), \
+             patch.object(w.pub,'authorize'), \
+             patch.object(w.pub,'read_positions',return_value=[offer(1),offer(3,10001),offer(4)]) as read:
+            rows=w.locked_products()
+            read.assert_called_once()
+            self.assertEqual([x['id'] for x in rows[0]['active_offers']],['1','3'])
+            self.assertEqual(rows[1]['active_offers'],[])
+            read.side_effect=ValueError('bad export')
+            self.assertTrue(all(x['active_offers'] is None for x in w.locked_products()))

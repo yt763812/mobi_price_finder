@@ -4,9 +4,12 @@ import logging
 import time
 
 import requests
-from . import publication as pub, store, exporter
+from . import publication as pub, store
 
 MAX_BATCH = 50
+# The price export/import API allows GET, PUT and PATCH, not DELETE.
+# Onliner's documented B2B deletion resource accepts an explicit JSON ID list.
+DELETE_URL = 'https://b2bapi.onliner.by/pricelists'
 log = logging.getLogger(__name__)
 
 def indexed_positions(rows):
@@ -46,6 +49,14 @@ def record(actor, selected, state, detail):
                 (offer_id,product_id,actor_id,state,detail) VALUES (%s,%s,%s,%s,%s)""",
                 (oid,pid,actor,state,detail))
 
+def reconcile_missing(conn, export_started, rows):
+    # Never settle a withdrawal created after this export began. The list
+    # may predate it. Reconcile all older missing offers in one statement.
+    conn.execute("""UPDATE onliner_withdrawal_log
+        SET state='removed',detail='Отсутствие подтверждено API'
+        WHERE state IN ('pending','sending') AND created_at <= %s
+        AND NOT (offer_id = ANY(%s::text[]))""", (export_started, list(rows)))
+
 def _shop_snapshot(*, include_journal):
     """One validated live export; constant number of SQL round trips per list."""
     started = time.monotonic()
@@ -57,12 +68,7 @@ def _shop_snapshot(*, include_journal):
     product_ids = sorted({str(row['productId']) for row in rows.values()})
     with store.connect() as conn:
         journal_table(conn)
-        # Never settle a withdrawal created after this export began. The list
-        # may predate it. Reconcile all older missing offers in one statement.
-        conn.execute("""UPDATE onliner_withdrawal_log
-            SET state='removed',detail='Отсутствие подтверждено API'
-            WHERE state IN ('pending','sending') AND created_at <= %s
-            AND NOT (offer_id = ANY(%s::text[]))""", (export_started, list(rows)))
+        reconcile_missing(conn, export_started, rows)
         locked_ids = {str(r['product_id']) for r in conn.execute(
             "SELECT product_id FROM onliner_publication_locks WHERE product_id=ANY(%s::text[])",
             (product_ids,)).fetchall()}
@@ -129,21 +135,33 @@ def withdraw(actor, entries):
         # Only the explicitly selected, freshly validated shop offer IDs are sent.
         record(actor, selected, 'sending', 'Запрос удаления')
         try:
-            response = session.delete(exporter.API_BASE + '/pricelists',
+            response = session.delete(DELETE_URL,
                                       json=list(selected), timeout=30, allow_redirects=False)
         except requests.RequestException:
             record(actor, selected, 'pending', 'Ответ неизвестен; проверьте ассортимент')
             return dict(state='pending', detail='Ответ неизвестен. Замки сохранены.')
         if response.status_code != 202:
+            log.warning('Onliner withdrawal rejected: count=%s http=%s', len(selected), response.status_code)
             record(actor, selected, 'error', f'HTTP {response.status_code}')
-            return dict(state='error', detail=f'HTTP {response.status_code}. Замки сохранены.')
+            return dict(state='error', detail=f'Onlíner отклонил снятие (HTTP {response.status_code}). Замки сохранены.')
         record(actor, selected, 'pending', 'HTTP 202; ожидается подтверждение')
-        remaining = indexed_positions(pub.read_positions(session))
-        state = 'pending' if any(oid in remaining for oid in selected) else 'removed'
-        if state == 'removed':
-            record(actor, selected, state, 'Отсутствие подтверждено API')
-        return dict(state=state,
-                    locked=True, ids=list(selected))
+        log.info('Onliner withdrawal accepted: count=%s', len(selected))
+        try:
+            remaining = indexed_positions(pub.read_positions(session))
+        except Exception as exc:
+            # The DELETE was accepted; never misreport a failed confirmation
+            # read as a rejected deletion or send an automatic second DELETE.
+            log.warning('Onliner withdrawal confirmation unavailable: %s', type(exc).__name__)
+            return dict(state='pending', locked=True, ids=list(selected),
+                        detail='Запрос принят Onlíner; проверка ассортимента недоступна. Обновите список позже.')
+        removed = {oid:pid for oid,pid in selected.items() if oid not in remaining}
+        if removed:
+            record(actor, removed, 'removed', 'Отсутствие подтверждено API')
+        pending_count = len(selected)-len(removed)
+        return dict(state='pending' if pending_count else 'removed',
+                    locked=True, ids=list(selected), removed_count=len(removed), pending_count=pending_count,
+                    detail=(f'Снято: {len(removed)}; ожидается подтверждение: {pending_count}. Обновите список.'
+                            if pending_count else 'Снятие с продажи подтверждено Onlíner.'))
 
 def metadata_table(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS onliner_withdrawal_metadata (
@@ -160,7 +178,29 @@ def locked_products():
             LEFT JOIN LATERAL (SELECT offer_id FROM onliner_withdrawal_log
                 WHERE product_id=l.product_id ORDER BY id DESC LIMIT 1) j ON true
             ORDER BY l.locked_at DESC""").fetchall()
-        return [dict(r,locked_at=r['locked_at'].isoformat()) for r in rows]
+        result = [dict(r,locked_at=r['locked_at'].isoformat(),active_offers=None) for r in rows]
+    if not result:
+        return result
+    # Read the live assortment once, outside the DB transaction. A failed
+    # export means unknown status, never a claim that the offer was removed.
+    export_started = datetime.now(timezone.utc)
+    try:
+        with requests.Session() as session:
+            pub.authorize(session)
+            current = indexed_positions(pub.read_positions(session))
+    except Exception as exc:
+        log.warning('Locked offer status unavailable: %s', type(exc).__name__)
+        return result
+    with store.connect() as conn:
+        reconcile_missing(conn, export_started, current)
+    by_product = {str(r['product_id']):r for r in result}
+    for r in result:
+        r['active_offers'] = []
+    for oid,row in current.items():
+        pid = str(row['productId'])
+        if pid in by_product:
+            by_product[pid]['active_offers'].append(dict(id=oid,product_id=pid,price=str(row.get('price') or '')))
+    return result
 
 def unlock(actor,pid):
     if not isinstance(pid,str) or not pid.isdigit() or int(pid)<=0:

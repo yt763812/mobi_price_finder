@@ -303,7 +303,7 @@ function renderShop(){
  for(const x of rows.slice(shopPage*PAGE,(shopPage+1)*PAGE)){
   const label=el('label',null,'record row');const cb=el('input');cb.type='checkbox';cb.checked=shopSelected.has(x.id);
   cb.onchange=()=>{if(cb.checked&&shopSelected.size>=50){cb.checked=false;return}if(cb.checked)shopSelected.add(x.id);else shopSelected.delete(x.id);renderShop()};
-  const content=el('div');content.append(el('strong',x.vendor+' '+x.name),el('p',x.price+' BYN · Onlíner ID '+x.product_id+' · предложение '+x.id+(x.locked?' · заблокирован':''),'muted'));label.append(cb,content);$('shopRows').append(label)
+  const content=el('div');content.append(el('strong',x.vendor+' '+x.name),el('p',x.price+' BYN · Onlíner ID '+x.product_id+' · предложение '+x.id,'muted'));if(x.locked)content.append(el('p','Заблокирован, но остаётся в продаже','error'));label.append(cb,content);$('shopRows').append(label)
  }
  controls();$('shopPrev').disabled=busy||shopPage===0;$('shopNext').disabled=busy||(shopPage+1)*PAGE>=rows.length;
 }
@@ -321,7 +321,7 @@ $('shopWithdraw').onclick=()=>work(async()=>{
  const entries=shopRows.filter(x=>shopSelected.has(x.id)).map(x=>({id:x.id,product_id:x.product_id}));
  if(!entries.length||!window.confirm('Снять с продажи и заблокировать '+entries.length+' предложений?'))return;
  const r=await api('withdraw',{entries});await loadShop();
- notify(r.detail|| (r.state==='removed'?'Удаление подтверждено.':'Запрос принят. Обновите список для проверки.'),r.state==='error');
+ notify(r.detail|| (r.state==='removed'?'Удаление подтверждено.':'Запрос принят. Обновите список для проверки.'),['error','blocked'].includes(r.state));
 });
 let lockedRows=[],lockedPage=0;
 function renderLocked(){
@@ -331,6 +331,19 @@ function renderLocked(){
  $('lockedRows').replaceChildren();
  for(const x of rows.slice(lockedPage*PAGE,(lockedPage+1)*PAGE)){
   const n=el('div',null,'record');n.append(el('strong',x.name||'Товар '+x.product_id),el('p','Onlíner ID '+x.product_id+' · предложение '+(x.offer_id||'—'),'muted'),el('p','Последняя цена: '+(x.price?x.price+' BYN':'нет данных')+' · '+formatMinsk(x.locked_at),'muted'));
+  if(!Array.isArray(x.active_offers))n.append(el('p','Наличие на Onlíner не проверено. Обновите список.','muted'));
+  else if(!x.active_offers.length)n.append(el('p','Нет в действующем ассортименте Onlíner.','muted'));
+  else{
+   n.append(el('p','Заблокирован, но остаётся в продаже','error'));
+   for(const offer of x.active_offers){
+    const retry=el('button','Повторить снятие · '+offer.id+(offer.price?' · '+offer.price+' BYN':''));
+    retry.onclick=()=>work(async()=>{
+     if(!window.confirm('Снять с продажи предложение '+offer.id+'? Блокировка сохранится.'))return;
+     const r=await api('withdraw',{entries:[{id:offer.id,product_id:offer.product_id}]});
+     await loadLocked();notify(r.detail||'Обновите список для подтверждения снятия.', ['error','blocked'].includes(r.state));
+    });n.append(retry);
+   }
+  }
   const b=el('button','Снять блокировку');b.onclick=()=>work(async()=>{
    if(!window.confirm('Снять блокировку товара '+x.product_id+'? Публикации не будет.'))return;
    await api('unlock',{product_id:x.product_id});await loadLocked();notify('Замок снят. Автоматической публикации нет.');
