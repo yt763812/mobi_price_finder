@@ -8,6 +8,7 @@ from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
 from . import availability as av, catalog_lookup as cat, comparison as cmp
 from .sim_types import split_sim
 from . import product_identity as identity
+from . import macbook
 
 D=Decimal
 CENT=D('0.01')
@@ -169,6 +170,12 @@ def supplier_attrs(name,model,color,kind):
 def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     from .learning import aliases_for
     if identity.is_assisst(row.get('original_name'),row.get('condition_tags'),model,color,lookup.get('title')):return 'б/у (assisst)'
+    if cmp.category({'cat':category})=='laptop' and macbook.family(model):
+        name=row.get('original_name') or ''
+        p=_parse_cached(name)
+        if not macbook.supplier_safe(name,p):
+            return 'состояние или тип товара'
+        return macbook.supplier_mismatch(model,color,lookup,name)
     from .learning import family_scope, supplier_color, substitute_color
     from .palette import index, relation
     sid=row.get('supplier_id')
@@ -357,6 +364,8 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
         for row in rows:results[id(row)]={'status':'no_rate'}
     index=defaultdict(list)
     model_prefixes=ModelPrefixIndex()
+    macbook_rows=defaultdict(set)
+    macbook_articles=defaultdict(set)
     from . import bulk_procurement
     sampler=bulk_procurement.Samples() if combined and job_id is not None and bulk_procurement.enabled() else None
     sample_targets={}
@@ -369,6 +378,10 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
         if key:index[key['model']].append((i,key))
         if sampler is not None:sample_targets[i]=key
         kind=cmp.category({'cat':row[0]})
+        if kind=='laptop' and macbook.family(row[1]):
+            info=lookups[i].get('macbook') or macbook.parse(row[1],row[2])
+            if macbook.core_complete(info):macbook_rows[macbook.coarse(info)].add(i)
+            if info and info.get('code'):macbook_articles[info['code']].add(i)
         if kind in ('smartphone','tablet','headphones','watch'):
             base=_attrs(cat.strip_color(row[1],row[2]),kind)['base']
             # Exact model prefix is a discovery fallback, never approval evidence.
@@ -416,7 +429,8 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     model_keys=set(index)
     if combined:model_keys.update(availability_index.index)
     discovery=FilteredDiscovery(connect,active=combined and discovery_enabled(),
-                                model_keys=model_keys,first_words=model_prefixes.first_words())
+                                model_keys=model_keys,first_words=model_prefixes.first_words(),
+                                include_macbooks=bool(macbook_rows))
     progress=ScanProgress('SUPPLIER_SCAN' if combined else 'PRICING')
     # Even without a currency rate or exact IDs, availability must still run.
     if (combined and targets) or (rows and rate_ok):
@@ -434,6 +448,10 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                     if available:progress.matched+=1
                     continue
                 selected=dict(index.get(key['model'],())) if key else {}
+                if macbook_rows and macbook.family(offer['original_name']):
+                    mb=macbook.parse(offer['original_name'])
+                    for i in macbook_rows.get(macbook.coarse(mb),set()) | macbook_articles.get(mb.get('code'),set()):
+                        selected.setdefault(i,None)
                 for normalized in normalized_names:
                     # Same ordered-subsequence discovery, indexed by first/second word.
                     for i in model_prefixes.find(normalized):
@@ -448,8 +466,8 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                     # authoritative RAM check and records its rejection reason.
                     # Model index is discovery only; strict verification below
                     # determines color, memory, region and network.
-                    if cmp.category({'cat':row[0]}) not in ('smartphone','tablet','headphones','watch') and (not target or not key or not av.matches(target,key,check_ram=False)):continue
                     kind=cmp.category({'cat':row[0]})
+                    if kind not in ('smartphone','tablet','headphones','watch') and not (kind=='laptop' and macbook.family(row[1])) and (not target or not key or not av.matches(target,key,check_ram=False)):continue
                     if kind=='smartphone' and identity.discovery_conflict(_attrs(cat.strip_color(row[1],row[2]),kind)['base'],offer['original_name']):continue
                     days=offer.get('delivery_workdays')
                     quick=days is not None and 0<=days<=2

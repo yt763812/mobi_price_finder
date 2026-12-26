@@ -38,11 +38,11 @@ def offers():
 
 
 class CombinedScanTests(unittest.TestCase):
-    def run_scan(self, report, combined, rate):
+    def run_scan(self, report, combined, rate, suppliers=None):
         connect=MagicMock()
         conn=connect.return_value.__enter__.return_value
         cursor=conn.cursor.return_value.__enter__.return_value
-        cursor.__iter__.side_effect=lambda:iter(offers())
+        cursor.__iter__.side_effect=lambda:iter(offers() if suppliers is None else suppliers)
         fake_store=SimpleNamespace(connect=connect,learned_colors=lambda:[])
         with patch.dict(sys.modules,{'onliner.store':fake_store,
                         'price_history':SimpleNamespace(get_bsb_usd_sale_rate=lambda:rate)}), \
@@ -86,3 +86,24 @@ class CombinedScanTests(unittest.TestCase):
         row=report[1][1][1]
         self.assertEqual(row[-1]['status'],'unresolved_id')
         self.assertEqual(row[-3],1)
+
+
+    def test_macbook_combined_scan_selects_exact_configuration(self):
+        from .test_macbook import model, PRODUCTS, facts
+        from .macbook import resolve
+        lookup=resolve(model(),'серебристый',PRODUCTS,facts())
+        lookup['section_id']='193'
+        report=sheets()
+        for _,lines in report:del lines[1:]
+        report[0][1].append(['Ноутбуки',model(),'серебристый',5000,'test',lookup])
+        template=offers()[0]
+        suppliers=[dict(template,supplier_id=i,original_name=name,price=price)
+                   for i,name,price in [(1,'MacBook Air 13 M5 16/512 Silver',900),
+                                      (2,'MacBook Air 13 M5 24/512 Silver',100),
+                                      (3,'MacBook Air MDH74LL/A',800),
+                                      (4,'MacBook Air 13 M5 16/512 Silver Z1L000009',50)]]
+        self.run_scan(report,True,Decimal('3'),suppliers)
+        row=next(row for _,lines in report for row in lines[1:])
+        self.assertEqual(row[-1]['status'],'ok')
+        self.assertEqual(row[-1]['supplier_id'],3)
+        self.assertEqual(row[-1]['supplier_counts']['confirmed'],2)

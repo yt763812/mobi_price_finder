@@ -11,6 +11,7 @@ import re
 from product_parser import parse_product
 from . import comparison
 from . import product_identity as identity
+from . import macbook
 from .sim_types import split_sim, compatible
 from .scan_performance import ScanProgress
 
@@ -42,10 +43,19 @@ def _model(parsed,name):
     return comparison.nrm(name)
 
 def variant(name, explicit_color=None):
+    raw_name=name
     name=identity.normalize_name(name)
     p=parse_product(name)
     if set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None
+    if macbook.family(raw_name):
+        if not macbook.supplier_safe(raw_name,p):return None
+        mb=macbook.parse(raw_name,explicit_color or '')
+        if macbook.complete(mb):
+            return {'model':f"macbook {mb['family']} {mb['chip']} {macbook.size_class(mb['size'])}",
+                    'storage':mb['ssd'],'ram':mb['ram'],'color':mb['color'],
+                    'year':mb['year'],'sim':None,'network':None}
+        return {'model':'exact:'+comparison.nrm(raw_name),'storage':None,'color':None,'year':None,'sim':None,'network':None}
     if p.get('warnings'):
         return None
     model=_model(p,name)
@@ -96,7 +106,7 @@ def matches(candidate,offer, *, check_ram=True):
         if base=='redmi 17': base='xiaomi redmi 17'
         if not identity.color_matches(base,candidate.get('color'),offer.get('color'),candidate.get('network'),offer.get('network')):
             return False
-    if check_ram and candidate.get('ram') is not None and candidate['ram']!=offer.get('ram'):
+    if (check_ram or candidate['model'].startswith('macbook ')) and candidate.get('ram') is not None and candidate['ram']!=offer.get('ram'):
         return False
     if candidate.get('year') and offer.get('year') and candidate['year']!=offer['year']:
         return False
@@ -207,3 +217,4 @@ def filter_candidates(sheets, retain_missing=False):
             found=collect_matches(cur,targets,progress=progress)
             progress.report(done=True)
     return apply_filter(sheets,found,retain_missing=retain_missing)
+

@@ -57,11 +57,10 @@ class CatalogLookupTests(unittest.TestCase):
         self.assertEqual(result['status'],'exact')
         self.assertEqual(result['product_id'],'1')
 
-    def test_catalog_missing_laptop_ram_can_match_if_unique(self):
+    def test_catalog_missing_macbook_ram_requires_verified_specs(self):
         products={'1':'MacBook Air 13 M5 2026 512GB (серебристый)'}
         result=resolve_products('Ноутбуки','Apple MacBook Air 13" M5 2026 16/512GB','серебристый','Apple',products)
-        self.assertEqual(result['status'],'exact')
-        self.assertEqual(result['product_id'],'1')
+        self.assertEqual(result['status'],'not_found')
 
     def test_catalog_ram_conflict_is_never_ignored(self):
         products={'1':'X9e Pro 8GB/512GB международная версия (черный)'}
@@ -108,3 +107,4 @@ class CatalogLookupTests(unittest.TestCase):
                             attrs('Apple iPad 11 2025 256GB 5G','tablet')['connectivity'])
         self.assertNotEqual(attrs('Apple Watch Series 10 42mm','watch')['base'],
                             attrs('Apple Watch Series 10 46mm','watch')['base'])
+

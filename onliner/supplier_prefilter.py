@@ -59,10 +59,11 @@ def enabled():
 
 
 class FilteredDiscovery(si.Discovery):
-    def __init__(self,connect,*,active=False,model_keys=(),first_words=()):
+    def __init__(self,connect,*,active=False,model_keys=(),first_words=(),include_macbooks=False):
         super().__init__(connect,active=active,memo=memory_memo() if active else None)
         self.model_keys=sorted(set(model_keys))
         self.first_words=sorted(set(first_words))
+        self.include_macbooks=include_macbooks
         # No current-version rows exist: scanning fresh offers with the
         # original SELECT avoids a useless join to a large obsolete index.
         # Missing evidence always follows the normal name derivation path.
@@ -80,7 +81,13 @@ class FilteredDiscovery(si.Discovery):
         if self.active and self.cold:
             cur.execute(si.LEGACY_SQL)
         elif self.active and self.filtered:
-            cur.execute(FILTER_SQL,(self.parser_version,self.model_keys,self.first_words,self.first_words))
+            sql=FILTER_SQL
+            if self.include_macbooks:
+                # Retain names with incomplete cached configurations and names
+                # where a supplier put the article before the family.
+                sql=sql.replace('  ELSE true END\n )','  ELSE true END\n  OR o.original_name ILIKE %s\n )')
+            params=(self.parser_version,self.model_keys,self.first_words,self.first_words)
+            cur.execute(sql,params+('%macbook%',) if self.include_macbooks else params)
         else:
             super().query(cur)
 

@@ -20,7 +20,7 @@ FORMAT=1
 # Hash every implementation dependency so a parser deploy cannot reuse
 # obsolete evidence. No dependence on file mtimes or process identity.
 DEPENDENCIES=('product_parser.py','onliner/availability.py','onliner/comparison.py',
-              'onliner/product_identity.py','onliner/sim_types.py','onliner/supplier_index.py')
+              'onliner/product_identity.py','onliner/sim_types.py','onliner/supplier_index.py','onliner/macbook.py')
 FIELDS={'model','storage','ram','color','year','sim','network'}
 BASE_SELECT="""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
                     o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays,o.updated_at AS offer_updated_at,

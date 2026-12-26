@@ -9,6 +9,7 @@ from . import comparison as cmp
 from .sim_types import split_sim
 from . import product_identity as identity
 from . import matching_shadow
+from . import macbook
 from product_matching import CandidateIndex
 
 log=logging.getLogger(__name__)
@@ -105,6 +106,8 @@ class DirectoryIndex:
 
 def resolve_products(category,model,color,brand,products,*,index=None,check_deadline=lambda: None):
     kind=cmp.category({'cat':category})
+    if kind=='laptop' and cmp.nrm(brand)=='apple' and macbook.family(model):
+        return macbook.resolve(model,color,products)
     a=attrs(strip_color(model,color),kind)
     matches=[]
     rejected=[]
@@ -165,6 +168,7 @@ class Catalog:
         self.deadline=deadline
         self.cache={}
         self.index={}
+        self.macbook_details=macbook.Details()
     def check_deadline(self):
         if self.deadline is not None and time.monotonic()>=self.deadline:
             raise TimeoutError('Onliner directory lookup exceeded time budget')
@@ -208,10 +212,19 @@ class Catalog:
             brands=[(mid,brand) for mid,brand in manufacturers.items() if norm.startswith(cmp.nrm(brand)+' ')]
         if kind=='smartphone' and not brands and norm.startswith('poco '):
             brands=[(mid,brand) for mid,brand in manufacturers.items() if cmp.nrm(brand)=='xiaomi']
+        if kind=='laptop' and not brands and macbook.family(model):
+            brands=[(mid,brand) for mid,brand in manufacturers.items() if cmp.nrm(brand)=='apple']
         if len(brands)!=1:
             return dict(status='brand_unknown')
         mid,brand=brands[0]
         products=self.get(f'/sections/{sid}/manufacturers/{mid}/products')
+        if kind=='laptop' and cmp.nrm(brand)=='apple' and macbook.family(model):
+            target=macbook.parse(model,color)
+            facts=self.macbook_details.get(target,products,self.check_deadline) if macbook.core_complete(target) else {}
+            result=macbook.resolve(model,color,products,facts)
+            result.update(section_id=sid,manufacturer_id=mid,manufacturer_name=brand,
+                          directory_count=len(products),normalized_model=attrs(strip_color(model,color),kind)['base'])
+            return result
         key=(sid,mid,kind)
         if key not in self.index:
             log.info('Indexing Onliner directory: section=%s manufacturer=%s entries=%s',sid,mid,len(products))
@@ -251,10 +264,21 @@ def published_target(catalog, offer):
     mids=[mid for mid,name in manufacturers.items()
           if cmp.nrm(name)==cmp.nrm(brand)]
     if len(mids)!=1:return None
-    mid=mids[0];official=catalog.get(f'/sections/{sid}/manufacturers/{mid}/products').get(pid)
+    mid=mids[0];products=catalog.get(f'/sections/{sid}/manufacturers/{mid}/products');official=products.get(pid)
     if not official or cmp.nrm(official)!=cmp.nrm(title):return None
     model,color=catalog_name(brand,official)
     if not model or identity.is_assisst(model,color,official):return None
+    if cmp.category({'cat':category})=='laptop' and cmp.nrm(brand)=='apple' and macbook.family(model):
+        target=macbook.parse(model,color)
+        facts=catalog.macbook_details.get(target,products,catalog.check_deadline) if macbook.core_complete(target) else {}
+        fact=facts.get(pid)
+        if not macbook.complete(fact):return None
+        if not target.get('ram') and not target.get('ssd'):
+            model=f"{model} {fact['ram']}/{fact['ssd']}GB"
+        color=fact['color']
+        return category,model,color,dict(status='exact',product_id=pid,title=official,section_id=sid,
+            manufacturer_id=mid,manufacturer_name=manufacturers[mid],published_only=True,
+            macbook=fact,macbook_require_article=True)
     return category,model,color,dict(status='exact',product_id=pid,title=official,
         section_id=sid,manufacturer_id=mid,manufacturer_name=manufacturers[mid],published_only=True)
 
