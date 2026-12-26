@@ -1,8 +1,13 @@
 """Withdraw existing shop offers, retaining product-level publication locks."""
+from datetime import datetime, timezone
+import logging
+import time
+
 import requests
 from . import publication as pub, store, exporter
 
 MAX_BATCH = 50
+log = logging.getLogger(__name__)
 
 def indexed_positions(rows):
     result = {}
@@ -22,11 +27,16 @@ def journal_table(conn):
         offer_id TEXT NOT NULL, product_id TEXT NOT NULL, actor_id BIGINT NOT NULL,
         state TEXT NOT NULL, detail TEXT, created_at TIMESTAMPTZ DEFAULT now())""")
 
+def _read_journal(conn):
+    return [dict(r, created_at=r['created_at'].isoformat()) for r in conn.execute(
+        'SELECT * FROM onliner_withdrawal_log ORDER BY id DESC LIMIT 100').fetchall()]
+
+
 def journal():
     with store.connect() as conn:
         journal_table(conn)
-        return [dict(r, created_at=r['created_at'].isoformat()) for r in conn.execute(
-            'SELECT * FROM onliner_withdrawal_log ORDER BY id DESC LIMIT 100').fetchall()]
+        return _read_journal(conn)
+
 
 def record(actor, selected, state, detail):
     with store.connect() as conn:
@@ -36,22 +46,46 @@ def record(actor, selected, state, detail):
                 (offer_id,product_id,actor_id,state,detail) VALUES (%s,%s,%s,%s,%s)""",
                 (oid,pid,actor,state,detail))
 
-def list_positions():
+def _shop_snapshot(*, include_journal):
+    """One validated live export; constant number of SQL round trips per list."""
+    started = time.monotonic()
+    export_started = datetime.now(timezone.utc)
     with requests.Session() as session:
         pub.authorize(session)
         rows = indexed_positions(pub.read_positions(session))
+    api_seconds = time.monotonic() - started
+    product_ids = sorted({str(row['productId']) for row in rows.values()})
     with store.connect() as conn:
         journal_table(conn)
-        pending = conn.execute("SELECT id,offer_id FROM onliner_withdrawal_log WHERE state IN ('pending','sending')").fetchall()
-        for row in pending:
-            if row['offer_id'] not in rows:
-                conn.execute("UPDATE onliner_withdrawal_log SET state='removed',detail='Отсутствие подтверждено API' WHERE id=%s",(row['id'],))
-        return [dict(id=oid, product_id=str(row['productId']),
-                     name=str(row.get('name') or row.get('model') or row['productId']),
-                     vendor=str(row.get('vendor') or ''),
-                     price=str(row.get('price') or ''),
-                     locked=pub.is_locked(conn, row['productId']))
-                for oid, row in rows.items()]
+        # Never settle a withdrawal created after this export began. The list
+        # may predate it. Reconcile all older missing offers in one statement.
+        conn.execute("""UPDATE onliner_withdrawal_log
+            SET state='removed',detail='Отсутствие подтверждено API'
+            WHERE state IN ('pending','sending') AND created_at <= %s
+            AND NOT (offer_id = ANY(%s::text[]))""", (export_started, list(rows)))
+        locked_ids = {str(r['product_id']) for r in conn.execute(
+            "SELECT product_id FROM onliner_publication_locks WHERE product_id=ANY(%s::text[])",
+            (product_ids,)).fetchall()}
+        history = _read_journal(conn) if include_journal else []
+    result = [dict(id=oid, product_id=str(row['productId']),
+                   name=str(row.get('name') or row.get('model') or row['productId']),
+                   vendor=str(row.get('vendor') or ''),
+                   price=str(row.get('price') or ''),
+                   locked=str(row['productId']) in locked_ids)
+              for oid, row in rows.items()]
+    log.info('SHOP_SNAPSHOT rows=%s locked_products=%s api_seconds=%.2f total_seconds=%.2f',
+             len(result), len(locked_ids), api_seconds, time.monotonic() - started)
+    return dict(rows=result, journal=history)
+
+
+def shop_snapshot():
+    """Return the shop rows and journal from the same DB transaction."""
+    return _shop_snapshot(include_journal=True)
+
+
+def list_positions():
+    return _shop_snapshot(include_journal=False)['rows']
+
 
 def withdraw(actor, entries):
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_BATCH:
