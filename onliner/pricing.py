@@ -172,7 +172,7 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     if identity.is_assisst(row.get('original_name'),row.get('condition_tags'),model,color,lookup.get('title')):return 'б/у (assisst)'
     if cmp.category({'cat':category})=='laptop' and macbook.family(model):
         name=row.get('original_name') or ''
-        p=_parse_cached(name)
+        p=_parse_cached(macbook.normalize_family(name))
         if not macbook.supplier_safe(name,p):
             return 'состояние или тип товара'
         return macbook.supplier_mismatch(model,color,lookup,name)
@@ -430,7 +430,7 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     if combined:model_keys.update(availability_index.index)
     discovery=FilteredDiscovery(connect,active=combined and discovery_enabled(),
                                 model_keys=model_keys,first_words=model_prefixes.first_words(),
-                                include_macbooks=bool(macbook_rows))
+                                include_macbooks=bool(macbook_rows),macbook_articles=macbook_articles)
     progress=ScanProgress('SUPPLIER_SCAN' if combined else 'PRICING')
     # Even without a currency rate or exact IDs, availability must still run.
     if (combined and targets) or (rows and rate_ok):
@@ -448,10 +448,16 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                     if available:progress.matched+=1
                     continue
                 selected=dict(index.get(key['model'],())) if key else {}
-                if macbook_rows and macbook.family(offer['original_name']):
-                    mb=macbook.parse(offer['original_name'])
-                    for i in macbook_rows.get(macbook.coarse(mb),set()) | macbook_articles.get(mb.get('code'),set()):
+                if macbook_rows or macbook_articles:
+                    name=offer['original_name']
+                    # SKU discovery is independent of family spelling or name position.
+                    code=macbook.article(name)
+                    for i in macbook_articles.get(code,()):
                         selected.setdefault(i,None)
+                    if macbook.family(name):
+                        mb=macbook.parse(name)
+                        for i in macbook_rows.get(macbook.coarse(mb),()):
+                            selected.setdefault(i,None)
                 for normalized in normalized_names:
                     # Same ordered-subsequence discovery, indexed by first/second word.
                     for i in model_prefixes.find(normalized):

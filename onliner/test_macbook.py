@@ -6,6 +6,7 @@ from . import supplier_prefilter as sf
 
 PRODUCTS={
  '5074281':'MacBook Air 13.6" M5 2026 MDH74',
+ '5074005':'MacBook Air 15.3\" M5 2026 MDVH4',
  '5074322':'MacBook Air 15.3" M5 2026 MDV94',
  '5074282':'MacBook Air 13.6" M5 2026 MDHH4',
  '5074296':'MacBook Air 13.6" M5 2026 MDH84',
@@ -20,7 +21,7 @@ def public(pid,ram=16,ssd=512,color='серебристый'):
                 description_list=[f"{a['size']}\" 2560x1664, IPS",f"Apple {a['chip'].upper()} (10 ядер)",
                                   f'{ram} ГБ',f'SSD {ssd} ГБ',f'цвет крышки {color}'])
 def facts():
-    rows=[public('5074281'),public('5074322'),public('5074282',color='голубой'),
+    rows=[public('5074005',color='темно-серый'),public('5074281'),public('5074322'),public('5074282',color='голубой'),
           public('5074296',ssd=1024),public('5407586'),public('4970110'),public('5074018',ram=24,ssd=1024)]
     return {str(x['id']):m.official_fact(PRODUCTS[str(x['id'])],x,x['id']) for x in rows}
 def model(size='13',extra=''):
@@ -90,7 +91,7 @@ class MacBookTests(unittest.TestCase):
         session=Mock()
         session.get.side_effect=[Mock(json=Mock(return_value=x)) for x in ({'193':'Ноутбуки'},{'225':'Apple'},PRODUCTS)]
         anon=Mock();anon.__enter__=Mock(return_value=anon);anon.__exit__=Mock(return_value=False)
-        rows=[public('5074281'),public('5074322'),public('5074282',color='голубой'),public('5074296',ssd=1024),public('5407586')]
+        rows=[public('5074005',color='темно-серый'),public('5074281'),public('5074322'),public('5074282',color='голубой'),public('5074296',ssd=1024),public('5407586')]
         anon.get.return_value=Mock(status_code=200,json=Mock(return_value={'products':rows,'page':{'current':1,'next_items':0}}))
         with patch('requests.Session',return_value=anon):
             c=cat.Catalog(session)
@@ -100,3 +101,34 @@ class MacBookTests(unittest.TestCase):
         self.assertEqual(anon.get.call_args.kwargs['headers'],{'Accept':'application/json'})
         self.assertFalse(anon.get.call_args.kwargs['allow_redirects'])
         self.assertEqual(session.get.call_count,3)
+
+    def test_mdvh4_real_supplier_spellings_and_catalog_color(self):
+        target=model('15')
+        lookup=m.resolve(target,'темно-серый',PRODUCTS,facts())
+        self.assertEqual(lookup['product_id'],'5074005')
+        self.assertEqual(m.resolve(target,'Midnight',PRODUCTS,facts())['product_id'],'5074005')
+        def check(name):return pricing.offer_mismatch({'original_name':name},target,'темно-серый','Ноутбуки',lookup)
+        for name in ('MB Air 15 2026 M5 16/512 midnight (MDVH4)',
+                     'MacBook Air 15 M5 16/512 Midnight MDVH4',
+                     'MDVH4 MacBook Air 15 2026 M5 16Gb 512Gb Midnight US',
+                     'Apple MacBook Air 15 M5 16/512 Midnight (MDVH4)',
+                     'MB-Air MDVH4LL/A','MDVH4','Apple MDVH4RU/A'):
+            self.assertIsNone(check(name),name)
+        for name in ('MB Air 13 M5 16/512 Midnight MDVH4','MB Air M5 13 16/512 Midnight MDVH4','MB Air 15 M4 16/512 Midnight MDVH4',
+                     'MB Pro 15 M5 16/512 Midnight MDVH4','MB Air 15 M5 32GB MDVH4',
+                     'MB Air 15 M5 16/999 MDVH4','MB Air 15 M5 16/512 Silver MDVH4',
+                     'MB Air 15 M5 16/512 Midnight MDV94','MB Air 15 M5 16/512 Midnight',
+                     'Чехол для MB Air MDVH4','Матрица MB Air MDVH4','MDVH4 replacement',
+                     'MacBook Air MDVH4 MDV94','MB Air MDVH4 CTO','iPad MDVH4',
+                     'MacBook Air 15 M5 16/512 Midnight MDVH4 used'):
+            self.assertIsNotNone(check(name),name)
+        self.assertEqual(m.conflicts({'color':'dark gray'},{'color':'midnight'}),['цвет'])
+
+    def test_bare_article_is_not_substring(self):
+        for name in ('XMDVH4','MDVH4X','MDVH4-other','MDVH4 MDV94','Z1L0-MDVH4'):
+            self.assertIsNone(m.article_only(name),name)
+
+    def test_abbreviated_family_and_future_chip(self):
+        self.assertEqual(m.parse('MB Pro 14 M6 Max 64/2TB Space Black')['chip'],'m6 max')
+        self.assertTrue(av.matches(av.variant('MacBook Air 15 M5 16/512 Midnight'),
+                                   av.variant('MB Air 15 2026 M5 16/512 midnight (MDVH4)')))

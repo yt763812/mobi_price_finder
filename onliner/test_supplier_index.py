@@ -127,3 +127,20 @@ class SupplierIndexTests(unittest.TestCase):
         self.assertEqual(index.finish()['mode'],'indexed_cold')
         self.assertFalse(index.finish()['sql_filter'])
 
+
+    def test_warm_prefilter_retains_macbook_articles_and_short_names(self):
+        connect=MagicMock()
+        conn=connect.return_value.__enter__.return_value
+        conn.execute.return_value.fetchone.side_effect=[{'n':100},{'n':100}]
+        with patch.object(si,'version',return_value='v'), \
+             patch.object(sf,'memory_memo',return_value=None),patch.object(sf,'enabled',return_value=True):
+            index=sf.FilteredDiscovery(connect,active=True,model_keys=['macbook air m5 15'],
+                                       include_macbooks=True,macbook_articles=['MDVH4','Z1L000009'])
+        cur=MagicMock()
+        index.query(cur)
+        sql,params=cur.execute.call_args.args
+        self.assertIn('OR o.original_name ~* %s',sql)
+        self.assertIn('MDVH4',params[-1])
+        self.assertIn('Z1L000009',params[-1])
+        self.assertIn('mb',params[-1])
+        self.assertEqual(sql.count('%s'),len(params))

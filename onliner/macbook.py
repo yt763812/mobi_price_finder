@@ -6,7 +6,7 @@ from functools import lru_cache
 
 log = logging.getLogger(__name__)
 PUBLIC_SEARCH = 'https://catalog.api.onliner.by/search/products'
-FAMILY = re.compile(r'\bmacbook\s+(air|pro|neo)\b', re.I)
+FAMILY = re.compile(r'\b(?:mac[\s-]*book|mb)[\s-]+(air|pro|neo)\b', re.I)
 CHIP = re.compile(r'(?<!\w)(m[1-9]\d*|a\d{2})(?:\s*[- ]?\s*(pro|max|ultra))?\b', re.I)
 CODE = re.compile(r'(?<![\w-])(?:m[a-z][a-z0-9]{2}\d)(?:[a-z]{1,3}/a)?(?![\w-])', re.I)
 CTO = re.compile(r'(?<!\w)z[0-9][a-z0-9]{5,11}(?!\w)', re.I)
@@ -30,6 +30,9 @@ PALETTE = {
     'red': ('red','красный'), 'orange': ('orange','оранжевый'),
     'purple': ('purple','фиолетовый'),
 }
+# Supplier examples and ID-matched Onliner card 5074005 establish these
+# names for this SKU only. Never equate dark gray with Midnight globally.
+SKU_COLORS = {'MDVH4': {'dark gray', 'midnight'}}
 LABELS = {'family':'серия MacBook','chip':'процессор','size':'диагональ',
           'year':'год','ram':'RAM','ssd':'SSD','color':'цвет','code':'артикул',
           'cpu':'число ядер CPU','gpu':'число ядер GPU','special':'исполнение экрана'}
@@ -44,6 +47,9 @@ def norm(s):
 def family(name):
     m=FAMILY.search(str(name or ''))
     return m.group(1).lower() if m else None
+
+def normalize_family(name):
+    return FAMILY.sub(lambda m: 'MacBook '+m.group(1).capitalize(),str(name or ''))
 
 def size_class(size):
     return size.split('.')[0] if size else None
@@ -81,23 +87,41 @@ def article(name):
     hits={m.group()[:5].upper() for m in CODE.finditer(s)}
     return next(iter(hits)) if len(hits)==1 else None
 
+def article_only(name):
+    # A bare known article is evidence, arbitrary text mentioning it is not.
+    s=str(name or '').strip()
+    s=re.sub(r'^apple\s+', '', s, flags=re.I).strip()
+    s=s.strip('()').strip()
+    return article(s) if CODE.fullmatch(s) or CTO.fullmatch(s) else None
+
 @lru_cache(maxsize=16384)
 def parse(name,color=''):
-    s=str(name or '').strip()
+    s=normalize_family(name).strip()
     f=FAMILY.search(s)
     if not f:return None
     a={'family':f.group(1).lower()}
     chips={' '.join(x.lower() for x in m.groups() if x) for m in CHIP.finditer(s)}
     a['chip']=next(iter(chips)) if len(chips)==1 else None
     a['invalid']=len(chips)>1 or len({m.group(1).lower() for m in FAMILY.finditer(s)})>1
-    after=s[f.end():]
-    size=re.match(r'\s*[- ]?\s*(\d{2}(?:[.,]\d)?)(?![\d/])',after)
-    if not size:
-        size=re.search(r'(?<!\w)(\d{2}(?:[.,]\d)?)\s*(?:"|″|”|inch(?:es)?|дюйм\w*)',s,re.I)
-    v=size.group(1).replace(',','.') if size else None
-    a['size']=v if v in SIZE_VALUES else None
-    y=re.search(r'\b(20[1-3]\d)\b',s)
-    a['year']=int(y.group(1)) if y else None
+    # Both "Air 15 M5" and "Air M5 15" occur in price lists. A RAM
+    # pair or number with a GB suffix is never a display size.
+    sizes=set()
+    size_token=r'\s*[- ]?\s*(\d{2}(?:[.,]\d)?)(?![\w/.,]|\s*(?:gb|гб|tb|тб|g|t)\b)'
+    for m in re.finditer(r'(?<!\w)(\d{2}(?:[.,]\d)?)\s*(?:"|″|”|inch(?:es)?|дюйм\w*)',s,re.I):
+        v=m[1].replace(',','.')
+        if v in SIZE_VALUES:sizes.add(v)
+    for after in [s[f.end():]]+[s[m.end():] for m in CHIP.finditer(s)]:
+        after=re.sub(r'^\s*20[1-3]\d\b','',after)
+        size=re.match(size_token,after,re.I)
+        if size:
+            v=size[1].replace(',','.')
+            if v in SIZE_VALUES:sizes.add(v)
+    precise={v for v in sizes if '.' in v}
+    if any(not size_equal(x,y) for x in sizes for y in sizes):a['invalid']=True
+    a['size']=next(iter(precise or sizes)) if len(precise or sizes)==1 else None
+    years={int(v) for v in re.findall(r'\b(20[1-3]\d)\b',s)}
+    if len(years)>1:a['invalid']=True
+    a['year']=next(iter(years)) if len(years)==1 else None
     a['code']=article(s)
     if not a['code'] and (CODE.search(s) or CTO.search(s) or re.search(r'(?i)\bz\d[a-z0-9]{2}[-/]',s)):
         a['invalid']=True
@@ -108,18 +132,33 @@ def parse(name,color=''):
         rest=s[:pair.start()]+' '+s[pair.end():]
         if re.search(r'(?<!\w)\d+\s*'+CAP+r'\b',rest,re.I):a['invalid']=True
     else:
+        if pair:a['invalid']=True
         ram=re.search(r'(?i)\b(?:ram|озу|оперативная память)\s*[:=]?\s*(\d+)\s*(?:gb|гб|g)?\b|\b(\d+)\s*(?:gb|гб|g)\s*(?:ram|озу)\b',s)
         disk=re.search(r'(?i)\b(?:ssd|накопитель)\s*[:=]?\s*(\d+)\s*('+CAP+r')\b|\b(\d+)\s*('+CAP+r')\s*(?:ssd|накопитель)\b',s)
         if ram:a['ram']=int(ram[1] or ram[2])
         if disk:a['ssd']=unit(disk[1] or disk[3],disk[2] or disk[4])
         capacities=[unit(n,u) for n,u in re.findall(r'(?<!\w)(\d+)\s*('+CAP+r')\b',s,re.I)]
         if len(capacities)>2:a['invalid']=True
-        if len(capacities)==2 and capacities[0] in RAMS and capacities[1] in SSDS:
-            a['ram']=a['ram'] or capacities[0];a['ssd']=a['ssd'] or capacities[1]
-        elif len(capacities)==1 and capacities[0] in SSDS and capacities[0] not in RAMS:
-            a['ssd']=a['ssd'] or capacities[0]
-    if a['ram'] not in RAMS:a['ram']=None
-    if a['ssd'] not in SSDS:a['ssd']=None
+        if len(capacities)==2 and not ram and not disk:
+            if capacities[0] in RAMS and capacities[1] in SSDS:
+                a['ram'],a['ssd']=capacities
+            else:a['invalid']=True
+        elif len(capacities)==1 and not ram and not disk:
+            v=capacities[0]
+            if v in RAMS and v in SSDS:a['ambiguous_capacity']=v
+            elif v in RAMS:a['ram']=v
+            elif v in SSDS:a['ssd']=v
+            else:a['invalid']=True
+        elif capacities:
+            remaining=list(capacities)
+            for v in (a['ram'],a['ssd']):
+                if v in remaining:remaining.remove(v)
+            if remaining:
+                if len(remaining)==1 and a['ram'] is None and remaining[0] in RAMS:a['ram']=remaining[0]
+                elif len(remaining)==1 and a['ssd'] is None and remaining[0] in SSDS:a['ssd']=remaining[0]
+                else:a['invalid']=True
+    if a['ram'] is not None and a['ram'] not in RAMS:a['invalid']=True
+    if a['ssd'] is not None and a['ssd'] not in SSDS:a['invalid']=True
     colors=shades(s)|shades(color)
     if len(colors)>1:a['invalid']=True
     a['color']=next(iter(colors)) if len(colors)==1 else None
@@ -132,11 +171,12 @@ def parse(name,color=''):
 def coarse(a):
     return (a['family'],a.get('chip'),size_class(a.get('size'))) if a else None
 
-def conflicts(a,b,fields=LABELS):
+def conflicts(a,b,fields=LABELS, *, color_code=None):
     result=[]
     for k in fields:
         x,y=a.get(k),b.get(k)
         if x is None or y is None:continue
+        if k=='color' and {x,y} <= SKU_COLORS.get(color_code,set()):continue
         if not (size_equal(x,y) if k=='size' else x==y):result.append(LABELS[k])
     return result
 
@@ -185,7 +225,7 @@ def resolve(model,color,products,facts=None):
     good=[];uncertain=[];rejected=[]
     for pid,title in products.items():
         basic=parse(title)
-        if not core_complete(basic) or conflicts(target,basic):continue
+        if not core_complete(basic) or conflicts(target,basic,color_code=basic.get('code')):continue
         # Owner policy: a generic shop title refers to a standard retail SKU.
         # CTO variants require their explicitly matching custom article.
         if not target.get('code') and str(basic.get('code') or '').startswith('Z'):continue
@@ -194,7 +234,7 @@ def resolve(model,color,products,facts=None):
         if not complete(fact):
             uncertain.append(dict(product_id=str(pid),title=title,reasons=['характеристики артикула не подтверждены']))
             continue
-        bad=conflicts(target,fact)
+        bad=conflicts(target,fact,color_code=fact.get('code'))
         if not target.get('code') and fact.get('special')!=target.get('special'):bad.append('исполнение экрана')
         for k in ('cpu','gpu'):
             if target.get(k) is not None and fact.get(k) is None:bad.append(LABELS[k]+' не подтверждено')
@@ -210,14 +250,22 @@ def resolve(model,color,products,facts=None):
 
 def supplier_mismatch(model,color,lookup,name):
     target=parse(model,color); official=lookup.get('macbook') or parse(lookup.get('title',''))
-    actual=parse(name)
     if not complete(official) or not core_complete(target):return 'характеристики карточки MacBook не подтверждены'
+    code=official.get('code')
+    actual=parse(name)
+    if not actual and article_only(name)==code and code:
+        actual={'family':official['family'],'code':code}
     if not actual or actual.get('invalid'):return 'серия или характеристики MacBook не подтверждены'
-    if conflicts(target,official):return 'характеристики магазина и карточки MacBook расходятся'
-    bad=conflicts(official,actual)+conflicts(target,actual)
-    if bad:return bad[0]
-    exact_code=bool(official.get('code') and official['code']==actual.get('code'))
+    exact_code=bool(code and code==actual.get('code'))
     if actual.get('code') and not exact_code:return 'артикул'
+    if conflicts(target,official,color_code=code):return 'характеристики магазина и карточки MacBook расходятся'
+    bad=conflicts(official,actual,color_code=code if exact_code else None)+conflicts(target,actual,color_code=code if exact_code else None)
+    if bad:return bad[0]
+    if actual.get('ambiguous_capacity') is not None and actual['ambiguous_capacity'] not in (official['ram'],official['ssd']):
+        return 'RAM или SSD'
+    if actual.get('special') and actual['special']!=official.get('special'):return 'исполнение экрана'
+    if re.search(r'(?i)\b(?:cto|bto|custom|кастом)\b',name) and not str(code or '').startswith('Z'):
+        return 'заказная конфигурация требует артикула'
     if not exact_code and re.search(r'(?i)\b(?:cto|bto|custom|кастом)\b|\bпод заказную конфигурацию\b',name):return 'заказная конфигурация требует артикула'
     if not exact_code:
         if lookup.get('macbook_require_article') or official['family']=='pro' or official.get('special'):return 'артикул MacBook не подтверждён'
@@ -231,6 +279,8 @@ def supplier_mismatch(model,color,lookup,name):
     return None
 
 def supplier_safe(name,parsed):
+    if re.search(r'(?i)\b(?:logic board|motherboard|display assembly|replacement|spare parts|матрица|материнская плата|запчасти|донор|витринный|уценка)\b',name):
+        return False
     if parsed.get('is_accessory') or parsed.get('product_role')!='device' or set(parsed.get('condition') or ()) & {'used','refurbished','activated'}:
         return False
     warnings=parsed.get('warnings') or ()

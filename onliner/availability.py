@@ -44,7 +44,7 @@ def _model(parsed,name):
 
 def variant(name, explicit_color=None):
     raw_name=name
-    name=identity.normalize_name(name)
+    name=identity.normalize_name(macbook.normalize_family(name) if macbook.family(name) else name)
     p=parse_product(name)
     if set(p.get('condition') or ()) & {'used','refurbished','activated'}:
         return None

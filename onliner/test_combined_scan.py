@@ -107,3 +107,27 @@ class CombinedScanTests(unittest.TestCase):
         self.assertEqual(row[-1]['status'],'ok')
         self.assertEqual(row[-1]['supplier_id'],3)
         self.assertEqual(row[-1]['supplier_counts']['confirmed'],2)
+
+    def test_macbook_article_discovery_retains_abbreviations_and_bare_sku(self):
+        from .test_macbook import model, PRODUCTS, facts
+        from .macbook import resolve
+        lookup=resolve(model('15'),'темно-серый',PRODUCTS,facts())
+        lookup['section_id']='193'
+        report=sheets()
+        for _,lines in report:del lines[1:]
+        report[0][1].append(['Ноутбуки',model('15'),'темно-серый',5000,'test',lookup])
+        template=offers()[0]
+        suppliers=[dict(template,supplier_id=i,original_name=name,price=price)
+                   for i,name,price in [(1,'MB Air 15 2026 M5 16/512 midnight (MDVH4)',1450),
+                                      (2,'MacBook Air 15 M5 16/512 Midnight MDVH4',1460),
+                                      (3,'MDVH4 MacBook Air 15 2026 M5 16Gb 512Gb Midnight US',1460),
+                                      (4,'Apple MacBook Air 15 M5 16/512 Midnight (MDVH4)',1477),
+                                      (5,'MDVH4LL/A',1440),
+                                      (6,'MB Air 15 M5 24/512 Midnight MDVH4',100),
+                                      (7,'Чехол для MB Air MDVH4',10),
+                                      (8,'MB Air 15 M5 16/512 Silver MDV94',90)]]
+        self.run_scan(report,True,Decimal('3'),suppliers)
+        row=next(row for _,lines in report for row in lines[1:])
+        self.assertEqual(row[-1]['status'],'ok')
+        self.assertEqual(row[-1]['supplier_id'],5)
+        self.assertEqual(row[-1]['supplier_counts']['confirmed'],5)

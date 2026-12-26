@@ -5,6 +5,7 @@ Missing or structurally questionable cache entries are always retained.
 The existing Python exact key and ordered subsequence tests still run.
 """
 import os
+import re
 from . import supplier_index as si
 from .name_memo import NameMemo
 
@@ -59,11 +60,14 @@ def enabled():
 
 
 class FilteredDiscovery(si.Discovery):
-    def __init__(self,connect,*,active=False,model_keys=(),first_words=(),include_macbooks=False):
+    def __init__(self,connect,*,active=False,model_keys=(),first_words=(),include_macbooks=False,macbook_articles=()):
         super().__init__(connect,active=active,memo=memory_memo() if active else None)
         self.model_keys=sorted(set(model_keys))
         self.first_words=sorted(set(first_words))
-        self.include_macbooks=include_macbooks
+        # Only known catalog articles are added, never supplier-controlled regex.
+        codes=sorted({str(c).upper() for c in macbook_articles if re.fullmatch(r'[A-Za-z0-9]{5,13}',str(c))})
+        terms=([r'(mac[[:space:]-]*book|mb)[[:space:]-]+(air|pro|neo)'] if include_macbooks else [])+codes
+        self.macbook_filter='|'.join(terms)
         # No current-version rows exist: scanning fresh offers with the
         # original SELECT avoids a useless join to a large obsolete index.
         # Missing evidence always follows the normal name derivation path.
@@ -82,12 +86,12 @@ class FilteredDiscovery(si.Discovery):
             cur.execute(si.LEGACY_SQL)
         elif self.active and self.filtered:
             sql=FILTER_SQL
-            if self.include_macbooks:
+            if self.macbook_filter:
                 # Retain names with incomplete cached configurations and names
                 # where a supplier put the article before the family.
-                sql=sql.replace('  ELSE true END\n )','  ELSE true END\n  OR o.original_name ILIKE %s\n )')
+                sql=sql.replace('  ELSE true END\n )','  ELSE true END\n  OR o.original_name ~* %s\n )')
             params=(self.parser_version,self.model_keys,self.first_words,self.first_words)
-            cur.execute(sql,params+('%macbook%',) if self.include_macbooks else params)
+            cur.execute(sql,params+(self.macbook_filter,) if self.macbook_filter else params)
         else:
             super().query(cur)
 
