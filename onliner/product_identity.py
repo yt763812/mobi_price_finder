@@ -8,6 +8,7 @@ from difflib import SequenceMatcher
 
 # Owner-confirmed model-specific color synonyms. Redmi 17 is scoped to 4G.
 MODEL_COLORS = {
+    'poco x8': {'fiery orange': 'оранжевый'},
     'google pixel 10 pro fold': {'moonstone': 'лунный камень', 'moon stone': 'лунный камень',
                                  'лунный камень': 'лунный камень'},
     'apple iphone duo': {'серебристый': 'звездный белый', 'темно синий': 'ночное небо'},

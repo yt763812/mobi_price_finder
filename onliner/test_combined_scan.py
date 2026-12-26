@@ -131,3 +131,27 @@ class CombinedScanTests(unittest.TestCase):
         self.assertEqual(row[-1]['status'],'ok')
         self.assertEqual(row[-1]['supplier_id'],5)
         self.assertEqual(row[-1]['supplier_counts']['confirmed'],5)
+
+    def test_phone_catalog_facts_and_procurement_reason_in_single_scan(self):
+        from .test_phone_specs import POCO, REDMI, P, R, PURL, RURL, proof
+        p=proof(P,PURL,radio='5g',nfc=True)
+        r=proof(R,RURL,nfc=False)
+        report=sheets()
+        for _,lines in report:del lines[1:]
+        report[0][1].extend([['Мобильные телефоны',POCO,'оранжевый',1500,'test',p],
+                              ['Мобильные телефоны',REDMI,'черный',500,'test',r]])
+        template=offers()[0]
+        suppliers=[dict(template,supplier_id=i,original_name=name,price=price)
+                   for i,name,price in [(1,'Xiaomi Poco X8 12Gb 256Gb (Fiery Orange) EU',350.12),
+                                        (2,'Poco X8 5G 12/256 Orange 🇪🇺',360),
+                                        (3,'Poco X8 5G 12/256 Orange 🇰🇿',360),
+                                        (4,'Poco X8 4G 12/256 Orange',100),
+                                        (5,'Xiaomi Redmi A7 Pro 4GB/128GB, черный',130),
+                                        (6,'Xiaomi Redmi A7 Pro 4Gb 128Gb (Black) RU',156.18)]]
+        self.run_scan(report,True,Decimal('3.035'),suppliers)
+        by_model={row[1]:row[-1] for _,lines in report for row in lines[1:]}
+        self.assertEqual(by_model[POCO]['status'],'ok')
+        self.assertEqual(by_model[POCO]['supplier_id'],2)
+        self.assertEqual(by_model[POCO]['supplier_counts']['confirmed'],2)
+        self.assertEqual(by_model[REDMI]['status'],'no_offer')
+        self.assertEqual(by_model[REDMI]['rejection_reasons']['NFC не указано у поставщика'],2)

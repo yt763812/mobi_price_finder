@@ -164,6 +164,30 @@ function priceChanges(root,item){
   root.append(el('p',label+': '+old.toFixed(2)+' → '+next.toFixed(2)+' BYN ('+sign+delta.toFixed(2)+' BYN'+(old>0?', '+sign+(delta/old*100).toFixed(2)+'%':'')+')',delta>0?'higher':'lower'));
  }
 }
+function procurementNote(root,item){
+ const p=item.procurement;if(!p)return;
+ const facts=p.facts||{},labels=[];
+ if(facts.radio)labels.push(facts.radio.toUpperCase());
+ if(typeof facts.nfc==='boolean')labels.push(facts.nfc?'NFC есть':'без NFC');
+ if(labels.length)root.append(el('p','Характеристики карточки: '+labels.join(' · '),'muted'));
+ if(!p.summary)return;
+ root.append(el('p',p.summary,'error'));
+ const c=p.counts||{},counts=[];
+ if(Number.isInteger(c.model))counts.push('Модель: '+c.model);
+ if(Number.isInteger(c.confirmed))counts.push('Совпали: '+c.confirmed);
+ if(Number.isInteger(c.fast))counts.push('Доставка ≤ 2 дн.: '+c.fast);
+ if(counts.length)root.append(el('p',counts.join(' · '),'muted'));
+ if(!p.examples?.length&&!p.reasons?.length)return;
+ const details=el('details',null,'muted');
+ details.append(el('summary','Почему не выбрана закупка'));
+ for(const r of p.examples||[]){
+  const row=el('div',null,'record');
+  row.append(el('p',[r.supplier,r.price&&r.currency?r.price+' '+r.currency:null,Number.isInteger(r.days)?'Доставка '+r.days+' раб. дн.':null].filter(Boolean).join(' · ')),el('p',r.name),el('p',r.reason,'error'));
+  details.append(row);
+ }
+ if(p.reasons?.length)details.append(el('p','Причины по предложениям: '+p.reasons.map(r=>r.reason+' — '+r.count).join('; ')));
+ root.append(details);
+}
 function renderList(){
  const root=$('items');root.replaceChildren();if(!filtered.length)root.append(el('p','Нет подходящих позиций.','muted'));
  const excluded=$('status').value==='excluded';
@@ -185,8 +209,8 @@ function renderList(){
    content.append(details);
   }
   if(item.retail_stock?.ok)content.append(el('p',item.retail_stock.policy==='online_minsk_v1'?'Минск · интернет-заказ подтверждён':'А1 / МТС · требуется новая сверка','muted'));
-  priceChanges(content,item);competitorNote(content,item);itemActions(content,item);
-  if(!selectable(item)&&!item.reason&&!item.review_reason)content.append(el('p',item.locked?'Публикация заблокирована':item.publication_state?'Недоступно: '+(states[item.publication_state]||item.publication_state):'Требуется согласование или проверка готовности товара','muted'));if(item.review_reason)content.append(el('p',item.review_reason,'muted'));if(item.reason)content.append(el('p',item.reason,'error'));main.append(content);row.append(main);root.append(row)
+  procurementNote(content,item);priceChanges(content,item);competitorNote(content,item);itemActions(content,item);
+  if(!selectable(item)&&!item.reason&&!item.review_reason)content.append(el('p',item.locked?'Публикация заблокирована':item.publication_state?'Недоступно: '+(states[item.publication_state]||item.publication_state):'Требуется согласование или проверка готовности товара','muted'));if(item.review_reason){if(item.procurement?.summary&&item.catalog_presence==='found'){const d=el('details',null,'muted');d.append(el('summary','Причина сверки ассортимента'),el('p',item.review_reason));content.append(d)}else content.append(el('p',item.review_reason,'muted'))}if(item.reason)content.append(el('p',item.reason,'error'));main.append(content);row.append(main);root.append(row)
  }
  $('page').textContent=(filtered.length?page+1:0)+' / '+Math.ceil(filtered.length/PAGE);selection()
 }

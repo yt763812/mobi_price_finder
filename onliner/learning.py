@@ -38,6 +38,9 @@ def _family(category, model, color, title):
         return None
     # Storage/RAM/SIM are not part of this color scope. Keep radio and region:
     # distinct network/market editions may have distinct palettes.
+    # NFC editions do not share learned colors with an unlabelled edition.
+    if target.get('nfc') is False:base+=' без nfc'
+    elif target.get('nfc') is True:base+=' nfc'
     return '|'.join((base, str(official.get('radio') or target.get('radio') or ''),
                      str(official.get('region') or target.get('region') or '')))
 
@@ -48,7 +51,11 @@ def family_scope(lookup,category,model,color,supplier_id):
     family = _family(category,model,color,str(lookup.get('title') or ''))
     if not family:
         return None
-    return ('family',int(supplier_id),cmp.nrm(category),family,cmp.nrm(color))
+    from .phone_specs import facts
+    evidence=facts(lookup)
+    base,radio,region=family.split('|')
+    if not radio and evidence.get('radio'):radio=evidence['radio']
+    return ('family',int(supplier_id),cmp.nrm(category),'|'.join((base,radio,region)),cmp.nrm(color))
 
 
 def rule_keys(lookup,category,model,color,supplier_id):

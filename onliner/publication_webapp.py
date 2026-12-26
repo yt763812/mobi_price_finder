@@ -10,6 +10,7 @@ from uuid import UUID,uuid4
 import requests
 from . import store,publication as pub,promo,competitor,brand_profiles
 from .publication_draft import final_price,parse_price
+from .procurement_diagnostics import view as procurement_view
 
 MAX_BATCH=200
 TTL=300
@@ -89,6 +90,7 @@ def item_view(item,discounts,reason=None):
                 offer_updated=p.get('offer_updated_at'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
                 retail_review=p.get('retail_review',[]),retail_stock=p.get('retail_stock'),
+                procurement=procurement_view(p,lookup),
                 competitor=competitor_view(item),locked=bool(item.get('publication_locked')),
                 can_lock=bool(confirmed_pid(item)),editable=price_editable(item),
                 manager_price=number(item.get('manager_price_byn')),price_fixed=bool(item.get('price_fixed')),publication_state=item.get('publication_state'),publication_detail=item.get('publication_detail'))

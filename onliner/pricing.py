@@ -8,7 +8,7 @@ from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
 from . import availability as av, catalog_lookup as cat, comparison as cmp
 from .sim_types import split_sim
 from . import product_identity as identity
-from . import macbook
+from . import macbook, phone_specs
 
 D=Decimal
 CENT=D('0.01')
@@ -143,6 +143,8 @@ def supplier_attrs(name,model,color,kind):
         for alias in sorted(aliases,key=len,reverse=True):
             s=re.sub(r'(?<!\w)'+re.escape(cmp.nrm(alias))+r'(?!\w)(?:\s+(?:версия|version)\b)?',' ',s)
     s=' '.join(s.split())
+    if kind=='smartphone' and 'iphone' not in cmp.nrm(model):
+        s=re.sub(r'\s+(?:ru|kz)$','',s)
     if cmp.nrm(model).startswith('apple ') and not s.startswith('apple '):
         s='apple '+s
     # Android price lists use abbreviated RAM/storage pairs. Normalize only
@@ -155,10 +157,6 @@ def supplier_attrs(name,model,color,kind):
         spaced=r'(?<![\w.])('+ram+r')\s*(?:gb|гб|g)?\s+('+disk+r')\s*(?:gb|гб|g)(?!\w)'
         for pattern in (pair,spaced):
             s=re.sub(pattern,lambda m:f'{m[1]}gb/{m[2]}gb',s)
-        # Explicit positive NFC is ordinary descriptive metadata, but never
-        # erase a negative NFC marker or a conflict with an explicit target.
-        if not re.search(r'\bnfc\b',cmp.nrm(model)):
-            s=re.sub(r'\b(?:with|с)\s+nfc\b',' ',s)
         # The family prefix itself establishes Xiaomi on abbreviated offers.
         if cmp.nrm(model).startswith('xiaomi ') and re.match(r'^(?:redmi|poco)\b',s):
             s='xiaomi '+s
@@ -187,6 +185,18 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     brand=cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
     catalog_model,_=cat.catalog_name(brand,title)
     official=_attrs(catalog_model,kind,source='catalog')
+    fact=phone_specs.facts(lookup) if kind=='smartphone' else {}
+    if kind=='smartphone':
+        wanted_nfc=target.get('nfc') if target.get('nfc') is not None else official.get('nfc')
+        if wanted_nfc is None and fact.get('nfc') is False:wanted_nfc=False
+        observed_nfc=phone_specs.split_nfc(row.get('original_name') or '')[0]
+        if (wanted_nfc=='conflict' or observed_nfc=='conflict' or official.get('nfc')=='conflict' or
+            (target.get('nfc') is not None and official.get('nfc') is not None and target['nfc']!=official['nfc']) or
+            ('nfc' in fact and wanted_nfc is not None and fact['nfc']!=wanted_nfc)):return 'NFC: противоречие'
+        explicit_radio={v for v in (target.get('radio'),official.get('radio'),fact.get('radio')) if v}
+        if len(explicit_radio)>1:return '4G/5G: противоречие карточки'
+        # No proven supplier NFC is never "без NFC". Catalog facts describe
+        # only the card, not the physical supplier unit.
     tablet=(kind=='tablet' and lookup.get('status')=='exact' and
             str(lookup.get('product_id') or '').isdigit() and target['base']==official['base'])
     detected=None
@@ -275,7 +285,7 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             for field,label in (('ram','RAM'),('storage','накопитель'),('connectivity','подключение'),('anc','шумоподавление')):
                 required=target.get(field) if target.get(field) is not None else official.get(field)
                 if required is not None and probe.get(field)!=required:return label
-            wanted=target.get('radio') or official.get('radio')
+            wanted=target.get('radio') or official.get('radio') or fact.get('radio')
             if kind=='smartphone' and not identity.radio_matches(wanted,probe.get('radio'),target['base']):
                 return '4G/5G'
         return 'цвет не подтверждён'
@@ -312,11 +322,31 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             return 'SIM'
     # Use the same missing-radio policy as the official catalog lookup.
     # The catalog can supply an explicit radio label absent in MobiStore.
-    wanted=target.get('radio') or official.get('radio')
+    wanted=target.get('radio') or official.get('radio') or fact.get('radio')
+    if kind=='smartphone':
+        if wanted_nfc is not None:
+            if observed_nfc is None:return 'NFC не указано у поставщика'
+            if wanted_nfc!=observed_nfc:return 'NFC: другая версия'
+        elif observed_nfc is not None and (observed_nfc is False or 'nfc' in fact) and observed_nfc!=fact.get('nfc'):
+            return 'NFC: версия не подтверждена'
+        if lookup.get('phone_radio_check') and not wanted:return '4G/5G карточки не подтверждено'
+        if wanted=='5g' and a.get('radio') is None:return '4G/5G не указано'
     radio_ok=identity.radio_matches(wanted,a.get('radio'),target['base']) if kind=='smartphone' else cat.radio_compatible(wanted,a.get('radio'),kind,False,target.get('connectivity'))
     if not radio_ok:
         return '4G/5G'
     return None
+
+def add_rejection_example(items,example,limit):
+    def rank(x):
+        reason=x.get('reason') or ''
+        # A specific missing discriminator is more actionable than the first
+        # broad prefix hit (which can be a different model).
+        return 0 if reason.startswith(('NFC','4G/5G')) else 1 if reason in ('цвет','цвет не подтверждён','разные заводские цвета','отклонённое соответствие цвета') else 2 if reason in ('RAM','накопитель','регион','заводской код') else 3
+    key=(example.get('supplier'),example.get('name'),example.get('reason'))
+    if any((x.get('supplier'),x.get('name'),x.get('reason'))==key for x in items):return
+    items.append(example)
+    items.sort(key=rank)
+    del items[limit:]
 
 def verified_offer(row,model,color,category,lookup):
     return offer_mismatch(row,model,color,category,lookup) is None
@@ -357,6 +387,12 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                     rows.append(row)
                     lookups.append(lookup)
                     results[id(row)]={'status':'no_offer'}
+    phone_spec_stats={}
+    if combined and job_id is not None:
+        try:phone_spec_stats=phone_specs.enrich(rows,lookups,connect)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning('PHONE_SPECS failed: %s',type(exc).__name__)
     availability_index=av.AvailabilityIndex(targets) if combined else None
     rate=(exchange_rate if exchange_rate is not None else get_bsb_usd_sale_rate()) if rows else None
     rate_ok=bool(positive(rate))
@@ -502,10 +538,8 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                                             'supplier':str(offer.get('supplier_name') or '')[:80],
                                             'days':days,'price':str(offer['price']),'currency':str(offer['currency'])}
                             fast_rejections[i][reason]+=1
-                            if len(fast_examples[i])<3:
-                                fast_examples[i].append({'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
-                        if len(rejection_examples[i])<5:
-                            rejection_examples[i].append({'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])})
+                            add_rejection_example(fast_examples[i],{'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])},3)
+                        add_rejection_example(rejection_examples[i],{'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])},5)
                         continue
                     confirmed[i].add(offer['supplier_id'])
                     days=offer.get('delivery_workdays')
@@ -657,7 +691,7 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
         if trial_stats:
             scan_stats['name_shadow'] = trial_stats
         return {'availability':availability_stats,'pricing':pricing_stats,'procurement_shadow':shadow,'bulk_procurement':bulk,
-                'supplier_index':index_stats,'supplier_scan':{**scan_stats,'passes':1 if progress.rows else 0,
+                'supplier_index':index_stats,'phone_specs':phone_spec_stats,'supplier_scan':{**scan_stats,'passes':1 if progress.rows else 0,
                                  'preliminary_matched_rows':preliminary_rows,
                                  'pricing_candidate_rows':pricing_rows}}
     return apply_retail()

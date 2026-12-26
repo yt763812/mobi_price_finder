@@ -9,7 +9,7 @@ from . import comparison as cmp
 from .sim_types import split_sim
 from . import product_identity as identity
 from . import matching_shadow
-from . import macbook
+from . import macbook, phone_specs
 from product_matching import CandidateIndex
 
 log=logging.getLogger(__name__)
@@ -32,6 +32,7 @@ def attrs(name, category, source='shop'):
         name=re.sub(r'(?i)\b(?:4g\s*/?\s*lte|lte)\b','4G',name)
     if category=='smartphone':
         name=identity.normalize_name(name)
+    nfc,name=phone_specs.split_nfc(name) if category=='smartphone' else (None,name)
     sim, cleaned=split_sim(name)
     a=cmp.spec(cleaned if category in ('smartphone','tablet') else name,ALIASES)
     if category in ('smartphone','tablet'):
@@ -47,6 +48,7 @@ def attrs(name, category, source='shop'):
     elif category=='smartphone' and a['base'].startswith('apple iphone '):
         if a['sim'] is None and (source=='catalog' or a['base']=='apple iphone air'):
             a['sim']='esim' if a['base']=='apple iphone air' else 'physical'
+    if category=='smartphone':a['nfc']=nfc
     return identity.smartphone_fields(a) if category=='smartphone' else a
 
 def strip_color(name,color):
@@ -133,6 +135,7 @@ def resolve_products(category,model,color,brand,products,*,index=None,check_dead
         radio_ok=identity.radio_matches(ar,br,a['base']) if kind=='smartphone' else radio_compatible(ar,br,kind,iphone,a.get('connectivity'))
         if not radio_ok:
             reasons.append('4G/5G')
+        if kind=='smartphone' and (a.get('nfc')!=b.get('nfc') or a.get('nfc')=='conflict'):reasons.append('NFC')
         if kind in ('smartphone','tablet') and not a.get('storage'):
             reasons.append('не указана память')
         if reasons:
