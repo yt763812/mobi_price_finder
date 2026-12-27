@@ -60,13 +60,19 @@ def enabled():
 
 
 class FilteredDiscovery(si.Discovery):
-    def __init__(self,connect,*,active=False,model_keys=(),first_words=(),include_macbooks=False,macbook_articles=()):
+    def __init__(self,connect,*,active=False,model_keys=(),first_words=(),include_macbooks=False,macbook_articles=(),tablet_platforms=()):
         super().__init__(connect,active=active,memo=memory_memo() if active else None)
         self.model_keys=sorted(set(model_keys))
         self.first_words=sorted(set(first_words))
         # Only known catalog articles are added, never supplier-controlled regex.
         codes=sorted({str(c).upper() for c in macbook_articles if re.fullmatch(r'[A-Za-z0-9]{5,13}',str(c))})
         terms=([r'(mac[[:space:]-]*book|mb)[[:space:]-]+(air|pro|neo)'] if include_macbooks else [])+codes
+        # Known Samsung platforms only (including full articles at the start
+        # of a supplier name). No arbitrary supplier strings enter SQL regex.
+        from .samsung_tablet import PLATFORMS
+        platforms=sorted(set(tablet_platforms)&PLATFORMS.keys())
+        if platforms:
+            terms.append(r'(^|[^[:alnum:]_])sm[[:space:]-]?('+ '|'.join(platforms)+r')')
         self.macbook_filter='|'.join(terms)
         # No current-version rows exist: scanning fresh offers with the
         # original SELECT avoids a useless join to a large obsolete index.

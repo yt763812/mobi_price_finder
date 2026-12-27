@@ -8,7 +8,7 @@ from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
 from . import availability as av, catalog_lookup as cat, comparison as cmp
 from .sim_types import split_sim
 from . import product_identity as identity
-from . import macbook, phone_specs
+from . import macbook, phone_specs, samsung_tablet
 
 D=Decimal
 CENT=D('0.01')
@@ -185,6 +185,12 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
     brand=cmp.nrm(model).split()[0] if cmp.nrm(model) else ''
     catalog_model,_=cat.catalog_name(brand,title)
     official=_attrs(catalog_model,kind,source='catalog')
+    # Exact Samsung tablet cards use verified model-code evidence and a
+    # multi-reason diagnostic; all other device categories keep their policy.
+    if (kind=='tablet' and lookup.get('status')=='exact' and
+            str(lookup.get('section_id'))=='284' and str(lookup.get('product_id') or '').isdigit()
+            and target['base'] in samsung_tablet.BASES):
+        return samsung_tablet.mismatch(model,color,lookup,row.get('original_name') or '')
     fact=phone_specs.facts(lookup) if kind=='smartphone' else {}
     if kind=='smartphone':
         wanted_nfc=target.get('nfc') if target.get('nfc') is not None else official.get('nfc')
@@ -339,6 +345,8 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
 def add_rejection_example(items,example,limit):
     def rank(x):
         reason=x.get('reason') or ''
+        # Prefer the nearest variants among multi-reason tablet examples.
+        if '; ' in reason:return 4+reason.count('; ')
         # A specific missing discriminator is more actionable than the first
         # broad prefix hit (which can be a different model).
         return 0 if reason.startswith(('NFC','4G/5G')) else 1 if reason in ('цвет','цвет не подтверждён','разные заводские цвета','отклонённое соответствие цвета') else 2 if reason in ('RAM','накопитель','регион','заводской код') else 3
@@ -356,12 +364,14 @@ def annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     _attrs_cached.cache_clear()
     _parse_cached.cache_clear()
     _color_candidates.cache_clear()
+    samsung_tablet.read.cache_clear()
     try:
         return _annotate(sheets, combined=combined, job_id=job_id, exchange_rate=exchange_rate)
     finally:
         _attrs_cached.cache_clear()
         _parse_cached.cache_clear()
         _color_candidates.cache_clear()
+        samsung_tablet.read.cache_clear()
 
 
 def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
@@ -402,6 +412,7 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     model_prefixes=ModelPrefixIndex()
     macbook_rows=defaultdict(set)
     macbook_articles=defaultdict(set)
+    tablet_families=defaultdict(set)
     from . import bulk_procurement
     sampler=bulk_procurement.Samples() if combined and job_id is not None and bulk_procurement.enabled() else None
     sample_targets={}
@@ -420,6 +431,8 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
             if info and info.get('code'):macbook_articles[info['code']].add(i)
         if kind in ('smartphone','tablet','headphones','watch'):
             base=_attrs(cat.strip_color(row[1],row[2]),kind)['base']
+            if kind=='tablet' and base in samsung_tablet.BASES:
+                tablet_families[samsung_tablet.BASES[base]].add(i)
             # Exact model prefix is a discovery fallback, never approval evidence.
             prefixes={base}
             if base.startswith(('apple iphone ','xiaomi redmi ','apple ipad ','apple airpods ','samsung galaxy ','tecno pova ')):
@@ -466,7 +479,8 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     if combined:model_keys.update(availability_index.index)
     discovery=FilteredDiscovery(connect,active=combined and discovery_enabled(),
                                 model_keys=model_keys,first_words=model_prefixes.first_words(),
-                                include_macbooks=bool(macbook_rows),macbook_articles=macbook_articles)
+                                include_macbooks=bool(macbook_rows),macbook_articles=macbook_articles,
+                                tablet_platforms=samsung_tablet.required_platforms(tablet_families))
     progress=ScanProgress('SUPPLIER_SCAN' if combined else 'PRICING')
     # Even without a currency rate or exact IDs, availability must still run.
     if (combined and targets) or (rows and rate_ok):
@@ -493,6 +507,10 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                     if macbook.family(name):
                         mb=macbook.parse(name)
                         for i in macbook_rows.get(macbook.coarse(mb),()):
+                            selected.setdefault(i,None)
+                if tablet_families:
+                    for family in samsung_tablet.code_families(offer['original_name']):
+                        for i in tablet_families.get(family,()):
                             selected.setdefault(i,None)
                 for normalized in normalized_names:
                     # Same ordered-subsequence discovery, indexed by first/second word.
@@ -521,7 +539,7 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                     reason=offer_mismatch(offer,row[1],row[2],row[0],lookup,learned=learned) if learned or getattr(learned,"denied",None) or getattr(learned,"palettes",None) else offer_mismatch(offer,row[1],row[2],row[0],lookup)
                     if reason is not None:
                         d['variant']+=1
-                        rejection_reasons[i][reason]+=1
+                        rejection_reasons[i].update(reason.split("; "))
                         if quick:
                             if sampler is not None and p:
                                 sampler.add(i,reason,offer,key,sample_targets.get(i))
@@ -537,7 +555,7 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                                         color_suggestions[i][suggestion_key]={'color':alt,'name':offer['original_name'][:220],'supplier_id':offer['supplier_id'],
                                             'supplier':str(offer.get('supplier_name') or '')[:80],
                                             'days':days,'price':str(offer['price']),'currency':str(offer['currency'])}
-                            fast_rejections[i][reason]+=1
+                            fast_rejections[i].update(reason.split("; "))
                             add_rejection_example(fast_examples[i],{'name':str(offer['original_name'])[:180],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])},3)
                         add_rejection_example(rejection_examples[i],{'name':str(offer['original_name'])[:220],'supplier':str(offer.get('supplier_name') or '')[:80],'reason':reason,'days':days,'price':str(offer['price']),'currency':str(offer['currency'])},5)
                         continue
