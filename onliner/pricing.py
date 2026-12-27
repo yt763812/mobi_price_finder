@@ -8,7 +8,7 @@ from product_parser import parse_product, COLORS, REGION_FLAGS, REGION_TEXT
 from . import availability as av, catalog_lookup as cat, comparison as cmp
 from .sim_types import split_sim
 from . import product_identity as identity
-from . import macbook, phone_specs, samsung_tablet
+from . import macbook, phone_specs, samsung_tablet, redmagic_astra
 
 D=Decimal
 CENT=D('0.01')
@@ -191,6 +191,10 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
             str(lookup.get('section_id'))=='284' and str(lookup.get('product_id') or '').isdigit()
             and target['base'] in samsung_tablet.BASES):
         return samsung_tablet.mismatch(model,color,lookup,row.get('original_name') or '')
+    if (kind=='tablet' and lookup.get('status')=='exact' and
+            str(lookup.get('section_id'))=='284' and str(lookup.get('product_id') or '').isdigit()
+            and target['base'] in redmagic_astra.BASES):
+        return redmagic_astra.mismatch(model,color,lookup,row.get('original_name') or '')
     fact=phone_specs.facts(lookup) if kind=='smartphone' else {}
     if kind=='smartphone':
         wanted_nfc=target.get('nfc') if target.get('nfc') is not None else official.get('nfc')
@@ -365,6 +369,7 @@ def annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     _parse_cached.cache_clear()
     _color_candidates.cache_clear()
     samsung_tablet.read.cache_clear()
+    redmagic_astra.attrs.cache_clear()
     try:
         return _annotate(sheets, combined=combined, job_id=job_id, exchange_rate=exchange_rate)
     finally:
@@ -372,11 +377,13 @@ def annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
         _parse_cached.cache_clear()
         _color_candidates.cache_clear()
         samsung_tablet.read.cache_clear()
+        redmagic_astra.attrs.cache_clear()
 
 
 def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
     from .store import connect
     from .learning import rule_keys, supplier_color, substitute_color, load_rules, obvious_conflict
+    from .palette import suggestion_allowed
     from price_history import get_bsb_usd_sale_rate
     rows=[]
     lookups=[]
@@ -435,6 +442,8 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                 tablet_families[samsung_tablet.BASES[base]].add(i)
             # Exact model prefix is a discovery fallback, never approval evidence.
             prefixes={base}
+            if kind=='tablet' and base in redmagic_astra.BASES:
+                prefixes.update(redmagic_astra.BASES)
             if base.startswith(('apple iphone ','xiaomi redmi ','apple ipad ','apple airpods ','samsung galaxy ','tecno pova ')):
                 prefixes.add(base.split(' ',1)[1])
             if base.startswith('samsung galaxy '):
@@ -549,7 +558,9 @@ def _annotate(sheets, *, combined=False, job_id=None, exchange_rate=None):
                                 keys=rule_keys(lookup,row[0],row[1],row[2],offer['supplier_id'])
                                 alt=supplier_color(offer['original_name'])
                                 suggestion_key=(offer['supplier_id'],alt)
-                                if keys and alt and not obvious_conflict(row[2],alt) and suggestion_key not in color_suggestions[i] and not any(alt in denied.get(k,()) for k in keys):
+                                if keys and alt and not obvious_conflict(row[2],alt) and suggestion_allowed(
+                                    _attrs(cat.strip_color(row[1],row[2]),cmp.category({'cat':row[0]}))['base'],alt,row[2],
+                                    getattr(learned,'palettes',{}).get(keys[-1][2:4],()) if keys[-1][0]=='family' else ()) and suggestion_key not in color_suggestions[i] and not any(alt in denied.get(k,()) for k in keys):
                                     changed=substitute_color(offer['original_name'],alt,row[2])
                                     if changed!=offer['original_name'] and offer_mismatch(dict(offer,original_name=changed),row[1],row[2],row[0],lookup) is None:
                                         color_suggestions[i][suggestion_key]={'color':alt,'name':offer['original_name'][:220],'supplier_id':offer['supplier_id'],

@@ -36,13 +36,26 @@ class SamsungTabletTests(unittest.TestCase):
             self.assertIsNotNone(check(wrong,family,network,mem))
         self.assertIsNone(check('Samsung Galaxy Tab S10+ SM-X820 12Gb 256Gb Platinum Silver','S10+','Wi-Fi','12/256GB'))
         self.assertIsNotNone(check('Samsung Galaxy Tab S10+ SM-X820 12Gb 256Gb Moonstone Gray','S10+','Wi-Fi','12/256GB'))
+    def test_short_catalog_and_supplier_platforms_real_rows(self):
+        for model,color,title,name in (
+            ('Samsung Galaxy Tab S11 5G 12/256GB','серебристый','Galaxy Tab S11 5G SM-X736 12GB/256GB (серебристый)','Samsung Galaxy Tab S11 SM-X736B 5G 12/256 Silver 🇷🇺'),
+            ('Samsung Galaxy Tab S10 Lite 5G 6/128GB','коралловый','Galaxy Tab S10 Lite 5G SM-X406 6GB/128GB (коралловый)','SAMSUNG Планшет Samsung Galaxy Tab S10 Lite 5G SM-X406 6GB/128GB (коралловый)'),
+            ('Samsung Galaxy Tab S10+ 5G 12/256GB','серебристый','Galaxy Tab S10+ 5G SM-X826 12GB/256GB (серебристый)','SM-X826BZSREUE')):
+            lookup=dict(status='exact',product_id='123',section_id='284',title=title)
+            self.assertIsNone(pricing.offer_mismatch({'original_name':name},model,color,CATEGORY,lookup),name)
+            self.assertIsNotNone(pricing.offer_mismatch({'original_name':name},model,color,CATEGORY,dict(lookup,title=title.replace('5G','Wi-Fi'))),name)
+        self.assertEqual(st.code_families('SM-X736'),{'s11'})
+        self.assertFalse(st.code_families('SM-X736ZZZ'))
+        self.assertIsNotNone(check('SM-X406 8/256 Silver'))
+        self.assertIsNone(check('SM-X406BZSPEUE SM-X406','S10 Lite','5G','8/256GB'))
+
     def test_card_contradiction(self):
         model,color,lookup=target()
         lookup['title']='Samsung Galaxy Tab S10 Lite 5G 8/256GB (серебристый)'
         self.assertIn('противоречие карточки',pricing.offer_mismatch({'original_name':'SM-X400NZSPEUE'},model,color,CATEGORY,lookup))
     def test_platform_discovery(self):
         self.assertEqual(st.code_families('SM-X736BZSPEUE'),{'s11'})
-        self.assertEqual(st.required_platforms({'s10 lite'}),{'X400','X406B'})
+        self.assertEqual(st.required_platforms({'s10 lite'}),{'X400','X406','X406B'})
         self.assertFalse(st.code_families('SM-X4000NZSPEUE'))
     def test_warm_sql_prefilter_retains_articles(self):
         from . import supplier_prefilter as sf, supplier_index as si
@@ -51,12 +64,12 @@ class SamsungTabletTests(unittest.TestCase):
         conn=connect.return_value.__enter__.return_value
         conn.execute.return_value.fetchone.side_effect=[{'n':100},{'n':100}]
         with patch.object(si,'version',return_value='v'),patch.object(sf,'memory_memo',return_value=None),patch.object(sf,'enabled',return_value=True):
-            index=sf.FilteredDiscovery(connect,active=True,tablet_platforms=['X400','X406B','invalid'])
+            index=sf.FilteredDiscovery(connect,active=True,tablet_platforms=['X400','X406','X406B','invalid'])
         cur=MagicMock()
         index.query(cur)
         sql,params=cur.execute.call_args.args
         self.assertIn('OR o.original_name ~* %s',sql)
-        self.assertIn('X400|X406B',params[-1])
+        self.assertIn('X400|X406|X406B',params[-1])
         self.assertNotIn('invalid',params[-1])
         self.assertEqual(sql.count('%s'),len(params))
 

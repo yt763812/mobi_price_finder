@@ -14,6 +14,9 @@ PLATFORMS = {
     'X820': ('s10 plus', 'wifi'), 'X826B': ('s10 plus', '5g'),
     'X730': ('s11', 'wifi'), 'X736B': ('s11', '5g'),
 }
+# Onliner directory uses the numeric 5G platform without its B suffix.
+# These are exact short aliases, NOT a rule for arbitrary Samsung SKUs.
+SHORT_PLATFORMS={'X406':'X406B','X826':'X826B','X736':'X736B'}
 BASES = {'samsung galaxy tab '+family: family for family, _ in PLATFORMS.values()}
 CODE = re.compile(r'(?<!\w)SM[\s-]?(X\d{3}[A-Z0-9]*)(?!\w)', re.I)
 # Manufacturer's Romanian campaign lists, November 2025 and July 2025:
@@ -70,6 +73,7 @@ REGION_SUFFIX = re.compile(r'\b(?:ru|kz|ae|us|usa|eu|eac|ca|jp|hk|in|kr|uk|uae|�
 
 def platform(code):
     """Match exact short models or their documented full-code structure."""
+    if code in SHORT_PLATFORMS:return SHORT_PLATFORMS[code]
     for p in PLATFORMS:
         if code==p or (PLATFORMS[p][1]=='wifi' and code==p+'N'):
             return p
@@ -78,8 +82,12 @@ def platform(code):
             return p
     return None
 
+def short_code(code,p):
+    return code in (p,p+'N') or SHORT_PLATFORMS.get(code)==p
+
 def required_platforms(families):
-    return {p for p,(family,_) in PLATFORMS.items() if family in families}
+    canonical={p for p,(family,_) in PLATFORMS.items() if family in families}
+    return canonical|{alias for alias,p in SHORT_PLATFORMS.items() if p in canonical}
 
 def code_families(name):
     name=str(name or '')
@@ -97,7 +105,7 @@ def read(name):
     full={code for code in codes if code in ARTICLES}
     facts={ARTICLES[code] for code in full}
     errors=[]
-    long_codes={c for c in codes if (p:=platform(c)) and c not in (p,p+'N')}
+    long_codes={c for c in codes if (p:=platform(c)) and not short_code(c,p)}
     if len(long_codes)>1 or len(parts)>1 or len(facts)>1:
         errors.append('заводской код: противоречие')
     if codes and (not parts or any(platform(c) is None for c in codes)):
@@ -180,7 +188,7 @@ def mismatch(model,color,lookup,name):
     # documented identical configurations permit ignoring a market suffix.
     def full_codes(value):
         return {c for c in (x.upper() for x in CODE.findall(value))
-                if (p:=platform(c)) and c not in (p,p+'N')}
+                if (p:=platform(c)) and not short_code(c,p)}
     expected_codes=full_codes(model+' '+title)
     actual_codes=full_codes(name)
     if expected_codes and actual_codes and expected_codes.isdisjoint(actual_codes):

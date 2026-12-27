@@ -33,6 +33,12 @@ _NAMES = {
 }
 # These shorter terms are safe only for the listed model.
 _SHORT = {
+    'apple iphone 17 pro': {'deep blue':('blue','синий','глубокий синий'), 'cosmic orange':('orange','космический оранжевый')},
+    'apple iphone 17 pro max': {'deep blue':('blue','синий','глубокий синий'), 'cosmic orange':('orange','космический оранжевый')},
+    'apple iphone 18 pro': {'glacier':('голубой','ледяной голубой','blue','синий')},
+    'apple iphone 18 pro max': {'glacier':('голубой','ледяной голубой','blue','синий')},
+    'honor 400': {'tidal blue':('blue','голубой','синий')},
+    'honor 400 pro': {'tidal blue':('blue','голубой','синий')},
     'samsung galaxy s25 fe': {'jetblack':('black','черный'), 'icyblue':('голубой',)},
     'samsung galaxy s25 ultra': {
         'titanium gray':('gray','grey','серый титан','серый'),
@@ -139,6 +145,20 @@ def relation(base, a, b, extra=()):
             if options <= distinct[target]:
                 return 'conflict'
     return 'check'
+
+
+def suggestion_allowed(base, source, target, extra=()):
+    # A rejected factory-color pair is not an educational opportunity.
+    # This guard only affects suggestions, never permits a supplier quote.
+    from .comparison import root_color
+    from .learning import obvious_conflict
+    a,b=nrm(source),nrm(target)
+    result=relation(base,a,b,extra)
+    if result=='conflict':
+        return False
+    if result=='verified':
+        return True
+    return not obvious_conflict(a,b) and not obvious_conflict(root_color(a),root_color(b))
 
 
 def advice(model, alt, color, extra=()):

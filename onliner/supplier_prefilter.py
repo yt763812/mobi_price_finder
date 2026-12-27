@@ -69,8 +69,8 @@ class FilteredDiscovery(si.Discovery):
         terms=([r'(mac[[:space:]-]*book|mb)[[:space:]-]+(air|pro|neo)'] if include_macbooks else [])+codes
         # Known Samsung platforms only (including full articles at the start
         # of a supplier name). No arbitrary supplier strings enter SQL regex.
-        from .samsung_tablet import PLATFORMS
-        platforms=sorted(set(tablet_platforms)&PLATFORMS.keys())
+        from .samsung_tablet import PLATFORMS, SHORT_PLATFORMS
+        platforms=sorted(set(tablet_platforms)&(PLATFORMS.keys()|SHORT_PLATFORMS.keys()))
         if platforms:
             terms.append(r'(^|[^[:alnum:]_])sm[[:space:]-]?('+ '|'.join(platforms)+r')')
         self.macbook_filter='|'.join(terms)
