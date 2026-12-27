@@ -18,8 +18,9 @@ MODEL_COLORS = {
 }
 
 def is_assisst(*values):
-    """Supplier marker for second-hand stock, never a new-product offer."""
-    return any("assisst" in str(value or "").casefold() for value in values)
+    """Backward-compatible gate: ASIS/ASSISST stock is not a confirmed new unit."""
+    from product_parser import is_as_is
+    return is_as_is(*values)
 
 def normalize_name(name):
     """Normalize memory spelling and known brand prefixes without losing tiers."""

@@ -109,7 +109,7 @@ def condition_ok(t,offer):
     kind=pricing.cmp.category({'cat':t['category']})
     p=pricing._parse_cached(identity.normalize_device_name(offer['original_name'],kind))
     return not (p.get('warnings') or p.get('product_role')!='device' or
-                set(p.get('condition') or ())&{'used','refurbished','activated'})
+                set(p.get('condition') or ())&{'used','refurbished','activated','as_is'})
 
 
 def proof_rows(used):
@@ -204,3 +204,4 @@ def apply_verified(sheets,quotes,confirmed_by_row):
         row[pc]=q
         row[cc]=q['supplier_counts']['confirmed']
     return dict(stats)
+

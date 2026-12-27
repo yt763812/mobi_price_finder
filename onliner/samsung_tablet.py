@@ -180,7 +180,7 @@ def mismatch(model,color,lookup,name):
     if errors:return '; '.join(dict.fromkeys(errors))
     p=parse_product(name)
     if p.get('warnings'):return 'неоднозначные характеристики'
-    if p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
+    if p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated','as_is'}:
         return 'состояние или тип товара'
     actual=read(name)
     errors=list(actual[6])

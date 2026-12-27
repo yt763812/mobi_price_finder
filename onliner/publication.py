@@ -79,7 +79,7 @@ def ensure_unlocked(conn,pid):
 def build_payload(item, discounts=None, *, quote_only=False):
     if not item or item.get('status')!='approved' or not publication_item(item):
         raise ValueError('Нужна актуальная согласованная позиция.')
-    if used_item(item):raise ValueError('Б/у (assisst) не публикуется.')
+    if used_item(item):raise ValueError('ASIS/ASSISST: состояние нового товара не подтверждено. Нужна новая сверка.')
     if item.get('publication_locked'):raise ValueError('Позиция заблокирована замком.')
     lookup=item.get('catalog_lookup') or {}; p=item.get('pricing') or {}
     pid=str(lookup.get('product_id') or '')
@@ -341,6 +341,7 @@ def explicit_purchase_tax(offer):
             or pricing.positive(offer.get('price_with_vat')) is not None)
 
 def verify_purchase(item, payload=None, *, strict_tax=False):
+    if used_item(item):raise ValueError("ASIS/ASSISST: закупка не подтверждена. Нужна новая сверка.")
     from .store import connect
     from .learning import load_rules
     from .store import learned_colors
@@ -368,7 +369,7 @@ def verify_purchase(item, payload=None, *, strict_tax=False):
             (p['supplier_id'],p['original_name'])).fetchall()
     for offer in rows:
         if strict_tax and not explicit_purchase_tax(offer):continue
-        if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated'}:continue
+        if set(offer.get('condition_tags') or ()) & {'used','refurbished','activated','as_is'}:continue
         if fact_registry is not None:
             target=dict(model=item['model'],color=item['color'],category=item['category'],lookup=lookup)
             current=fp.verify(target,offer,fact_registry)

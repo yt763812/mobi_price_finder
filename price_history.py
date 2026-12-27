@@ -11,7 +11,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from psycopg.rows import dict_row
-from product_parser import parse_product
+from product_parser import parse_product, is_as_is
 
 log = logging.getLogger(__name__)
 MINSK = ZoneInfo("Europe/Minsk")
@@ -113,7 +113,7 @@ def product_identity(item):
             conditions = {raw.casefold()}
     if not conditions:
         conditions.update(parsed.get("condition") or [])
-    if conditions.intersection({"used", "refurbished", "activated"}):
+    if is_as_is(name, raw) or conditions.intersection({"used", "refurbished", "activated", "as_is"}):
         return None
 
     brand, model = choose("brand"), choose("model")

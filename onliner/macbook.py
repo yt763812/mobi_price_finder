@@ -281,7 +281,7 @@ def supplier_mismatch(model,color,lookup,name):
 def supplier_safe(name,parsed):
     if re.search(r'(?i)\b(?:logic board|motherboard|display assembly|replacement|spare parts|матрица|материнская плата|запчасти|донор|витринный|уценка)\b',name):
         return False
-    if parsed.get('is_accessory') or parsed.get('product_role')!='device' or set(parsed.get('condition') or ()) & {'used','refurbished','activated'}:
+    if parsed.get('is_accessory') or parsed.get('product_role')!='device' or set(parsed.get('condition') or ()) & {'used','refurbished','activated','as_is'}:
         return False
     warnings=parsed.get('warnings') or ()
     # The old phone-oriented parser may not understand a valid laptop RAM/TB

@@ -91,7 +91,7 @@ def physical_check(t,offer):
     if not av.eligible_offer(offer):return 'ineligible'
     kind=pricing.cmp.category({'cat':t['category']})
     p=pricing._parse_cached(identity.normalize_device_name(name,kind))
-    if p.get('warnings') or p.get('product_role')!='device' or set(p.get('condition') or ())&{'used','refurbished','activated'}:
+    if p.get('warnings') or p.get('product_role')!='device' or set(p.get('condition') or ())&{'used','refurbished','activated','as_is'}:
         return 'condition_or_ambiguity'
     if identity.conflicting_codes(t['model'],name) or identity.conflicting_codes(t['lookup'].get('title') or '',name):
         return 'factory_code'

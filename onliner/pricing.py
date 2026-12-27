@@ -123,7 +123,7 @@ def supplier_attrs(name,model,color,kind):
     if identity.is_assisst(name,model,color):return None
     name=identity.normalize_device_name(name,kind)
     p=_parse_cached(name)
-    if p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated'}:
+    if p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ()) & {'used','refurbished','activated','as_is'}:
         return None
     s=cmp.nrm(identity.normalize_name(name) if kind=='smartphone' else name)
     # Strip exact known color aliases only, preserving model, size, chip, RAM.
@@ -250,7 +250,7 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
         from product_parser import detect_iphone
         expected=_parse_cached(av.candidate_name(model,color))
         actual=_parse_cached(name)
-        if actual.get('warnings') or actual.get('product_role')!='device' or set(actual.get('condition') or ()) & {'used','refurbished','activated'}:
+        if actual.get('warnings') or actual.get('product_role')!='device' or set(actual.get('condition') or ()) & {'used','refurbished','activated','as_is'}:
             return 'состояние или неоднозначные характеристики'
         if not detect_iphone(model) or detect_iphone(model)!=detect_iphone(name):
             return 'модель'
@@ -281,7 +281,7 @@ def offer_mismatch(row,model,color,category,lookup, *, learned=None):
         return None
     parsed=_parse_cached(identity.normalize_device_name(name,kind))
     if parsed.get('warnings'):return 'неоднозначные характеристики'
-    if parsed.get('is_accessory') or parsed.get('product_role') in ('accessory','component') or set(parsed.get('condition') or ()) & {'used','refurbished','activated'}:return 'состояние или тип товара'
+    if parsed.get('is_accessory') or parsed.get('product_role') in ('accessory','component') or set(parsed.get('condition') or ()) & {'used','refurbished','activated','as_is'}:return 'состояние или тип товара'
     a=supplier_attrs(name,model,color,kind)
     if a is None:
         # Diagnostic only: a different explicitly identified color must not

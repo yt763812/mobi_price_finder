@@ -56,7 +56,7 @@ def mismatch(model,color,lookup,name):
     if target[2] or card[2] or target[0] is None or card[0] is None or target[0]!=card[0] or target[1] is None or target[1]!=card[1]:
         return 'характеристики карточки Astra 2 не подтверждены'
     p=parse_product(name)
-    if identity.is_assisst(name) or p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ())&{'used','refurbished','activated'}:
+    if identity.is_assisst(name) or p.get('warnings') or p.get('is_accessory') or p.get('product_role') in ('accessory','component') or set(p.get('condition') or ())&{'used','refurbished','activated','as_is'}:
         return 'состояние или тип товара'
     actual=attrs(name)
     errors=list(actual[2])

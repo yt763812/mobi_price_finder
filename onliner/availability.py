@@ -46,7 +46,7 @@ def variant(name, explicit_color=None):
     raw_name=name
     name=identity.normalize_name(macbook.normalize_family(name) if macbook.family(name) else name)
     p=parse_product(name)
-    if set(p.get('condition') or ()) & {'used','refurbished','activated'}:
+    if set(p.get('condition') or ()) & {'used','refurbished','activated','as_is'}:
         return None
     if macbook.family(raw_name):
         if not macbook.supplier_safe(raw_name,p):return None
@@ -130,7 +130,7 @@ def eligible_offer(row):
         import json
         try: conditions=json.loads(conditions)
         except Exception: conditions=[conditions]
-    return not bool(set(conditions or ()) & {'used','refurbished','activated'})
+    return not bool(set(conditions or ()) & {'used','refurbished','activated','as_is'})
 
 
 class AvailabilityIndex:

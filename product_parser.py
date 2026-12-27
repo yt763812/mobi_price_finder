@@ -197,9 +197,20 @@ def detect_audio_watch_model(text):
     return None, None
 
 
+# "As is" is a condition/terms marker, not a confirmed new factory unit.
+# Keep the old ASSISST exclusion and require token boundaries for ASIS so
+# unrelated words like Oasis and model codes are not rejected.
+_AS_IS = re.compile(r"(?<!\w)(?:as[\s_\-‐‑‒–—]*is|asisst)(?!\w)", re.I)
+
+def is_as_is(*values):
+    return any("assisst" in str(v or "").casefold() or _AS_IS.search(str(v or "")) for v in values)
+
+
 def detect_condition(text):
     t = normalize(text)
     markers = []
+    if is_as_is(text):
+        markers.append("as_is")
     if re.search(r"\b(актив\w*|activated|activ)\b", t):
         markers.append("activated")
     if re.search(r"\b(запечатан|запечатанный|sealed)\b", t):
