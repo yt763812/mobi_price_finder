@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import io
+import os
 from functools import wraps
 from .publication_draft import parse_price, final_price, draft_workbook
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup,WebAppInfo
@@ -30,6 +31,7 @@ def panel_keyboard(counts=None):
         [InlineKeyboardButton(label('✅ Все бренды — готовые предложения','ready'),callback_data='onl:list:0:ready')],
         [InlineKeyboardButton('📥 Скачать согласованный черновик Apple',callback_data='onl:export')],
         [InlineKeyboardButton('🚀 Массовая публикация товаров (Web App)',callback_data='onl:publishweb')],
+        *([[InlineKeyboardButton('📈 Розничные закупки (Web App)',callback_data='onl:retailweb')]] if os.getenv('RETAIL_OPPORTUNITIES_ENABLED')=='1' else []),
         [InlineKeyboardButton('🎟 Настройки промокодов',callback_data='onl:promo')],
         [InlineKeyboardButton('📋 Журнал отправок',callback_data='onl:publishlog')],
         [InlineKeyboardButton(label('📋 Все рассчитанные предложения','ready_all'),callback_data='onl:list:0:ready_all')],
@@ -354,6 +356,19 @@ async def callback(update,context):
             return
         await query.answer()
         await query.message.reply_text('Отправь четыре процента одной командой, например /onlpromo 5 4 3 2. Порядок: до 200; >200–400; >400–<800; от 800 USD. Ноль — без скидки. Пример не является рекомендацией.')
+    elif action[1]=='retailweb':
+        from .retail_opportunities_webapp import enabled
+        if not can_approve(update) or not enabled():
+            await query.answer('Раздел недоступен',show_alert=True)
+            return
+        from price_history_webapp import public_url
+        url=public_url()
+        if not update.effective_chat or update.effective_chat.type!='private' or not url:
+            await query.answer('Открой личный чат с ботом. Нужен настроенный HTTPS Web App.',show_alert=True)
+            return
+        await query.answer()
+        await query.message.reply_text('Розничные закупки: диагностика А1 и МТС. Публикация не выполняется.',
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть розничные закупки',web_app=WebAppInfo(url=url+'/retail-opportunities'))]]))
     elif action[1]=='publishweb':
         if not can_approve(update):
             await query.answer('Нет доступа',show_alert=True)
@@ -504,4 +519,5 @@ def register(app):
     app.add_handler(CommandHandler('onlprice',price_command))
     app.add_handler(CommandHandler('onlpromo',promo_command))
     app.add_handler(CallbackQueryHandler(callback,pattern=r'^onl:'))
+
 

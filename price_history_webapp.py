@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        if urlsplit(self.path).path in ('/learning','/publication'):
+        if urlsplit(self.path).path in ('/learning','/publication','/retail-opportunities'):
             self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
@@ -128,6 +128,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ('/learning','/learning.js'):
             name,kind=('learning_webapp.html','text/html; charset=utf-8') if path=='/learning' else ('learning_webapp.js','application/javascript; charset=utf-8')
             self.send_body(200,Path(__file__).with_name(name).read_bytes(),kind)
+        elif path in ('/retail-opportunities','/retail-opportunities.js'):
+            from onliner.retail_opportunities_webapp import enabled
+            if not enabled():
+                return self.reply(404,{'error':'Not found'})
+            name,kind=('retail_opportunities_webapp.html','text/html; charset=utf-8') if path=='/retail-opportunities' else ('retail_opportunities_webapp.js','application/javascript; charset=utf-8')
+            self.send_body(200,Path(__file__).with_name(name).read_bytes(),kind)
         elif path in ('/publication','/publication.js'):
             name,kind=('publication_webapp.html','text/html; charset=utf-8') if path=='/publication' else ('publication_webapp.js','application/javascript; charset=utf-8')
             self.send_body(200,Path(__file__).with_name(name).read_bytes(),kind)
@@ -137,7 +143,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             learning=self.path in ('/api/learning/colors','/api/learning/color_decide','/api/learning/queue','/api/learning/history','/api/learning/rules','/api/learning/decide','/api/learning/rule','/api/learning/revoke','/api/learning/analytics','/api/learning/approve_proposal','/api/learning/dismiss_proposal','/api/learning/bulk','/api/learning/bulk_approve')
             publication=self.path in ('/api/publication/list','/api/publication/approve','/api/publication/competitor','/api/publication/preview','/api/publication/confirm','/api/publication/journal','/api/publication/cancel','/api/publication/lock','/api/publication/price','/api/publication/progress','/api/publication/profile','/api/publication/run','/api/publication/shop','/api/publication/withdraw','/api/publication/locked','/api/publication/unlock','/api/publication/diagnostic')
-            if not learning and not publication and self.path not in ('/api/session','/api/history'):
+            retail=self.path in ('/api/retail-opportunities/status','/api/retail-opportunities/run')
+            if not learning and not publication and not retail and self.path not in ('/api/session','/api/history'):
                 return self.reply(404,{'error':'Not found'})
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=32768:
@@ -145,6 +152,14 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.settimeout(15)
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict):return self.reply(400,{'error':'Invalid request'})
+            if retail:
+                from onliner import store
+                from onliner.retail_opportunities_webapp import dispatch,enabled
+                if not enabled():return self.reply(404,{'error':'Not found'})
+                uid=authenticate(data.get('initData',''),os.environ['TELEGRAM_BOT_TOKEN'],allowed_ids=store.approval_ids() & store.launch_ids())
+                try:return self.reply(200,dispatch(self.path,data,uid))
+                except PermissionError as exc:return self.reply(403,{'error':str(exc)})
+                except ValueError as exc:return self.reply(409,{'error':str(exc)[:300]})
             if publication:
                 from onliner import store
                 from onliner.publication_webapp import dispatch
@@ -194,5 +209,6 @@ def start_server():
     threading.Thread(target=server.serve_forever,name='price-history-webapp',daemon=True).start()
     log.info('Price history Mini App listening on port %s',port)
     return server
+
 
 

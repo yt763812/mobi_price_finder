@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Розничные закупки</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/retail-opportunities.js"></script>
+<style>
+:root{color-scheme:light dark;--bg:var(--tg-theme-bg-color,#f5f7f8);--panel:var(--tg-theme-secondary-bg-color,#fff);--text:var(--tg-theme-text-color,#172b2c);--muted:var(--tg-theme-hint-color,#657478);--accent:#087f67;--line:rgba(127,127,127,.23)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}main{max-width:760px;margin:auto;padding:20px 16px 42px}h1{font-size:28px;line-height:1.15;letter-spacing:-.7px;margin:0 0 8px}h2{font-size:18px;margin:0 0 12px}p{margin:0 0 13px}.muted{color:var(--muted);font-size:13px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:17px;margin:16px 0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600}input,select{min-width:0;width:100%;border:1px solid var(--line);border-radius:9px;color:var(--text);background:var(--bg);padding:10px;font:inherit}button{border:0;border-radius:10px;padding:12px 16px;font:600 15px system-ui;cursor:pointer;background:var(--accent);color:white}button:disabled{opacity:.5;cursor:default}.primary{width:100%;margin-top:16px}.actions{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}.secondary{background:var(--panel);color:var(--text);border:1px solid var(--line)}.stat{font-size:24px;font-weight:750}.tag{display:inline-block;font-size:12px;padding:3px 8px;border-radius:8px;background:var(--bg);font-weight:600}.success{color:var(--accent)}.item{border-top:1px solid var(--line);padding:14px 0}.item:first-child{border-top:0}.name{font-weight:700;font-size:16px;margin-bottom:5px}.numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}.numbers div{font-weight:700;font-size:16px}.numbers small{display:block;color:var(--muted);font-size:11px;font-weight:400}.empty{padding:20px 0;text-align:center;color:var(--muted)}[hidden]{display:none!important}a{color:var(--tg-theme-link-color,#087f67)}#status{min-height:22px;overflow-wrap:anywhere}
+</style>
+</head>
+<body><main>
+<h1>Розничные закупки</h1>
+<p class="muted">А1 и МТС · пилотная диагностика. Сравнение точных карточек последней сверки. Товары не публикуются.</p>
+<section class="panel">
+<h2>Расчёт</h2>
+<div class="grid">
+<label>Халва дополнительно, %<input id="halva" type="number" min="0" max="30" step="0.01" value="3.5" required></label>
+<label>Доставка, BYN<input id="delivery" type="number" min="0" step="0.01" value="0"></label>
+<label>Ниже рынка на, BYN<input id="undercut" type="number" min="0.01" step="0.01" value="1"></label>
+<label>Пропустить карточек<input id="offset" type="number" min="0" max="20000" step="1" value="0"></label>
+</div>
+<p class="muted" style="margin-top:12px">Тариф Onlíner, эквайринг и шкала наценки берутся из действующей формулы бота. Закупочная цена магазина уже с НДС. Прибыль показывается до расчёта налогов. До 40 карточек за запуск; меняй смещение для следующей группы. Непроверенные позиции не считаются выгодными.</p>
+<button class="primary" id="run">Найти предложения</button>
+<p id="status" role="status" class="muted" style="margin-top:8px"></p>
+</section>
+<section class="panel" id="report" hidden>
+<div class="grid"><div><div class="muted">Точные совпадения</div><div id="matched" class="stat">—</div></div><div><div class="muted">Выгодные и подтверждённые</div><div id="deals" class="stat success">—</div></div></div>
+<p class="muted" id="coverage"></p>
+<div class="actions"><select id="filter" aria-label="Фильтр"><option value="opportunity">Выгодные</option><option value="all">Все результаты</option></select><button id="export" class="secondary">CSV</button></div>
+<div id="items"></div>
+</section>
+</main></body></html>
