@@ -19,7 +19,7 @@ from pathlib import Path
 D = Decimal
 CENT = D("0.01")
 NETWORKS = ("shop.a1.by", "shop.mts.by")
-EXTERNAL_NETWORKS = ("stox.by","www.amd.by")
+EXTERNAL_NETWORKS = ("stox.by","www.amd.by","shop.a1.by","shop.mts.by")
 log = logging.getLogger(__name__)
 
 
@@ -103,7 +103,12 @@ def quote_retail(offer, market, section_id, rate, *, halva=0, delivery=0, underc
     name=str(offer.get("supplier_name") or "").strip().casefold()
     if (name not in NETWORKS and not (offer.get("external") is True and name in EXTERNAL_NETWORKS)) or offer.get("currency")!="BYN":
         raise ValueError("Only verified retail networks and BYN are supported")
-    purchase=pricing.purchase(offer,rate)
+    # For report-only external data, price math does not depend on days.
+    # Unknown delivery is never proof of a sellable offer.
+    pricing_offer=offer
+    if offer.get("external") is True and offer.get("delivery_workdays") is None:
+        pricing_offer=dict(offer,delivery_workdays=2)
+    purchase=pricing.purchase(pricing_offer,rate)
     if purchase is None or purchase["tax"]!="with_vat" or purchase["cost"]!=number(offer["price"],positive=True):
         raise ValueError("Retail purchase must already include VAT")
     standard=pricing.quote(purchase,section_id,rate)
@@ -288,6 +293,8 @@ def ineligible_reason(offer):
         if not valid_product_url(net,offer.get("source_url")):return "invalid_url"
     elif not valid_url(net, offer.get("source_url")):
         return "invalid_url"
+    if external and offer.get("delivery_workdays") is None:
+        return None  # compare potential profit, verify delivery before confirming
     if offer.get("delivery_workdays") not in (0, 1, 2):
         return "delivery_unconfigured" if offer.get("delivery_workdays") is None else "delivery_too_long"
     return None

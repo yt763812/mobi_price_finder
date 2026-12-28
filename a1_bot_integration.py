@@ -170,5 +170,7 @@ async def post_init(application):
 
 
 def register(application):
-    from telegram.ext import CommandHandler
+    from telegram.ext import CommandHandler,MessageHandler,filters
+    from retail_mts_feed import handle
     application.add_handler(CommandHandler('a1update',manual_command))
+    application.add_handler(MessageHandler(filters.Document.ALL & filters.CaptionRegex(r'^/retailfeed_mts$'),handle))

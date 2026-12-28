@@ -28,7 +28,16 @@ def start(slot=None):
             code,detail=2,'A1 worker error; old price preserved'
             try:
                 with network:
-                    code,detail=collect_and_save(lambda msg: log.info('%s',msg))
+                    if os.getenv('RETAIL_A1_PARTIAL')=='1':
+                        from retail_external import collect,record_failure
+                        try:
+                            count=collect('shop.a1.by')
+                            code,detail=0,f'А1: {count} цен из разрешённых первых страниц. Полный прайс не изменён.'
+                        except Exception as exc:
+                            record_failure('shop.a1.by','access' if isinstance(exc,PermissionError) else 'validation_or_network')
+                            raise
+                    else:
+                        code,detail=collect_and_save(lambda msg: log.info('%s',msg))
             except Exception:
                 log.exception('A1 collection failed')
             finally:

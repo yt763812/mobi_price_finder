@@ -20,7 +20,7 @@ function showSources(sources,summary={}){
   $("source-items").replaceChildren();
   for(const s of sources){
     const item=el("article",undefined,"item");
-    item.append(el("div",({"shop.a1.by":"А1","shop.mts.by":"МТС","stox.by":"Stox","www.amd.by":"AMD"}[s.network]||s.network),"name"));
+    item.append(el("div",(({"shop.a1.by":"А1","shop.mts.by":"МТС","stox.by":"Stox","www.amd.by":"AMD"}[s.network]||s.network)+(s.pilot&&["shop.a1.by","shop.mts.by"].includes(s.network)?" — отдельный прайс":"")),"name"));
     item.append(el("span",sourceLabels[s.status]||s.status,"tag"+(s.status==="fresh"?" success":"")));
     item.append(el("p","В базе: "+s.stored+" · свежих цен: "+s.fresh));
     if(s.scope)item.append(el("p","Пилот: "+s.scope,"muted"));
@@ -56,12 +56,13 @@ function render(result){
   $("coverage").textContent=summary.mode==="catalog"?
     "Свежих строк: "+(summary.retail_rows||0)+" · подходящих для поиска: "+(summary.eligible_offers||0)+" · обработано в этой группе: "+(summary.catalog_attempted||0)+" из "+(summary.batch_offers||0)+" · рынок проверяется только для точных совпадений.":
     "Сверка №"+summary.job_id+" · проверка рынка начата для "+(all-unchecked)+" из "+all+" совпавших товаров. Полные и неполные ответы разделены.";
+  if(summary.results.stock_unverified>0)$("coverage").textContent+=" · потенциально выгодных (наличие/срок требуют проверки): "+summary.results.stock_unverified;
   items();
 }
 function items(){
   if(!report)return;
   const root=$("items");root.replaceChildren();
-  const shown=report.rows.filter(r=>$("filter").value==="all"||r.status==="opportunity");
+  const shown=report.rows.filter(r=>$("filter").value==="all"||($("filter").value==="potential"?r.status==="stock_unverified"||r.status==="opportunity":r.status==="opportunity"));
   if(!shown.length){root.append(el("p","В выбранной группе нет товаров.","empty"));return}
   for(const r of shown){
     const item=el("article",undefined,"item");
@@ -84,7 +85,7 @@ async function poll(){if(inFlight)return;inFlight=true;try{render(await request(
 $("run").addEventListener("click",async()=>{
   for(const id of ["halva","delivery","undercut","offset"]){const n=$(id);if(!n.value||!n.checkValidity()){n.reportValidity();return}}
   $("run").disabled=true;
-  const data={halva:$("halva").value,delivery:$("delivery").value,undercut:$("undercut").value,offset:$("offset").value,mode:$("mode").value};
+  const data={halva:$("halva").value,delivery:$("delivery").value,undercut:$("undercut").value,offset:$("offset").value,mode:$("mode").value,source:$("source").value};
   try{render(await request("run",data))}catch(e){status(e.message);$("run").disabled=false}
 });
 $("filter").addEventListener("change",items);

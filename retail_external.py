@@ -10,7 +10,8 @@ from urllib.parse import urljoin, urlsplit
 from retail_source_probe import Policy
 
 log=logging.getLogger(__name__)
-HOSTS=('stox.by','www.amd.by')
+HOSTS=('stox.by','www.amd.by','shop.a1.by','shop.mts.by')
+AUTOMATIC_HOSTS=('stox.by','www.amd.by','shop.a1.by')
 PATHS={
     'stox.by': (
         ('headphones','/catalogs/nausniki-i-garnitury'),
@@ -23,7 +24,9 @@ PATHS={
     'www.amd.by': (('headphones','/naushniki-i-garnitury/'),),
 }
 SCOPES={'stox.by':'Первые 2 страницы: распродажа и 5 категорий техники',
-        'www.amd.by':'Первые 2 страницы каталога наушников'}
+        'www.amd.by':'Первые 2 страницы каталога наушников',
+        'shop.a1.by':'А1: только разрешённые первые страницы 7 категорий',
+        'shop.mts.by':'МТС: официальный прайс, загруженный владельцем'}
 LOCKS={host:threading.Lock() for host in HOSTS}
 POLICIES={}
 BLOCKED={}
@@ -35,6 +38,9 @@ def valid_product_url(net,url):
     try:
         p=urlsplit(url)
         if p.scheme!='https' or p.netloc!=net or p.query or p.fragment: return False
+        if net in ('shop.a1.by','shop.mts.by'):
+            from onliner.retail_stock import valid_url
+            return valid_url(net,url)
         if net=='stox.by':return bool(re.fullmatch(r'/product/[a-zA-Z0-9_-]+/?',p.path))
         if net=='www.amd.by':return bool(re.fullmatch(r'/naushniki-i-garnitury/[a-zA-Z0-9_-]+/',p.path))
     except (ValueError,TypeError):
@@ -122,9 +128,9 @@ def import_scope(net,rows):
         conn.execute('DELETE FROM retail_external_prices WHERE network=%s',(net,))
         with conn.cursor() as cur:
             cur.executemany("""INSERT INTO retail_external_prices
-                (network,url,original_name,price,delivery_workdays,category)
-                VALUES (%s,%s,%s,%s,%s,%s)""",
-                [(net,r['url'],r['original_name'],r['price'],r['delivery_workdays'],r['category']) for r in rows.values()])
+                (network,url,original_name,price,delivery_workdays,category,updated_at)
+                VALUES (%s,%s,%s,%s,%s,%s,COALESCE(%s,now()))""",
+                [(net,r['url'],r['original_name'],r['price'],r['delivery_workdays'],r['category'],r.get('observed_at')) for r in rows.values()])
         conn.execute("""INSERT INTO retail_external_runs(network,status,detail)
             VALUES (%s,'success',%s) ON CONFLICT(network) DO UPDATE SET
             status=excluded.status,detail=excluded.detail,checked_at=now()""",(net,f'{len(rows)} rows; limited scope'))
@@ -147,7 +153,14 @@ def policy_for(net):
 
 def collect(net):
     with LOCKS[net]:
+        if net not in AUTOMATIC_HOSTS:raise ValueError('manual feed only')
         policy=policy_for(net)
+        if net=='shop.a1.by':
+            from retail_a1_partial import collect as collect_a1
+            rows=collect_a1(policy)
+            import_scope(net,rows)
+            log.info('RETAIL_EXTERNAL_SAVED host=%s rows=%s',net,len(rows))
+            return len(rows)
         rows={}
         for category,path in PATHS[net]:
             url='https://'+net+path
@@ -173,7 +186,7 @@ def collect(net):
 
 def run_due():
     from database import _connect
-    for net in HOSTS:
+    for net in AUTOMATIC_HOSTS:
         try:
             with _connect() as conn:
                 create_schema(conn)
@@ -241,6 +254,16 @@ def check_live(body):
         return {'ok':False,'reason':'Цена или позиция изменились'}
     if not LOCKS[net].acquire(blocking=False):return {'ok':False,'reason':'Сбор прайса выполняется'}
     try:
+        if net=='shop.mts.by':
+            return {'ok':False,'reason':'МТС: наличие и срок закупки нужно подтвердить вручную'}
+        if net=='shop.a1.by':
+            from retail_web import a1_detail
+            from onliner.retail_stock import evaluate
+            offer=dict(supplier_name=net,source_url=url,original_name=row['original_name'],price=row['price'],currency='BYN')
+            proof=evaluate(offer,a1_detail(policy_for(net).read(url),offer))
+            if proof.get('ok'):
+                return {'ok':False,'reason':'А1: цена и онлайн-заказ подтверждены; уточни срок поставки'}
+            return proof
         proof=detail_proof(net,url,row['original_name'],row['price'],policy_for(net).read(url))
         if proof:
             from datetime import datetime,timezone

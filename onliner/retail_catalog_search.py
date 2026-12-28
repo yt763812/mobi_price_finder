@@ -112,7 +112,8 @@ def snapshot(connect=None):
             from retail_external import read_snapshot
             extra_sources,extra_offers=read_snapshot(conn)
             sources.extend(extra_sources)
-            offers.extend(extra_offers)
+            # If a full A1/MTS source becomes fresh, keep it authoritative.
+            offers.extend(o for o in extra_offers if o["supplier_name"] not in active)
         if len(offers)>20000:
             raise ValueError("Retail source safety limit exceeded")
         rate = conn.execute("""SELECT rate_date,usd_sale_byn FROM bsb_exchange_rates

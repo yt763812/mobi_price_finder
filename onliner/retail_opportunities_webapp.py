@@ -52,11 +52,13 @@ def _run(actor,own_ids,own_name,options):
         params=dict(options)
         mode=params.pop("mode","review")
         offset=params.pop("offset",0)
+        source=params.pop("source","all")
         if mode=="catalog":
             from . import retail_catalog_search as independent
             job,offers,learned=independent.snapshot()
             with _lock:
                 _state.update(stage="catalog",sources=job["sources"])
+            if source!="all":offers=[o for o in offers if o["supplier_name"].strip().casefold()==source]
             groups,stats=independent.resolve_batch(offers,learned,offset=offset)
             exact_cards=None
             scan_offset=0
@@ -71,7 +73,7 @@ def _run(actor,own_ids,own_name,options):
         if groups and job["exchange_rate"]:
             rows=ro.scan(groups,own_ids,own_name=own_name,exchange_rate=job["exchange_rate"],
                          limit=40,max_seconds=180,offset=scan_offset,**params)
-        summary=dict(job_id=job["id"],mode=mode,offset=offset,exact_cards=exact_cards,
+        summary=dict(job_id=job["id"],mode=mode,offset=offset,source=source,exact_cards=exact_cards,
                      exchange_rate=job["exchange_rate"],rate_date=job["rate_date"],**stats,
                      results=dict(Counter(r["status"] for r in rows)))
         if mode=="catalog":
@@ -123,6 +125,10 @@ def dispatch(path,data,uid,*,admin_store=None):
     if mode not in ("catalog","review"):
         raise ValueError("Неизвестный режим поиска.")
     options["mode"]=mode
+    source=data.get("source","all")
+    if source not in ("all","shop.a1.by","shop.mts.by","stox.by","www.amd.by"):
+        raise ValueError("Неизвестный магазин.")
+    options["source"]=source if mode=="catalog" else "all"
     own=[x.strip() for x in os.getenv("RETAIL_OWN_SHOP_IDS","").split(",") if x.strip()]
     own_name=os.getenv("RETAIL_OWN_SHOP_NAME","Mobistore").strip()
     if (not own and not own_name) or any(not x.isascii() or not x.isdigit() or int(x)<=0 for x in own):
