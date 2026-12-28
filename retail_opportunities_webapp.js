@@ -20,12 +20,13 @@ function showSources(sources,summary={}){
   $("source-items").replaceChildren();
   for(const s of sources){
     const item=el("article",undefined,"item");
-    item.append(el("div",s.network==="shop.a1.by"?"А1":"МТС","name"));
+    item.append(el("div",({"shop.a1.by":"А1","shop.mts.by":"МТС","stox.by":"Stox","www.amd.by":"AMD"}[s.network]||s.network),"name"));
     item.append(el("span",sourceLabels[s.status]||s.status,"tag"+(s.status==="fresh"?" success":"")));
     item.append(el("p","В базе: "+s.stored+" · свежих цен: "+s.fresh));
+    if(s.scope)item.append(el("p","Пилот: "+s.scope,"muted"));
     const date=s.last_price_import_at?new Date(s.last_price_import_at).toLocaleString("ru-BY",{timeZone:"Europe/Minsk"}):"нет данных";
     item.append(el("p","Последний импорт: "+date,"muted"));
-    if(s.delivery_workdays===null && s.status!=="missing")item.append(el("p","Срок поставки не задан в настройках поставщика.","muted"));
+    if(s.delivery_workdays===null && s.status!=="missing" && !s.pilot)item.append(el("p","Срок поставки не задан в настройках поставщика.","muted"));
     if(s.last_run){
       const label=s.last_run.status==="success"?"успешно":s.last_run.status==="running"?"выполняется":"ошибка";
       const reason=s.last_run.reason==="network"?" — сайт не ответил":s.last_run.reason==="access"?" — доступ ограничен":s.last_run.reason?" — проверка/импорт не завершены":"";
@@ -67,7 +68,7 @@ function items(){
     item.append(el("div",r.model+(r.color?" · "+r.color:""),"name"));
     item.append(el("span",labels[r.status]||r.status,"tag"+(r.status==="opportunity"?" success":"")));
     const a=el("a",r.supplier);
-    try{const u=new URL(r.supplier_url);if(u.protocol==="https:"&&["shop.a1.by","shop.mts.by"].includes(u.hostname)){a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";}}catch{}
+    try{const u=new URL(r.supplier_url);if(u.protocol==="https:"&&["shop.a1.by","shop.mts.by","stox.by","www.amd.by"].includes(u.hostname)){a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";}}catch{}
     item.append(el("p","", "muted"));item.lastChild.append(a);
     const nums=el("div",undefined,"numbers");
     for(const [label,value] of [["Закупка",r.purchase],["Рынок",r.market],["Продажа",r.sale]]){

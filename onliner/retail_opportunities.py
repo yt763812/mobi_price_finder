@@ -19,6 +19,7 @@ from pathlib import Path
 D = Decimal
 CENT = D("0.01")
 NETWORKS = ("shop.a1.by", "shop.mts.by")
+EXTERNAL_NETWORKS = ("stox.by","www.amd.by")
 log = logging.getLogger(__name__)
 
 
@@ -100,7 +101,7 @@ def quote_retail(offer, market, section_id, rate, *, halva=0, delivery=0, underc
     from . import pricing
     rate=number(rate,positive=True)
     name=str(offer.get("supplier_name") or "").strip().casefold()
-    if name not in NETWORKS or offer.get("currency")!="BYN":
+    if (name not in NETWORKS and not (offer.get("external") is True and name in EXTERNAL_NETWORKS)) or offer.get("currency")!="BYN":
         raise ValueError("Only verified retail networks and BYN are supported")
     purchase=pricing.purchase(offer,rate)
     if purchase is None or purchase["tax"]!="with_vat" or purchase["cost"]!=number(offer["price"],positive=True):
@@ -272,16 +273,20 @@ def ineligible_reason(offer):
     from . import availability as av
     from .retail_stock import valid_url
     net = str(offer.get("supplier_name") or "").strip().casefold()
-    if net not in NETWORKS or offer.get("currency") != "BYN":
+    external = offer.get("external") is True and net in EXTERNAL_NETWORKS
+    if (net not in NETWORKS and not external) or offer.get("currency") != "BYN":
         return "unsupported_source"
     if not av.eligible_offer(offer):
         return "condition_or_price"
     warnings = offer.get("warnings") or []
     if not isinstance(warnings, (list, tuple)) or any(
-        not isinstance(w, str) or w not in ADVISORY_WARNINGS[net] for w in warnings
+        not isinstance(w, str) or w not in ADVISORY_WARNINGS.get(net,()) for w in warnings
     ):
         return "unsafe_warning"
-    if not valid_url(net, offer.get("source_url")):
+    if external:
+        from retail_external import valid_product_url
+        if not valid_product_url(net,offer.get("source_url")):return "invalid_url"
+    elif not valid_url(net, offer.get("source_url")):
         return "invalid_url"
     if offer.get("delivery_workdays") not in (0, 1, 2):
         return "delivery_unconfigured" if offer.get("delivery_workdays") is None else "delivery_too_long"
@@ -407,7 +412,12 @@ def scan(groups, own_ids, *, exchange_rate, limit=40, offset=0, max_seconds=180,
         session_factory=requests.Session
     if stock_check is None:
         from .retail_stock import ScanGate
-        stock_check=ScanGate(budget=max_seconds).check
+        gate=ScanGate(budget=max_seconds)
+        def stock_check(offer):
+            if offer.get("external") is True:
+                from retail_worker_client import check_external
+                return check_external(offer)
+            return gate.check(offer)
     exchange_rate=number(exchange_rate,positive=True)
     market=market or (lambda session, lookup, own, deadline: lookup_market(session,lookup,own,deadline,own_name=own_name))
     rows=[]

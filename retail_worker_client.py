@@ -3,8 +3,8 @@ import os
 import time
 import requests
 
-def call(path, body=None, timeout=20):
-    base = os.environ['RETAIL_WORKER_URL'].rstrip('/')
+def call(path, body=None, timeout=20, *, external=False):
+    base = os.environ['RETAIL_EXTERNAL_WORKER_URL' if external else 'RETAIL_WORKER_URL'].rstrip('/')
     if base != 'http://retail-worker.railway.internal:8080':
         raise ValueError('Unexpected retail worker endpoint')
     with requests.Session() as session:
@@ -29,3 +29,10 @@ def refresh():
 def read_stock(offer):
     return call('/a1/stock', {k:str(offer.get(k) or '') for k in
         ('source_url','original_name','price','currency','supplier_name')})['record']
+
+def check_external(offer):
+    try:
+        return call('/external/stock',{k:str(offer.get(k) or '') for k in
+            ('source_url','original_name','price','currency','supplier_name')},external=True)
+    except Exception:
+        return {'ok':False,'reason':'Европейский сервис проверки недоступен'}

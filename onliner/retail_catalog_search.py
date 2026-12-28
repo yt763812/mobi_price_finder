@@ -46,7 +46,7 @@ def _run_reason(network, row):
     detail = str(row.get("detail") or "").casefold()
     if network == "shop.mts.by" and detail == "exit_code=4":
         return "network"
-    if any(token in detail for token in ("403/429", "robots_restricted")):
+    if any(token in detail for token in ("403/429", "robots_restricted", "доступ запрещён", "политика сайта")):
         return "access"
     if any(token in detail for token in ("remotedisconnected", "timed out", "timeout", "fetch failed", "network error")):
         return "network"
@@ -108,6 +108,11 @@ def snapshot(connect=None):
             WHERE lower(trim(s.name))=ANY(%s) AND o.currency='BYN' AND o.price>0
                 AND o.updated_at >= now()-s.validity_hours*INTERVAL '1 hour'
             ORDER BY o.id LIMIT 20001""", (active,)).fetchall()
+        if os.getenv("RETAIL_EXTERNAL_ENABLED")=="1":
+            from retail_external import read_snapshot
+            extra_sources,extra_offers=read_snapshot(conn)
+            sources.extend(extra_sources)
+            offers.extend(extra_offers)
         if len(offers)>20000:
             raise ValueError("Retail source safety limit exceeded")
         rate = conn.execute("""SELECT rate_date,usd_sale_byn FROM bsb_exchange_rates
@@ -154,6 +159,10 @@ def identity_fields(offer):
     p = parse_product(original)
     if p.get("warnings") or p.get("is_accessory") or p.get("product_role") in ("accessory","component"):
         return None
+    if offer.get("external") is True:
+        # Keep the original unchanged for verification; remove only known
+        # explicit neutral regional suffix from the catalogue lookup string.
+        cleaned=re.sub(r",\s*международная версия\)$",")",cleaned,flags=re.I)
     suffixes = [variant for color, variants in COLORS if color == p.get("color") for variant in variants]
     if p.get("color") == "moonstone":
         suffixes = ["moonstone","moon stone","лунный камень"]

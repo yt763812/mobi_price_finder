@@ -100,6 +100,9 @@ class Handler(BaseHTTPRequestHandler):
                     data=dict(state) if state.get('job')==body.get('job') else None
                 return self.reply(200,data) if data else self.reply(404,{})
             if self.path=='/a1/stock': return self.reply(200,{'record':stock(body)})
+            if self.path=='/external/stock' and os.getenv('RETAIL_EXTERNAL_PILOT')=='1':
+                from retail_external import check_live
+                return self.reply(200,check_live(body))
             return self.reply(404,{})
         except Exception as exc:
             log.info('Request failed: %s',type(exc).__name__)
@@ -119,4 +122,12 @@ if __name__=='__main__':
     if os.getenv('RETAIL_SOURCE_PROBE')=='1':
         from retail_source_probe import run
         threading.Thread(target=run, daemon=True).start()
+    if os.getenv('RETAIL_EXTERNAL_PILOT')=='1':
+        from retail_external import run_due
+        def external_loop():
+            while True:
+                try: run_due()
+                except Exception: log.exception('External retail scheduler error')
+                time.sleep(300)
+        threading.Thread(target=external_loop,daemon=True).start()
     server.serve_forever()
