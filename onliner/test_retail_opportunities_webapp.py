@@ -44,7 +44,7 @@ class DashboardTests(unittest.TestCase):
     @patch("onliner.retail_opportunities_webapp.ro.snapshot")
     def test_completed_summary(self,snapshot,discover,scan):
         snapshot.return_value=({"id":123,"exchange_rate":"3.1","rate_date":"2026-12-28"},[{}],[{}],{})
-        discover.return_value=({},{"matched_products":1,"matched_offers":1})
+        discover.return_value=({"123":[({}, {})]},{"matched_products":1,"matched_offers":1})
         scan.return_value=[{"status":"opportunity"}]
         web._state.update(state="running",owner=1)
         web._run(1,["777"],"Mobistore",{"halva":6})

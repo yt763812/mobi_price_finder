@@ -10,6 +10,21 @@ MINSK = ZoneInfo('Europe/Minsk')
 LOCK_KEY = 77504434
 
 
+def transport_failure(exc):
+    """Distinguish a network-wide failure from an incomplete category.
+    The fetcher already made its bounded attempts; don't hammer every section.
+    """
+    import re
+    detail = str(exc).casefold()
+    if isinstance(exc, PermissionError) or re.search(r'http(?: error)?\s+(?:403|429)\b', detail):
+        return 2, 'A1 не сохранён: сайт ограничил доступ (403/429)'
+    if any(token in detail for token in ("remotedisconnected", "timed out",
+            "hard timeout", "connection refused", "network is unreachable",
+            "temporary failure in name resolution", "name or service not known")):
+        return 4, 'A1 не сохранён: network error — сайт не ответил; старый прайс сохранён'
+    return None
+
+
 def collect_and_save(report=None):
     """Blocking operation: global DB lock, full crawl, retry inconsistent sections, atomic commit."""
     import psycopg
@@ -28,6 +43,10 @@ def collect_and_save(report=None):
                 try:
                     results[section] = crawl(section, 100, 25, 1.0)
                 except Exception as exc:
+                    failure=transport_failure(exc)
+                    if failure:
+                        emit(failure[1])
+                        return failure
                     results[section] = {'section': section, 'issues': [f'{type(exc).__name__}: {exc}'], 'expected_items':None, 'found':0, 'products':[]}
                 result = results[section]
                 # A moving catalogue can cause a partial snapshot: repeat only the affected category.
@@ -36,6 +55,10 @@ def collect_and_save(report=None):
                     try:
                         results[section] = crawl(section, 100, 25, 1.5)
                     except Exception as exc:
+                        failure=transport_failure(exc)
+                        if failure:
+                            emit(failure[1])
+                            return failure
                         results[section] = {'section':section,'issues':[f'{type(exc).__name__}: {exc}'], 'expected_items':None,'found':0,'products':[]}
                 r=results[section]
                 emit(f'DONE A1 {section}: found={r.get("found")} priced={r.get("priced")} expected={r.get("expected_items")}')

@@ -12,19 +12,49 @@ async function request(path,data={}) {
   const r=await fetch("/api/retail-opportunities/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...data,initData:tg.initData})});
   const result=await r.json();if(!r.ok)throw Error(result.error||"Ошибка сервера");return result;
 }
+const sourceLabels={fresh:"Актуальный прайс",stale:"Прайс устарел",empty:"Прайс пуст",missing:"Источник не настроен",duplicate:"Дубли источника"};
+const reasonLabels={unsafe_warning:"Неоднозначные условия/характеристики",invalid_url:"Некорректная ссылка",condition_or_price:"Состояние или цена",delivery_unconfigured:"Не задан срок поставки в боте",delivery_too_long:"Срок поставки более 2 рабочих дней",identity_unparsed:"Не распознаны категория/цвет",catalog_not_found:"Карточка не найдена",catalog_ambiguous:"Неоднозначная карточка",catalog_brand_unknown:"Бренд не определён",catalog_section_unknown:"Категория не определена",variant_rejected:"Не совпали характеристики",catalog_error:"Ошибка каталога",catalog_access_blocked:"Каталог ограничил доступ",catalog_timeout:"Истекло время проверки каталога"};
+function showSources(sources,summary={}){
+  if(!Array.isArray(sources)){$("sources").hidden=true;return}
+  $("sources").hidden=false;
+  $("source-items").replaceChildren();
+  for(const s of sources){
+    const item=el("article",undefined,"item");
+    item.append(el("div",s.network==="shop.a1.by"?"А1":"МТС","name"));
+    item.append(el("span",sourceLabels[s.status]||s.status,"tag"+(s.status==="fresh"?" success":"")));
+    item.append(el("p","В базе: "+s.stored+" · свежих цен: "+s.fresh));
+    const date=s.last_price_import_at?new Date(s.last_price_import_at).toLocaleString("ru-BY",{timeZone:"Europe/Minsk"}):"нет данных";
+    item.append(el("p","Последний импорт: "+date,"muted"));
+    if(s.delivery_workdays===null && s.status!=="missing")item.append(el("p","Срок поставки не задан в настройках поставщика.","muted"));
+    if(s.last_run){
+      const label=s.last_run.status==="success"?"успешно":s.last_run.status==="running"?"выполняется":"ошибка";
+      const reason=s.last_run.reason==="network"?" — сайт не ответил":s.last_run.reason==="access"?" — доступ ограничен":s.last_run.reason?" — проверка/импорт не завершены":"";
+      item.append(el("p","Последний плановый сбор: "+label+reason,"muted"));
+    }
+    $("source-items").append(item);
+  }
+  $("reasons").textContent=Object.entries(reasonLabels).filter(([k])=>summary[k]>0).map(([k,label])=>label+": "+summary[k]).join(" · ");
+}
 function render(result){
   let active=result.state==="running"||result.state==="busy";
   $("run").disabled=active;
-  if(active){status(result.stage==="market"?"Проверка рынка и наличия…":"Сканирование прайсов…");if(!timer)timer=setInterval(poll,2500);return}
+  if(active){if(result.sources)showSources(result.sources);status(result.stage==="market"?"Проверка рынка и наличия…":result.stage==="catalog"?"Поиск точных карточек Onlíner…":"Чтение прайсов…");if(!timer)timer=setInterval(poll,2500);return}
   if(timer){clearInterval(timer);timer=null}
-  if(result.state==="failed"){status(result.error);return}
+  if(result.state==="failed"){if(result.sources)showSources(result.sources);status(result.error);return}
   if(result.state!=="completed"){status("Готов к запуску.");return}
-  report=result;status("Диагностика завершена. Отчёт не изменяет цены Onlíner.");
+  report=result;const summary=result.summary;
+  showSources(summary.sources,summary);
+  if(summary.mode==="catalog" && (summary.retail_rows||0)===0)status("Нет свежих цен. Поиск рынка не выполнялся.");
+  else if(summary.rate_missing)status("Нет актуального курса БСБ. Расчёт рынка не выполнялся.");
+  else if(summary.catalog_access_blocked)status("Каталог ограничил доступ. Не повторяй запрос сразу.");
+  else status("Диагностика завершена. Отчёт не изменяет цены Onlíner.");
   $("report").hidden=false;
   $("matched").textContent=result.summary.matched_products;
   $("deals").textContent=result.summary.results.opportunity||0;
   let all=result.summary.matched_products,unchecked=result.summary.results.not_checked||0;
-  $("coverage").textContent="Сверка №"+result.summary.job_id+" · проверка рынка начата для "+(all-unchecked)+" из "+all+" совпавших товаров. Полные и неполные ответы разделены.";
+  $("coverage").textContent=summary.mode==="catalog"?
+    "Свежих строк: "+(summary.retail_rows||0)+" · подходящих для поиска: "+(summary.eligible_offers||0)+" · обработано в этой группе: "+(summary.catalog_attempted||0)+" из "+(summary.batch_offers||0)+" · рынок проверяется только для точных совпадений.":
+    "Сверка №"+summary.job_id+" · проверка рынка начата для "+(all-unchecked)+" из "+all+" совпавших товаров. Полные и неполные ответы разделены.";
   items();
 }
 function items(){
@@ -53,7 +83,7 @@ async function poll(){if(inFlight)return;inFlight=true;try{render(await request(
 $("run").addEventListener("click",async()=>{
   for(const id of ["halva","delivery","undercut","offset"]){const n=$(id);if(!n.value||!n.checkValidity()){n.reportValidity();return}}
   $("run").disabled=true;
-  const data={halva:$("halva").value,delivery:$("delivery").value,undercut:$("undercut").value,offset:$("offset").value};
+  const data={halva:$("halva").value,delivery:$("delivery").value,undercut:$("undercut").value,offset:$("offset").value,mode:$("mode").value};
   try{render(await request("run",data))}catch(e){status(e.message);$("run").disabled=false}
 });
 $("filter").addEventListener("change",items);
@@ -63,6 +93,6 @@ $("export").addEventListener("click",()=>{
   const cell=(x,key)=>{let s=String(x??"");if(["model","color","supplier","stock_reason"].includes(key)&&/^\s*[=+\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};
   const text="\uFEFF"+[fields.join(";"),...report.rows.map(r=>fields.map(k=>cell(r[k],k)).join(";"))].join("\r\n");
   const url=URL.createObjectURL(new Blob([text],{type:"text/csv;charset=utf-8"}));
-  const link=el("a");link.href=url;link.download="retail-opportunities-"+report.summary.job_id+".csv";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  const link=el("a");link.href=url;link.download="retail-opportunities-"+(report.summary.job_id||"catalog")+".csv";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
 });
 poll();

@@ -252,6 +252,42 @@ def snapshot(connect=None):
     return job, cards, offers, learned
 
 
+# Importers attach these advisory strings to every public catalogue row.
+# They are not evidence of a bad product. All retail prices still require the
+# existing live unrestricted-price and online-order proof. Unknown warnings
+# (including ambiguous variant, price "from", and price-sequence warnings) fail closed.
+ADVISORY_WARNINGS = {
+    "shop.a1.by": frozenset((
+        "Публичная цена каталога A1; условия для юрлиц не подтверждены",
+        "На странице указаны акционные условия",
+    )),
+    "shop.mts.by": frozenset((
+        "Публичная цена каталога МТС; условия закупки для юрлица не подтверждены",
+        "Публичная цена МТС; условия покупки юридическим лицом не подтверждены",
+    )),
+}
+
+
+def ineligible_reason(offer):
+    from . import availability as av
+    from .retail_stock import valid_url
+    net = str(offer.get("supplier_name") or "").strip().casefold()
+    if net not in NETWORKS or offer.get("currency") != "BYN":
+        return "unsupported_source"
+    if not av.eligible_offer(offer):
+        return "condition_or_price"
+    warnings = offer.get("warnings") or []
+    if not isinstance(warnings, (list, tuple)) or any(
+        not isinstance(w, str) or w not in ADVISORY_WARNINGS[net] for w in warnings
+    ):
+        return "unsafe_warning"
+    if not valid_url(net, offer.get("source_url")):
+        return "invalid_url"
+    if offer.get("delivery_workdays") not in (0, 1, 2):
+        return "delivery_unconfigured" if offer.get("delivery_workdays") is None else "delivery_too_long"
+    return None
+
+
 def discover(cards, offers, learned):
     """Use existing candidate discovery and strict verifier, separately from
     the existing retail fallback; all eligible A1/MTS offers are considered.
@@ -259,7 +295,6 @@ def discover(cards, offers, learned):
     """
     from . import availability as av, comparison as cmp, pricing, catalog_lookup as cat
     from . import macbook, product_identity as identity, samsung_tablet, redmagic_astra
-    from .retail_stock import valid_url
     from .scan_performance import ModelPrefixIndex
     from .supplier_index import derive
 
@@ -314,12 +349,10 @@ def discover(cards, offers, learned):
     found = defaultdict(list)
     for offer in offers:
         stats["retail_rows"] += 1
-        net = str(offer.get("supplier_name") or "").strip().casefold()
-        if (net not in NETWORKS or offer.get("currency")!="BYN"
-            or not av.eligible_offer(offer) or offer.get("warnings")
-            or offer.get("delivery_workdays") not in (0,1,2)
-            or not valid_url(net,offer.get("source_url"))):
+        reason=ineligible_reason(offer)
+        if reason:
             stats["retail_ineligible"] += 1
+            stats[reason] += 1
             continue
         name=offer["original_name"]
         info=derive(name)

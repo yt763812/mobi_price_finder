@@ -49,15 +49,37 @@ def _settings(data):
 def _run(actor,own_ids,own_name,options):
     global _last_started
     try:
-        job,cards,offers,learned=ro.snapshot()
-        groups,stats=ro.discover(cards,offers,learned)
+        params=dict(options)
+        mode=params.pop("mode","review")
+        offset=params.pop("offset",0)
+        if mode=="catalog":
+            from . import retail_catalog_search as independent
+            job,offers,learned=independent.snapshot()
+            with _lock:
+                _state.update(stage="catalog",sources=job["sources"])
+            groups,stats=independent.resolve_batch(offers,learned,offset=offset)
+            exact_cards=None
+            scan_offset=0
+        else:
+            job,cards,offers,learned=ro.snapshot()
+            groups,stats=ro.discover(cards,offers,learned)
+            exact_cards=len(cards)
+            scan_offset=offset
         with _lock:
             _state.update(stage="market",matched_products=len(groups),job_id=job["id"])
-        rows=ro.scan(groups,own_ids,own_name=own_name,exchange_rate=job["exchange_rate"],limit=40,max_seconds=180,**options)
-        summary=dict(job_id=job["id"],exact_cards=len(cards),exchange_rate=job["exchange_rate"],rate_date=job["rate_date"],**stats,
+        rows=[]
+        if groups and job["exchange_rate"]:
+            rows=ro.scan(groups,own_ids,own_name=own_name,exchange_rate=job["exchange_rate"],
+                         limit=40,max_seconds=180,offset=scan_offset,**params)
+        summary=dict(job_id=job["id"],mode=mode,offset=offset,exact_cards=exact_cards,
+                     exchange_rate=job["exchange_rate"],rate_date=job["rate_date"],**stats,
                      results=dict(Counter(r["status"] for r in rows)))
+        if mode=="catalog":
+            summary.update(sources=job["sources"],rate_missing=not job["exchange_rate"])
+        log.info("Retail diagnostic completed mode=%s sources=%s eligible=%s matched=%s results=%s",
+                 mode,summary.get("sources",[]),summary.get("eligible_offers"),summary.get("matched_products"),summary["results"])
         with _lock:
-            _last_started=time.monotonic()+(270 if summary["results"].get("market_access_blocked") else 0)
+            _last_started=time.monotonic()+(270 if (summary["results"].get("market_access_blocked") or summary.get("catalog_access_blocked")) else 0)
             _state.update(state="completed",stage="done",rows=[r for r in rows if r["status"]!="not_checked"],summary=summary,
                           finished_at=_now(),expires=time.monotonic()+TTL)
     except Exception as exc:
@@ -65,7 +87,7 @@ def _run(actor,own_ids,own_name,options):
         with _lock:
             _last_started=time.monotonic()
             _state.update(state="failed",stage="error",
-                          error="Не удалось завершить диагностику. Проверь последнюю сверку и логи.",
+                          error="Не удалось завершить диагностику. Проверь источники и журнал сервиса.",
                           finished_at=_now(),expires=time.monotonic()+TTL)
 
 
@@ -97,6 +119,10 @@ def dispatch(path,data,uid,*,admin_store=None):
     if type(raw_offset) not in (int,str) or not str(raw_offset).isascii() or not str(raw_offset).isdigit() or len(str(raw_offset))>5 or int(raw_offset)>20000:
         raise ValueError("Некорректное смещение карточек.")
     options["offset"]=int(raw_offset)
+    mode=data.get("mode","catalog")
+    if mode not in ("catalog","review"):
+        raise ValueError("Неизвестный режим поиска.")
+    options["mode"]=mode
     own=[x.strip() for x in os.getenv("RETAIL_OWN_SHOP_IDS","").split(",") if x.strip()]
     own_name=os.getenv("RETAIL_OWN_SHOP_NAME","Mobistore").strip()
     if (not own and not own_name) or any(not x.isascii() or not x.isdigit() or int(x)<=0 for x in own):
