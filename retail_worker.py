@@ -116,4 +116,7 @@ if __name__=='__main__':
     server=Server(('::',8080),Handler)
     threading.Thread(target=scheduler,daemon=True).start()
     log.info('Retail worker ready; private port 8080')
+    if os.getenv('RETAIL_SOURCE_PROBE')=='1':
+        from retail_source_probe import run
+        threading.Thread(target=run, daemon=True).start()
     server.serve_forever()
