@@ -1,12 +1,11 @@
 """Small, explicitly scoped retail catalogue pilot, isolated from normal offers."""
-import hashlib
 import json
 import logging
 import re
 import threading
 import time
 from decimal import Decimal
-from urllib.parse import urljoin, urlsplit, parse_qs
+from urllib.parse import urljoin, urlsplit
 
 from retail_source_probe import Policy
 
@@ -28,8 +27,8 @@ SCOPES={'stox.by':'Первые 2 страницы: распродажа и 5 к
 LOCKS={host:threading.Lock() for host in HOSTS}
 POLICIES={}
 BLOCKED={}
-PRICE=re.compile(r'^([0-9][0-9\s\u00a0\u202f]*[.,][0-9]{2})(?:\s*(?:руб\.?|р\.|BYN))?$',re.I)
-TYPE=re.compile(r'^(?:беспроводные наушники|проводные наушники|наушники|гарнитура|смартфон|мобильный телефон|ноутбук|планшет|умные часы|смарт[- ]часы)\s+',re.I)
+PRICE=re.compile(r'^([0-9][0-9\s\u00a0\u202f]*[.,][0-9]{2})(?:\s*(?:руб\.?|р\.|BYN|ƃ))?$',re.I)
+TYPE=re.compile(r'^(?:беспроводные наушники|проводные наушники|наушники|гарнитура|смартфон|мобильный телефон|телефон|игровой ноутбук|ноутбук|планшет|умные часы|смарт[- ]часы)\s+',re.I)
 WARNINGS={'stox.by':[], 'www.amd.by':[]}
 
 def valid_product_url(net,url):
@@ -54,6 +53,20 @@ def days(text):
     low,high=m[0]
     return int(high or low) if int(high or low)<=30 else None
 
+def amd_days(text):
+    from datetime import date,datetime
+    from zoneinfo import ZoneInfo
+    months=('января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря')
+    matches=re.findall(r'Доставка в г\.\s*Минск\s+(\d{1,2})\s+('+'|'.join(months)+r')\b',text,re.I)
+    if len(set(matches))!=1:return None
+    d,m=matches[0]
+    today=datetime.now(ZoneInfo('Europe/Minsk')).date()
+    try:
+        dates=[date(y,months.index(m.lower())+1,int(d)) for y in (today.year,today.year+1)]
+        future=min((x-today).days for x in dates if x>=today)
+        return future if future<=30 else None
+    except (ValueError,TypeError):return None
+
 def parse_page(net,url,html,category):
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(html,'html.parser')
@@ -62,6 +75,7 @@ def parse_page(net,url,html,category):
     if not cards:raise ValueError('catalogue cards not found')
     rows={}
     recognized=0
+    conflicts=set()
     for card in cards:
         links=card.select('a[href]') if net=='stox.by' else card.select('.title a[href]')
         matches={}
@@ -78,12 +92,14 @@ def parse_page(net,url,html,category):
         if len(price_nodes)!=1:continue
         amount=price(price_nodes[0].get_text(' ',strip=True))
         text=' '.join(card.stripped_strings)
-        if not amount or not re.search(r'(?:руб\b|руб\.|\bBYN\b|\bр\.)',text,re.I):continue
+        if not amount or not (re.search(r'(?:руб\b|руб\.|\bBYN\b|\bр\.)',text,re.I) or (net=='www.amd.by' and 'ƃ' in text)):continue
         recognized+=1
         if not TYPE.match(name):continue
         if re.search(r'уценк|восстановлен|б/у|витринн|не комплект',name,re.I):continue
-        if u in rows and rows[u]['price']!=amount:raise ValueError('conflicting price')
-        rows[u]=dict(url=u,original_name=name,price=amount,delivery_workdays=days(text),category=category)
+        if u in conflicts:continue
+        if u in rows and rows[u]['price']!=amount:
+            conflicts.add(u);rows.pop(u,None);continue
+        rows[u]=dict(url=u,original_name=name,price=amount,delivery_workdays=amd_days(text) if net=='www.amd.by' else days(text),category=category)
     if recognized < max(1,len(cards)*0.7):
         raise ValueError(f'catalogue layout validation: recognized={recognized}/{len(cards)}')
     return rows, len(cards),recognized
@@ -161,12 +177,12 @@ def run_due():
         try:
             with _connect() as conn:
                 create_schema(conn)
-                current=conn.execute("""SELECT status,checked_at FROM retail_external_runs
+                current=conn.execute("""SELECT status,checked_at,detail FROM retail_external_runs
                     WHERE network=%s AND checked_at>now()-INTERVAL '12 hours'""",(net,)).fetchone()
-            if current:continue
+            if current and not (net=='www.amd.by' and current['detail']=='validation_or_network'):continue
             collect(net)
         except Exception as exc:
-            reason='access' if isinstance(exc,PermissionError) or getattr(exc,'code',None) in (403,429) else 'validation_or_network'
+            reason='access' if isinstance(exc,PermissionError) or getattr(exc,'code',None) in (403,429) else 'validation_or_network_v2'
             if reason=='access':BLOCKED[net]=time.monotonic()+3600
             log.warning('RETAIL_EXTERNAL_FAILED host=%s reason=%s detail=%s',net,reason,str(exc)[:160])
             try:record_failure(net,reason)

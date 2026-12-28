@@ -18,7 +18,7 @@ class ExternalPilotTests(unittest.TestCase):
             parse_page('stox.by','https://stox.by/catalogs/test','<div class="pcard"><a href="/product/test">Наушники A</a></div>','headphones')
 
     def test_amd_parser_not_stock_verified(self):
-        html='<div class="product-thumb"><div class="title"><a href="/naushniki-i-garnitury/test/">Наушники Huawei FreeBuds 6i белый</a></div><div class="new-price">109.00</div>руб.</div>'
+        html='<div class="product-thumb"><div class="title"><a href="/naushniki-i-garnitury/test/">Наушники Huawei FreeBuds 6i белый</a></div><div class="new-price">109.00 ƃ</div></div>'
         rows,_,_=parse_page('www.amd.by','https://www.amd.by/naushniki-i-garnitury/',html,'headphones')
         row=next(iter(rows.values()))
         self.assertIsNone(row['delivery_workdays'])

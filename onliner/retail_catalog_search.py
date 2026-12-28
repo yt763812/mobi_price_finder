@@ -137,6 +137,9 @@ def identity_fields(offer):
     kinds = set()
     cleaned = original
     for kind, prefix in PREFIXES.items():
+        if offer.get("external") is True:
+            if kind=="smartphone":prefix+=r"|телефон"
+            if kind=="laptop":prefix+=r"|игровой ноутбук"
         m = re.match(r"(?i)^(?:" + prefix + r")\s*[:\-]?\s+", original)
         if m:
             kinds.add(kind)
