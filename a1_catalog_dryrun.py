@@ -98,7 +98,13 @@ def _single_fetch(url, timeout):
         'User-Agent': 'Mozilla/5.0 (compatible; A1CatalogueAudit/1.0)',
         'Accept-Language': 'ru-RU,ru;q=0.9',
     })
-    with urlopen(request, timeout=timeout) as response:
+    opener = urlopen
+    if os.getenv('A1_POLICY_REQUIRED') == '1':
+        from retail_robots import UA, NoRedirect
+        from urllib.request import build_opener
+        request.add_header('User-Agent', UA)
+        opener = build_opener(NoRedirect()).open
+    with opener(request, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError('HTTP ' + str(response.status))
         if '/catalog/p/' in urlsplit(url).path and canonical_url(response.geturl()) != canonical_url(url):
@@ -119,6 +125,9 @@ def fetch(url, timeout=25, retries=2):
     retries = min(max(int(retries), 1), 2)
     last_error = None
     for attempt in range(1, retries + 1):
+        if os.getenv('A1_POLICY_REQUIRED') == '1':
+            from retail_robots import authorize
+            authorize(url)
         print(f'A1 FETCH attempt={attempt}/{retries} deadline={deadline}s url={url}', flush=True)
         try:
             proc = subprocess.run(
@@ -128,8 +137,14 @@ def fetch(url, timeout=25, retries=2):
             )
             if proc.returncode != 0:
                 details = proc.stderr.decode('utf-8', errors='replace').strip().splitlines()
+                if os.getenv('A1_POLICY_REQUIRED') == '1' and details and (details[-1].startswith('PermissionError:') or re.search(r'HTTP Error (403|429)\b', details[-1])):
+                    from retail_robots import block
+                    block()
+                    raise PermissionError('A1 access refused; collection stopped')
                 raise RuntimeError((details[-1] if details else 'child fetch failed')[:240])
             return proc.stdout.decode('utf-8', errors='replace')
+        except PermissionError:
+            raise
         except subprocess.TimeoutExpired:
             last_error = f'HTTP hard timeout after {deadline}s'
         except Exception as exc:
@@ -183,6 +198,8 @@ def reconcile_missing(section, path, items, pages, expected, timeout, pause, iss
         print(f'A1 {section}: reconcile page={page}/{pages} found={len(items)}', flush=True)
         try:
             parsed, choices = _page_choices(fetch(url, timeout))
+        except PermissionError:
+            raise
         except Exception as exc:
             failed_pages.append(page)
             warnings.append(f'Reconcile page {page} fetch failed: {type(exc).__name__}: {exc}')
@@ -272,6 +289,8 @@ def crawl(section, max_pages, timeout, pause):
                 time.sleep(max(pause, 0.3))
                 try:
                     alternative_parsed, alternative_choices = _page_choices(fetch(url, timeout))
+                except PermissionError:
+                    raise
                 except Exception as exc:
                     warnings.append(f'Page {page} reread {attempt + 1} failed: {type(exc).__name__}')
                     continue
@@ -384,5 +403,6 @@ if __name__ == '__main__':
             sys.exit(2)
     else:
         main()
+
 
 

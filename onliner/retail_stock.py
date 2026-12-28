@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import logging
+import os
 import time
 
 NETWORKS = frozenset(('shop.a1.by', 'shop.mts.by'))
@@ -66,6 +67,9 @@ def read_live(offer):
     url=offer.get('source_url')
     if not valid_url(net,url):return None
     if net=='shop.a1.by':
+        if os.getenv('RETAIL_WORKER_URL'):
+            from retail_worker_client import read_stock
+            return read_stock(offer)
         from a1_catalog_dryrun import fetch
         from retail_web import a1_detail
         return a1_detail(fetch(url,timeout=5,retries=1),offer)
@@ -134,3 +138,4 @@ def require_live(offer, pricing):
     current=check(offer)
     if not current.get('ok'):
         raise ValueError(current.get('reason') or UNKNOWN)
+

@@ -17,7 +17,7 @@ def transport_failure(exc):
     import re
     detail = str(exc).casefold()
     if isinstance(exc, PermissionError) or re.search(r'http(?: error)?\s+(?:403|429)\b', detail):
-        return 2, 'A1 не сохранён: сайт ограничил доступ (403/429)'
+        return 2, 'A1 не сохранён: доступ запрещён или политика сайта не подтверждена; старый прайс сохранён'
     if any(token in detail for token in ("remotedisconnected", "timed out",
             "hard timeout", "connection refused", "network is unreachable",
             "temporary failure in name resolution", "name or service not known")):
@@ -94,7 +94,11 @@ async def manual_command(update, context):
     await update.effective_message.reply_text('🔄 Запускаю A1: 7 категорий; результат пришлю сюда.')
     async def perform():
         try:
-            code,detail=await asyncio.to_thread(collect_and_save)
+            runner=collect_and_save
+            if os.getenv('RETAIL_WORKER_URL'):
+                from retail_worker_client import refresh
+                runner=refresh
+            code,detail=await asyncio.to_thread(runner)
             await context.bot.send_message(chat_id,detail[:3900])
         except Exception:
             log.exception('A1 manual update failure')
