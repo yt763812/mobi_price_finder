@@ -130,6 +130,8 @@ def collect(policy):
     urls = campaign_urls(policy.read(INDEX))
     rows = {}
     conflicts = set()
+    from retail_a1_promo_documents import Probe
+    docs = Probe()
     log.info('A1_PROMOTIONS_INDEX campaigns=%s', len(urls))
     for url in urls:
         try:
@@ -137,12 +139,18 @@ def collect(policy):
         except PermissionError:
             log.info('A1_PROMOTIONS_SKIP path=%s reason=robots', urlsplit(url).path)
             continue
-        found, status = parse_campaign(policy.read(url))
+        html = policy.read(url)
+        found, status = parse_campaign(html)
+        try:
+            docs.inspect(html, url)
+        except Exception as exc:
+            log.warning('A1_PROMO_PDF_PROBE_FAILED type=%s', type(exc).__name__)
         log.info('A1_PROMOTIONS_CAMPAIGN path=%s status=%s candidates=%s', urlsplit(url).path, status, len(found))
         for link, row in found.items():
             if link in rows and (rows[link]['price'] != row['price'] or rows[link]['original_name'] != row['original_name']):
                 conflicts.add(link)
             rows.setdefault(link, row)
+    docs.summary()
     return {link: row for link, row in rows.items() if link not in conflicts}
 
 
