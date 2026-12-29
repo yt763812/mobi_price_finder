@@ -4,11 +4,12 @@ Never traverse catalogue pagination or follow product links. Conditional offers
 are excluded; remaining prices are only candidates, not verified stock.
 """
 import logging
+from collections import Counter
 import re
 from decimal import Decimal
 from urllib.parse import urljoin, urlsplit
 
-from a1_catalog_dryrun import BASE, _page_choices, parse_advertised_price
+from a1_catalog_dryrun import BASE, parse_advertised_price
 from onliner.retail_stock import valid_url
 
 log = logging.getLogger(__name__)
@@ -16,7 +17,7 @@ INDEX = BASE + '/promotions'
 MAX_CAMPAIGNS = 12
 DATE = re.compile(r'\b\d{2}\.\d{2}\.\d{4}\b')
 CONDITIONAL = re.compile(r'промокод|при покупке|при подключении|только для|для клиентов|для абонентов|с тарифом|по тарифу|trade.in|трейд.ин|в обмен', re.I)
-BAD = re.compile(r'уценк|восстановлен|б/у|витринн|не в наличии|нет в наличии|только в магазине', re.I)
+BAD = re.compile(r'уценк|восстановлен|б/у|витринн|не в наличии|нет в наличии|только в магазине|только в магазинах|недоступен для заказа|нет в продаже|отсутствует в наличии', re.I)
 TYPES = [(r'Смартфон\s+', 'smartphones'), (r'Планшет\s+', 'tablets'),
          (r'Ноутбук\s+', 'laptops'), (r'(?:Умные часы|Смарт[- ]часы|Фитнес[- ]браслет)\s+', 'watches'),
          (r'(?:Беспроводные наушники|Проводные наушники|Наушники|Гарнитура)\s+', 'headphones')]
@@ -42,32 +43,85 @@ def campaign_urls(html):
     return found[:MAX_CAMPAIGNS]
 
 
+def _field(card, key):
+    nodes = card.select(f'[data-qa="{key}"]')
+    return nodes[0].get_text(' ', strip=True) if len(nodes) == 1 else None
+
+
+def _full_price(text):
+    if not text:
+        return None
+    # Do not accept a monthly instalment or more than one price in either field.
+    amount, prices, _ = parse_advertised_price(text)
+    if len(prices) != 1 or not amount or not Decimal('0') < amount < Decimal('100000'):
+        return None
+    if not re.fullmatch(r'[\d\s\u00a0\u202f]+[,.]\d{2}\s*(?:руб\.?|BYN)', text, re.I):
+        return None
+    return amount
+
+
 def parse_campaign(html):
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, 'html.parser')
-    # Campaign terms can apply to all its products. Err on the conservative side.
-    if not soup.select_one('h1') or CONDITIONAL.search(' '.join(soup.stripped_strings)):
-        return {}, 'conditional_or_unknown'
-    page, choices = _page_choices(html)
+    main = soup.select_one('main')
+    if not main or not main.select_one('h1'):
+        log.info('A1_PROMOTIONS_PARSE reason=article_missing')
+        return {}, 'article_missing'
+    # The global footer contains a permanent Trade-in link. Ignore page chrome,
+    # but preserve the article's actual conditions and keep mixed campaigns
+    # conservative until separate unconditional terms can be established.
+    article = BeautifulSoup(str(main), 'html.parser')
+    for node in article.select('[data-qa="product-card"], header, footer, nav, script, style'):
+        node.decompose()
+    terms = ' '.join(article.stripped_strings)
+    condition = CONDITIONAL.search(terms)
+    cards = main.select('[data-qa="product-card"]')
+    if condition:
+        log.info('A1_PROMOTIONS_PARSE cards=%s reason=campaign_condition marker=%s', len(cards), condition.group(0))
+        return {}, 'campaign_condition'
+    if not cards:
+        log.info('A1_PROMOTIONS_PARSE reason=product_cards_missing links=%s', len(main.select('a[href*="/catalog/p/"]')))
+        return {}, 'product_cards_missing'
     rows = {}
-    for url, card in choices.items():
-        if not valid_url('shop.a1.by', url) or url in page.offline_urls or BAD.search(card) or CONDITIONAL.search(card):
+    conflicts = set()
+    rejected = Counter()
+    for card in cards:
+        # Only the actual product tile, not a marketing text link or prices
+        # from a neighbouring tile. Never follow these links in the collector.
+        urls = {urljoin(BASE, a.get('href', '')) for a in card.select('a[href]')}
+        urls = {u for u in urls if valid_url('shop.a1.by', u) and urlsplit(u).netloc == 'shop.a1.by'}
+        if len(urls) != 1:
+            rejected['ambiguous_url'] += 1
             continue
-        kind, match = None, None
-        for regex, value in TYPES:
-            match = re.search(regex, card, re.I)
-            if match:
-                kind = value
-                break
+        url = next(iter(urls))
+        text = ' '.join(card.stripped_strings)
+        labels = ' '.join(str(n.get(k, '')) for n in card.select('[alt], [title], [aria-label]') for k in ('alt', 'title', 'aria-label'))
+        if BAD.search(text+' '+labels) or CONDITIONAL.search(text+' '+labels):
+            rejected['card_condition_or_unavailable'] += 1
+            continue
+        name = _field(card, 'product-title')
+        if not name or len(name) > 300:
+            rejected['missing_title'] += 1
+            continue
+        kind = next((value for regex, value in TYPES if re.match(regex, name, re.I)), None)
         if not kind:
+            rejected['unsupported_category'] += 1
             continue
-        name = card[match.start():].strip()
-        amount, prices, flags = parse_advertised_price(card[:match.start()])
-        if (len(prices) != 2 or not amount or not Decimal('0') < amount < prices[0] < Decimal('100000')
-                or len(name) > 300 or BAD.search(name)):
+        old = _full_price(_field(card, 'price-old'))
+        amount = _full_price(_field(card, 'price-current'))
+        if not old or not amount or amount >= old:
+            rejected['no_explicit_discount'] += 1
             continue
-        rows[url] = dict(url=url, original_name=name, price=amount, category=kind,
-                         delivery_workdays=None)
+        row = dict(url=url, original_name=name, price=amount, old_price=old,
+                   discount_pct=((old-amount)*100/old).quantize(Decimal('0.1')),
+                   category=kind, delivery_workdays=None)
+        if url in rows and (rows[url]['price'] != amount or rows[url]['original_name'] != name):
+            conflicts.add(url)
+        rows.setdefault(url, row)
+    rows = {url: row for url, row in rows.items() if url not in conflicts}
+    log.info('A1_PROMOTIONS_PARSE cards=%s candidates=%s conflicts=%s rejected=%s', len(cards), len(rows), len(conflicts), dict(rejected))
+    for row in sorted(rows.values(), key=lambda row: row['discount_pct'], reverse=True)[:5]:
+        log.info('A1_PROMOTIONS_DISCOUNT name=%s old=%s current=%s pct=%s', row['original_name'], row['old_price'], row['price'], row['discount_pct'])
     return rows, 'ok' if rows else 'no_supported_discount_cards'
 
 
