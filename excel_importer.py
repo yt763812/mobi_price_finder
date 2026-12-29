@@ -77,8 +77,25 @@ def vat_columns(labels):
 
 def _vat_mapping(ws):
     """Recognize flat and grouped retail headers before legacy price selection."""
-    top = list(ws.iter_rows(min_row=1, max_row=min(ws.max_row or 1, 25), values_only=True))
+    top = list(ws.iter_rows(min_row=1, max_row=min(ws.max_row or 25, 25), values_only=True))
     for i, row in enumerate(top):
+        # Supplier assortment exports may label the actual purchase price as
+        # 'ОПТ ЦЕНА С НДС', alongside a separate recommended retail price.
+        # Recognize this explicit pair; do not reinterpret generic dual-price lists.
+        assortment = _indices(row, ('ассортимент',))
+        purchase = _indices(row, ('опт цена с ндс',))
+        if assortment and purchase:
+            if len(assortment) != 1 or len(purchase) != 1:
+                return {'status': 'unknown'}
+            def first(aliases):
+                found = _indices(row, aliases)
+                return found[0] if len(found) == 1 else None
+            return {'status': 'ok', 'header_row': i + 1,
+                    'price_header': _clean(row[purchase[0]]),
+                    'mapping': {'name': assortment[0], 'price': purchase[0],
+                                'tax_status': 'with_vat', 'brand': first(BRAND_HEADERS),
+                                'category': first(CATEGORY_HEADERS), 'color': first(COLOR_HEADERS),
+                                'region': first(REGION_HEADERS)}}
         names = _indices(row, NAME_HEADERS)
         if not names:
             continue
@@ -454,8 +471,8 @@ def sheet_columns(data, sheet_name, max_columns=40):
     wb = _open_price_book(data)
     try:
         ws = wb[sheet_name]
-        width = min(ws.max_column or 0, max_columns)
-        head = list(ws.iter_rows(min_row=1, max_row=min(ws.max_row or 1, 12), values_only=True))
+        head = list(ws.iter_rows(min_row=1, max_row=min(ws.max_row or 12, 12), values_only=True))
+        width = min(ws.max_column or max(map(len, head), default=0), max_columns)
         columns = []
         for idx in range(width):
             snippets = []
@@ -513,7 +530,7 @@ def sheet_fingerprint(data, sheet_name, header_row, mapping):
         ws = wb[sheet_name]
         if header_row:
             row = next(ws.iter_rows(min_row=header_row, max_row=header_row, values_only=True), ())
-            return {'width': ws.max_column, 'headers': [_header(x) for x in row[:40]]}
+            return {'width': ws.max_column or len(row), 'headers': [_header(x) for x in row[:40]]}
         # Headerless profile: column alignment cannot be verified by headers;
         # later inspect_mapping validates that name and price still hold real data.
         return {'width': ws.max_column, 'headers': []}
