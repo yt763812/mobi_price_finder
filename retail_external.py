@@ -25,7 +25,7 @@ PATHS={
 }
 SCOPES={'stox.by':'Первые 2 страницы: распродажа и 5 категорий техники',
         'www.amd.by':'Первые 2 страницы каталога наушников',
-        'shop.a1.by':'А1: только разрешённые первые страницы 7 категорий',
+        'shop.a1.by':'А1: первые страницы 7 категорий; пилот акций при разрешённом доступе',
         'shop.mts.by':'МТС: официальный прайс, загруженный владельцем'}
 LOCKS={host:threading.Lock() for host in HOSTS}
 POLICIES={}
@@ -158,6 +158,8 @@ def collect(net):
         if net=='shop.a1.by':
             from retail_a1_partial import collect as collect_a1
             rows=collect_a1(policy)
+            from retail_a1_promotions import merge_into_baseline
+            rows=merge_into_baseline(rows,policy)
             import_scope(net,rows)
             log.info('RETAIL_EXTERNAL_SAVED host=%s rows=%s',net,len(rows))
             return len(rows)

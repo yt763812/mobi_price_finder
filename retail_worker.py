@@ -32,7 +32,7 @@ def start(slot=None):
                         from retail_external import collect,record_failure
                         try:
                             count=collect('shop.a1.by')
-                            code,detail=0,f'А1: {count} цен из разрешённых первых страниц. Полный прайс не изменён.'
+                            code,detail=0,f'А1: {count} цен из разрешённых страниц и доступных акций. Полный прайс не изменён.'
                         except Exception as exc:
                             record_failure('shop.a1.by','access' if isinstance(exc,PermissionError) else 'validation_or_network')
                             raise
