@@ -39,7 +39,17 @@ function showSources(sources,summary={}){
 function render(result){
   let active=result.state==="running"||result.state==="busy";
   $("run").disabled=active;
-  if(active){if(result.sources)showSources(result.sources);status(result.stage==="market"?"Проверка рынка и наличия…":result.stage==="catalog"?"Поиск точных карточек Onlíner…":"Чтение прайсов…");if(!timer)timer=setInterval(poll,2500);return}
+  if(active){
+    $("report").hidden=true;
+    if(result.sources)showSources(result.sources);
+    const p=result.progress, bar=$("progress");
+    bar.hidden=!p||!p.total;
+    if(p?.total){bar.max=p.total;bar.value=p.done}
+    const label=result.stage==="market"?"Проверка рынка и наличия":result.stage==="catalog"?"Поиск точных карточек Onlíner":"Чтение прайсов";
+    status(label+(p?.total?" — "+p.done+" из "+p.total:"…"));
+    if(!timer)timer=setInterval(poll,2500);return
+  }
+  $("progress").hidden=true;
   if(timer){clearInterval(timer);timer=null}
   if(result.state==="failed"){if(result.sources)showSources(result.sources);status(result.error);return}
   if(result.state!=="completed"){status("Готов к запуску.");return}
@@ -48,15 +58,22 @@ function render(result){
   if(summary.mode==="catalog" && (summary.retail_rows||0)===0)status("Нет свежих цен. Поиск рынка не выполнялся.");
   else if(summary.rate_missing)status("Нет актуального курса БСБ. Расчёт рынка не выполнялся.");
   else if(summary.catalog_access_blocked)status("Каталог ограничил доступ. Не повторяй запрос сразу.");
+  else if(summary.partial)status("Проверка неполная: лимит времени, доступ к API или ошибки. Отчёт содержит только полученные результаты.");
   else status("Диагностика завершена. Отчёт не изменяет цены Onlíner.");
   $("report").hidden=false;
   $("matched").textContent=result.summary.matched_products;
   $("deals").textContent=result.summary.results.opportunity||0;
-  let all=result.summary.matched_products,unchecked=result.summary.results.not_checked||0;
+  let all=summary.matched_products,checked=summary.market_attempted??0;
   $("coverage").textContent=summary.mode==="catalog"?
-    "Свежих строк: "+(summary.retail_rows||0)+" · подходящих для поиска: "+(summary.eligible_offers||0)+" · обработано в этой группе: "+(summary.catalog_attempted||0)+" из "+(summary.batch_offers||0)+" · рынок проверяется только для точных совпадений.":
-    "Сверка №"+summary.job_id+" · проверка рынка начата для "+(all-unchecked)+" из "+all+" совпавших товаров. Полные и неполные ответы разделены.";
+    "Свежих строк: "+(summary.retail_rows||0)+" · подходящих: "+(summary.eligible_offers||0)+" · проверено по каталогу: "+(summary.catalog_attempted||0)+" из "+(summary.batch_offers||0)+" · рынок: "+checked+" из "+all+" точных совпадений.":
+    "Сверка №"+summary.job_id+" · проверка рынка: "+checked+" из "+all+" совпавших товаров.";
   if(summary.results.stock_unverified>0)$("coverage").textContent+=" · потенциально выгодных (наличие/срок требуют проверки): "+summary.results.stock_unverified;
+  const rejected=summary.rejected_examples||[];
+  $("rejected").hidden=!rejected.length;
+  $("rejected-items").replaceChildren(...rejected.map(r=>{
+    const item=el("article",undefined,"item");
+    item.append(el("div",r.name,"name"),el("p",reasonLabels[r.reason]||r.reason,"muted"));return item
+  }));
   items();
 }
 function items(){
@@ -83,9 +100,9 @@ function items(){
 }
 async function poll(){if(inFlight)return;inFlight=true;try{render(await request("status"))}catch(e){status(e.message);if(timer){clearInterval(timer);timer=null}$("run").disabled=false}finally{inFlight=false}}
 $("run").addEventListener("click",async()=>{
-  for(const id of ["halva","delivery","undercut","offset"]){const n=$(id);if(!n.value||!n.checkValidity()){n.reportValidity();return}}
+  for(const id of ["halva","delivery","undercut"]){const n=$(id);if(!n.value||!n.checkValidity()){n.reportValidity();return}}
   $("run").disabled=true;
-  const data={halva:$("halva").value,delivery:$("delivery").value,undercut:$("undercut").value,offset:$("offset").value,mode:$("mode").value,source:$("source").value};
+  const data={halva:$("halva").value,delivery:$("delivery").value,undercut:$("undercut").value,offset:0,mode:$("mode").value,source:$("source").value};
   try{render(await request("run",data))}catch(e){status(e.message);$("run").disabled=false}
 });
 $("filter").addEventListener("change",items);

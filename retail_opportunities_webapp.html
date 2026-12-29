@@ -22,11 +22,12 @@
 <label>Доставка, BYN<input id="delivery" type="number" min="0" step="0.01" value="0"></label>
 <label>Ниже рынка на, BYN<input id="undercut" type="number" min="0.01" step="0.01" value="1"></label>
 <label>Магазин<select id="source"><option value="all">Все магазины</option><option value="shop.a1.by">А1</option><option value="shop.mts.by">МТС</option><option value="stox.by">Stox</option><option value="www.amd.by">AMD</option></select></label>
-<label>Пропустить позиций<input id="offset" type="number" min="0" max="20000" step="1" value="0"></label>
+
 </div>
-<p class="muted" style="margin-top:12px">Тариф Onlíner, эквайринг и шкала наценки берутся из действующей формулы бота. Закупочная цена магазина уже с НДС. Прибыль показывается до расчёта налогов. До 40 подходящих позиций за запуск; меняй смещение для следующей группы. Непроверенные позиции не считаются выгодными.</p>
+<p class="muted" style="margin-top:12px">Тариф Onlíner, эквайринг и шкала наценки берутся из действующей формулы бота. Закупочная цена магазина уже с НДС. Прибыль показывается до расчёта налогов. Все подходящие позиции проверяются в фоне за один запуск. При ограничении API или времени отчёт показывает неполное покрытие. Непроверенные позиции не считаются выгодными.</p>
 <button class="primary" id="run">Найти предложения</button>
 <p id="status" role="status" class="muted" style="margin-top:8px"></p>
+<progress id="progress" max="1" value="0" style="width:100%;accent-color:var(--accent)" hidden></progress>
 </section>
 <section class="panel" id="sources" hidden>
 <h2>Состояние источников</h2>
@@ -38,5 +39,6 @@
 <p class="muted" id="coverage"></p>
 <div class="actions"><select id="filter" aria-label="Фильтр"><option value="opportunity">Выгодные</option><option value="potential">Потенциально выгодные</option><option value="all">Все результаты</option></select><button id="export" class="secondary">CSV</button></div>
 <div id="items"></div>
+<details id="rejected" hidden><summary>Почему не найдены совпадения (до 100 примеров)</summary><div id="rejected-items"></div></details>
 </section>
 </main></body></html>

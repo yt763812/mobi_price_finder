@@ -51,3 +51,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(web._state["summary"]["results"],{"opportunity":1})
         self.assertEqual(web._state["summary"]["job_id"],123)
         self.assertEqual(web._state["state"],"completed")
+
+
+    @patch("onliner.retail_catalog_search.resolve_batch")
+    @patch("onliner.retail_catalog_search.snapshot")
+    @patch("onliner.retail_opportunities_webapp.ro.scan")
+    def test_full_scan_and_partial_report(self,scan,snapshot,resolve):
+        snapshot.return_value=({"id":None,"sources":[],"exchange_rate":"3.1","rate_date":"2026-12-29"},[{}]*125,{})
+        groups={str(i):[({}, {})] for i in range(1,56)}
+        resolve.return_value=(groups,{"matched_products":55,"batch_offers":125,"catalog_attempted":125})
+        scan.return_value=[{"status":"market_error"}]*3+[{"status":"not_checked"}]*52
+        web._state.update(state="running",owner=1)
+        web._run(1,["777"],"Mobistore",{"mode":"catalog","halva":"3.5","offset":0})
+        self.assertGreater(resolve.call_args.kwargs["limit"],40)
+        self.assertGreater(scan.call_args.kwargs["limit"],40)
+        summary=web._state["summary"]
+        self.assertTrue(summary["partial"])
+        self.assertEqual(summary["market_attempted"],3)
+        self.assertEqual(summary["market_unchecked"],52)
+        self.assertEqual(len(web._state["rows"]),3)

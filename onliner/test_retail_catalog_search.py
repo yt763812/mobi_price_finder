@@ -54,6 +54,26 @@ class IndependentRetailTests(unittest.TestCase):
         self.assertEqual(independent.identity_fields(dict(offer(name="Huawei FreeBuds 6i белый"),web_category="headphones"))[0],"Наушники")
         self.assertEqual(independent.identity_fields(dict(offer(shop="shop.mts.by",name="Huawei FreeBuds 6i белый"),source_url="https://shop.mts.by/gadgets/headphones/test/"))[0],"Наушники")
 
+    def test_retail_extended_color_and_phone_category(self):
+        for name,color in (("Смартфон Samsung Galaxy A56 8/256GB серый","серый"),
+                           ("Смартфон Samsung Galaxy A56 (серый) 8/256GB","серый")):
+            fields=independent.identity_fields(dict(offer(name=name),web_category="smartphones",external=True))
+            self.assertEqual(fields,("Мобильные телефоны","Samsung Galaxy A56 8GB/256GB",color))
+        for name in ("Наушники Huawei FreeBuds 6i белый черный","Наушники Huawei FreeBuds 6i"):
+            self.assertIsNone(independent.identity_fields(dict(offer(name=name),external=True)))
+        self.assertEqual(independent.identity_fields(dict(offer(name="Ноутбук Lenovo IdeaPad 5 серый"),external=True,web_category="laptops")),
+                         ("Ноутбуки","Lenovo IdeaPad 5","серый"))
+
+    def test_full_snapshot_beyond_40_and_progress(self):
+        directory=Directory()
+        progress=[]
+        rows=[offer(i) for i in range(125)]
+        groups,stats=independent.resolve_batch(rows,{},limit=20000,catalog=directory,progress=lambda s,m:progress.append((s,m)))
+        self.assertEqual(stats["catalog_attempted"],125)
+        self.assertEqual(len(groups["123"]),125)
+        self.assertEqual(progress[-1][0]["catalog_attempted"],125)
+        self.assertEqual(stats["rejected_examples"],[])
+
     def test_second_check_rejects_mismatched_title(self):
         fake=MagicMock()
         fake.resolve.return_value=dict(status="exact",section_id="131",product_id="123",manufacturer_name="Huawei",title="FreeBuds 6 (белый)")

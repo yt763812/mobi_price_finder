@@ -410,7 +410,7 @@ def discover(cards, offers, learned):
 
 def scan(groups, own_ids, *, exchange_rate, limit=40, offset=0, max_seconds=180, halva=0,
          delivery=0, undercut=1, own_name=None, session_factory=None, market=None,
-         stock_check=None):
+         stock_check=None, progress=None):
     """One bounded pilot, no retry after 403/429 or repeated errors.
     Report every matched card; unknown/incomplete results never become deals.
     """
@@ -447,6 +447,7 @@ def scan(groups, own_ids, *, exchange_rate, limit=40, offset=0, max_seconds=180,
                 rows.append(base)
                 continue
             checked+=1
+            if progress and (checked==1 or checked%5==0):progress(checked-1,len(groups))
             try:
                 result=market(session,l,own_ids,deadline)
                 errors=0
@@ -491,6 +492,7 @@ def scan(groups, own_ids, *, exchange_rate, limit=40, offset=0, max_seconds=180,
             if row is base:
                 row=dict(base,status="stock_not_checked")
             rows.append(row)
+    if progress:progress(checked,len(groups))
     return sorted(rows,key=lambda r:(r["status"]!="opportunity",
                   -D(r.get("profit_before_tax","0")),int(r["product_id"])))
 

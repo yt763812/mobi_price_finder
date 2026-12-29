@@ -17,14 +17,14 @@ log = logging.getLogger(__name__)
 NETWORKS = ro.NETWORKS
 PAGE_SIZE = 40
 LABELS = {
-    "smartphone": "Смартфоны", "tablet": "Планшеты", "watch": "Умные часы",
+    "smartphone": "Мобильные телефоны", "tablet": "Планшеты", "watch": "Умные часы",
     "headphones": "Наушники", "laptop": "Ноутбуки",
 }
 PREFIXES = {
     "smartphone": r"смартфон|smartphone|мобильный телефон|mobile phone",
-    "tablet": r"планшет|tablet",
-    "watch": r"умные часы|смарт[- ]часы|smart[- ]?watch",
-    "headphones": r"беспроводные наушники|проводные наушники|наушники|гарнитура|headphones",
+    "tablet": r"планшетный компьютер|планшет|tablet",
+    "watch": r"умные часы|смарт[- ]часы|smart[- ]?watch|фитнес[- ]браслет|fitness tracker",
+    "headphones": r"беспроводные наушники|проводные наушники|наушники|гарнитура|wireless headphones|headphones|earbuds|headset",
     "laptop": r"ноутбук|laptop|notebook",
 }
 CATEGORY_KEYS = {
@@ -131,7 +131,9 @@ def snapshot(connect=None):
 def identity_fields(offer):
     """Use explicit category evidence and a literal known color suffix only."""
     from . import product_identity as identity
-    from product_parser import parse_product, COLORS
+    from product_parser import parse_product
+    from .learning import supplier_color
+    from .comparison import nrm
     original = str(offer.get("original_name") or "").strip()
     if not original:
         return None
@@ -167,43 +169,68 @@ def identity_fields(offer):
         # Keep the original unchanged for verification; remove only known
         # explicit neutral regional suffix from the catalogue lookup string.
         cleaned=re.sub(r",\s*международная версия\)$",")",cleaned,flags=re.I)
-    suffixes = [variant for color, variants in COLORS if color == p.get("color") for variant in variants]
-    if p.get("color") == "moonstone":
-        suffixes = ["moonstone","moon stone","лунный камень"]
-    for color in sorted(suffixes,key=len,reverse=True):
-        # ё/е variants are only normalized for the literal suffix comparison.
-        pat = re.escape(color).replace("е","[её]")
-        m = re.search(r"(?i)[\s,(]+"+pat+r"\)?\s*$",cleaned)
-        if m:
-            model = identity.normalize_device_name(cleaned[:m.start()].strip(),kind)
-            if kind=="smartphone" and model.lower().startswith("iphone "):
-                model="Apple "+model
-            return LABELS[kind], model, color
-    return None
+    # Use existing literal color dictionary (including gray/red/beige and
+    # established factory shades), never a fuzzy or inferred color.
+    color = supplier_color(cleaned)
+    if not color:
+        return None
+    pattern = r"(?<!\w)" + r"[\s–—-]+".join(re.escape(x).replace("е","[её]") for x in color.split()) + r"(?!\w)"
+    hits=list(re.finditer(pattern,cleaned,re.I))
+    if len(hits)!=1:
+        return None
+    hit=hits[0]
+    # Remove only the observed color; preserve other specs, including
+    # memory, radio, manufacturer codes, suffixes and editions.
+    if hit.start()==0:
+        return None
+    before=cleaned[:hit.start()].rstrip()
+    after=cleaned[hit.end():].lstrip()
+    if before.endswith("(") and after.startswith(")"):
+        before=before[:-1].rstrip()
+        after=after[1:].lstrip()
+    elif before.endswith(",") and (not after or after.startswith(")")):
+        before=before[:-1].rstrip()
+    if not after and before.endswith("("):
+        return None
+    model=identity.normalize_device_name((before+" "+after).strip(" ,;"),kind)
+    if kind=="smartphone" and model.lower().startswith("iphone "):
+        model="Apple "+model
+    if len(nrm(model).split())<2:
+        return None
+    return LABELS[kind], model, color
 
 
-def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, max_seconds=100):
-    """Resolve at most one slice of eligible retail rows. Never label partial results exact."""
+def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, max_seconds=100, progress=None):
+    """Resolve a bounded slice or whole snapshot in one cached directory session."""
     from . import catalog_lookup as cat, pricing
     stats = Counter(retail_rows=len(offers))
     candidates = []
+    rejected = []
+    def reject(offer, reason):
+        if len(rejected)<100:
+            rejected.append({"name":str(offer.get("original_name") or "")[:300],"supplier":offer.get("supplier_name"),"reason":reason})
+    def update():
+        if progress:progress(dict(stats),len(groups))
     for offer in offers:
         reason = ro.ineligible_reason(offer)
         if reason:
             stats[reason]+=1
             stats["retail_ineligible"]+=1
+            reject(offer,reason)
             continue
         fields = identity_fields(offer)
         if not fields:
             stats["identity_unparsed"]+=1
+            reject(offer,"identity_unparsed")
             continue
         candidates.append((offer, fields))
     stats["eligible_offers"]=len(candidates)
     batch=candidates[offset:offset+limit]
     stats["batch_offers"]=len(batch)
     groups=defaultdict(list)
+    update()
     if not batch:
-        return groups, dict(stats,matched_products=0,matched_offers=0)
+        return groups, dict(stats,matched_products=0,matched_offers=0,rejected_examples=rejected)
     deadline=time.monotonic()+max_seconds
 
     def work(directory):
@@ -212,10 +239,13 @@ def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, m
                 stats["catalog_timeout"]+=1
                 break
             stats["catalog_attempted"]+=1
+            if stats["catalog_attempted"]%5==1:update()
             result=directory.resolve(category,model,color)
             status=result.get("status")
             if status!="exact":
-                stats["catalog_"+str(status or "unknown")]+=1
+                reason="catalog_"+str(status or "unknown")
+                stats[reason]+=1
+                reject(offer,reason)
                 continue
             pid=str(result.get("product_id") or "")
             if not pid.isascii() or not pid.isdigit() or int(pid)<=0 or not result.get("title") or str(result.get("section_id")) not in {str(x) for x in pricing.TARIFFS}:
@@ -223,8 +253,21 @@ def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, m
                 continue
             official_model,official_color=cat.catalog_name(result.get("manufacturer_name") or "",result["title"])
             # Independent verification against the actual directory title, not a self-match.
-            if not official_color or pricing.offer_mismatch(offer,official_model,official_color,category,result,learned=learned) is not None:
+            # For external titles strip only the already validated leading type,
+            # e.g. "Ноутбук". The original offer remains intact for live checks.
+            checked=offer
+            if offer.get("external") is True:
+                from .comparison import category as category_kind
+                kind=category_kind({"cat":category})
+                prefix=PREFIXES[kind]
+                if kind=="smartphone":prefix+=r"|телефон"
+                if kind=="laptop":prefix+=r"|игровой ноутбук"
+                name=re.sub(r"(?i)^(?:"+prefix+r")\s*[:\-]?\s+","",offer["original_name"])
+                checked=dict(offer,original_name=name)
+            mismatch=pricing.offer_mismatch(checked,official_model,official_color,category,result,learned=learned) if official_color else "цвет каталога отсутствует"
+            if mismatch is not None:
                 stats["variant_rejected"]+=1
+                reject(offer,"variant_rejected: "+str(mismatch))
                 continue
             card=dict(id=offer["id"],category=category,model=official_model,color=official_color,catalog_lookup=result)
             groups[pid].append((card,offer))
@@ -264,4 +307,5 @@ def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, m
         log.warning("Independent retailer catalog lookup stopped: %s",type(exc).__name__)
     stats["matched_products"]=len(groups)
     stats["matched_offers"]=sum(map(len,groups.values()))
-    return groups,dict(stats)
+    update()
+    return groups,dict(stats,rejected_examples=rejected)

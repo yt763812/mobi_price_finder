@@ -1,6 +1,6 @@
 """Opt-in administrative, read-only pilot dashboard.
 
-Only starts a manually requested bounded diagnostic. No writes to PostgreSQL,
+Starts a manually requested full-snapshot bounded diagnostic. No writes to PostgreSQL,
 no publication or queue changes. Results live in memory until restart.
 """
 from collections import Counter
@@ -17,6 +17,9 @@ _lock=threading.Lock()
 _state={"state":"idle"}
 _last_started=0.0
 TTL=1800
+CATALOG_BUDGET=900
+MARKET_BUDGET=1800
+MAX_ROWS=20000
 COOLDOWN=30
 
 
@@ -53,13 +56,19 @@ def _run(actor,own_ids,own_name,options):
         mode=params.pop("mode","review")
         offset=params.pop("offset",0)
         source=params.pop("source","all")
+        def catalog_progress(stats,matched):
+            with _lock:
+                _state.update(progress=dict(stage="catalog",done=stats.get("catalog_attempted",0),total=stats.get("batch_offers",0)),matched_products=matched)
+        def market_progress(done,total):
+            with _lock:
+                _state.update(progress=dict(stage="market",done=done,total=total))
         if mode=="catalog":
             from . import retail_catalog_search as independent
             job,offers,learned=independent.snapshot()
             with _lock:
                 _state.update(stage="catalog",sources=job["sources"])
             if source!="all":offers=[o for o in offers if o["supplier_name"].strip().casefold()==source]
-            groups,stats=independent.resolve_batch(offers,learned,offset=offset)
+            groups,stats=independent.resolve_batch(offers,learned,offset=offset,limit=MAX_ROWS,max_seconds=CATALOG_BUDGET,progress=catalog_progress)
             exact_cards=None
             scan_offset=0
         else:
@@ -68,16 +77,23 @@ def _run(actor,own_ids,own_name,options):
             exact_cards=len(cards)
             scan_offset=offset
         with _lock:
-            _state.update(stage="market",matched_products=len(groups),job_id=job["id"])
+            _state.update(stage="market",matched_products=len(groups),job_id=job["id"],progress=dict(stage="market",done=0,total=len(groups)))
         rows=[]
         if groups and job["exchange_rate"]:
             rows=ro.scan(groups,own_ids,own_name=own_name,exchange_rate=job["exchange_rate"],
-                         limit=40,max_seconds=180,offset=scan_offset,**params)
+                         limit=MAX_ROWS,max_seconds=MARKET_BUDGET,offset=scan_offset,progress=market_progress,**params)
         summary=dict(job_id=job["id"],mode=mode,offset=offset,source=source,exact_cards=exact_cards,
                      exchange_rate=job["exchange_rate"],rate_date=job["rate_date"],**stats,
                      results=dict(Counter(r["status"] for r in rows)))
+        summary["market_total"]=len(groups)
+        summary["market_attempted"]=sum(r["status"]!="not_checked" for r in rows)
+        summary["market_unchecked"]=max(0,len(groups)-summary["market_attempted"])
         if mode=="catalog":
             summary.update(sources=job["sources"],rate_missing=not job["exchange_rate"])
+            summary["catalog_unchecked"]=max(0,stats.get("batch_offers",0)-stats.get("catalog_attempted",0))
+        summary["partial"]=bool(summary.get("catalog_unchecked") or summary.get("catalog_access_blocked") or
+                                summary.get("catalog_error") or summary.get("catalog_timeout") or
+                                summary["market_unchecked"] or summary["results"].get("market_access_blocked"))
         log.info("Retail diagnostic completed mode=%s sources=%s eligible=%s matched=%s results=%s",
                  mode,summary.get("sources",[]),summary.get("eligible_offers"),summary.get("matched_products"),summary["results"])
         with _lock:
