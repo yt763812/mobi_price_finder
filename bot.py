@@ -25,6 +25,7 @@ import a1_bot_integration
 from onliner import telegram_ui as onliner_ui
 from onliner import store as onliner_store
 import catalog_ui
+import bot_menu
 from database import (
     add_supplier, get_supplier, get_supplier_offers, get_offers, search_offers, init_db, list_suppliers,
     save_price_list, save_excel_rows, update_supplier_settings, rename_supplier, delete_supplier,
@@ -61,6 +62,14 @@ def is_manager(update):
     raw_ids = os.getenv("MANAGER_TELEGRAM_IDS", "")
     manager_ids = set(re.findall(r"\d+", raw_ids))
     return bool(_user_id(update) and _user_id(update) in manager_ids)
+
+
+def menu_user_ids():
+    ids = {int(x) for x in re.findall(r'\d+', os.getenv('MANAGER_TELEGRAM_IDS', '')) if int(x)>0}
+    owner = os.getenv('OWNER_TELEGRAM_ID', '').strip()
+    if owner.isdigit() and int(owner)>0:
+        ids.add(int(owner))
+    return ids
 
 
 def allowed(update):
@@ -269,6 +278,9 @@ async def track_chat_activity(update, context):
     """Do not reopen the menu over a newer user interaction."""
     if allowed(update) and update.effective_chat and (update.message or update.callback_query):
         context.user_data.setdefault('cleanup_activity', {})[update.effective_chat.id] = update.update_id
+        if update.effective_user:
+            await bot_menu.ensure_menu(context.application, update.effective_chat.id,
+                                       update.effective_user.id, private=update.effective_chat.type=='private')
 
 
 async def _delete_price_messages(bot, chat_id, message_ids):
@@ -296,7 +308,6 @@ def schedule_draft_completion(update, context, draft, sent):
         ids.append(draft.get('status_message_id'))
     ids.append(update.callback_query.message.message_id)
     activity = update.update_id
-    show_onliner = onliner_ui.can_launch(update)
 
     async def cleanup():
         await asyncio.sleep(PRICE_MESSAGE_TTL)
@@ -308,21 +319,23 @@ def schedule_draft_completion(update, context, draft, sent):
         current = context.user_data.get('mode', 'auto')
         labels = {'auto': 'Авто', 'search': 'Поиск', 'import': 'Загрузка прайса'}
         await context.bot.send_message(chat_id, f"Режим: {labels.get(current, 'Авто')}. Выбери нужный:", reply_markup=mode_keyboard())
-        if show_onliner:
-            await context.bot.send_message(chat_id, '🛍 Управление ассортиментом Onlíner', reply_markup=onliner_ui.panel_keyboard())
 
     context.application.create_task(cleanup(), update=update)
 
 
-def mode_keyboard():
-    return InlineKeyboardMarkup([
+def mode_keyboard(*, sections=False):
+    keys = [
         [InlineKeyboardButton("💱 Курс USD/BYN", callback_data="fx:menu")],
         [InlineKeyboardButton("🔄 Авто", callback_data="mode:auto"),
          InlineKeyboardButton("🔎 Поиск", callback_data="mode:search")],
         [InlineKeyboardButton("📥 Загрузка прайса", callback_data="mode:import")],
         [InlineKeyboardButton("👥 Поставщики", callback_data="nav:suppliers"),
          InlineKeyboardButton("⚙️ Настройки", callback_data="nav:settings")],
-    ])
+    ]
+    if sections:
+        keys.append([InlineKeyboardButton('🛍 Onlíner', callback_data='onl:menu'),
+                     InlineKeyboardButton('📚 База знаний', callback_data='cat:home')])
+    return InlineKeyboardMarkup(keys)
 
 
 def decision_keyboard():
@@ -343,12 +356,31 @@ async def mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def rate_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await authorize(update):
+        return
+    quote = await asyncio.to_thread(get_quote, fetch=False)
+    buttons = [[InlineKeyboardButton('🏦 Обновить курс БСБ Банка', callback_data='fx:myfin')]]
+    if is_owner(update):
+        buttons.insert(0, [InlineKeyboardButton('✏️ Подтвердить курс вручную', callback_data='fx:edit')])
+    status = (f'💱 Текущий курс: 1 USD = {quote.rate.normalize():f} BYN\n'
+              f'Дата: {quote.day:%d.%m.%Y} (Минск)\nИсточник: {quote.source}'
+              if quote else f'⚠️ Нет подтверждённого курса на {rate_today():%d.%m.%Y} (Минск).')
+    await update.effective_message.reply_text(
+        status + '\nКурс продажи USD БСБ Банка — общий для поиска и сверки Onlíner. '
+        'Ручное подтверждение действует до конца дня по Минску. Цены поставщиков не меняются.',
+        reply_markup=InlineKeyboardMarkup(buttons))
+
+
 async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await mode(update, context)
-    if allowed(update) and catalog_ui.private(update):
-        await catalog_ui.show_panel(update.effective_message)
-    if onliner_ui.can_launch(update):
-        await update.effective_message.reply_text("🛍 Управление ассортиментом Onlíner", reply_markup=onliner_ui.panel_keyboard())
+    if not await authorize(update):
+        return
+    current = context.user_data.get('mode', 'auto')
+    labels = {'auto': 'Авто', 'search': 'Поиск', 'import': 'Загрузка прайса'}
+    await update.effective_message.reply_text(
+        f"🏠 Главное меню · Режим: {labels.get(current, 'Авто')}",
+        reply_markup=mode_keyboard(sections=True),
+    )
 
 
 def _price_import_time(value, short=False):
@@ -474,19 +506,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await authorize(update):
         return
     await update.effective_message.reply_text(
-        "👋 Mobi Price Finder\n\n/suppliers — выбрать/добавить поставщика\n"
-        "/settings — валюта и НДС выбранного поставщика\n"
-        "/prices — сохранённые цены выбранного поставщика\n"
-        "/find iPhone 17 Pro 256GB Black — сравнить поставщиков\n"
-        "/menu — меню и режим работы\n"
-        "/catalog — база знаний о товарах\n"
+        "👋 Mobi Price Finder\n\n"
+        "Нажми «Меню» рядом с полем сообщения или выбери действие ниже.\n"
         "Просто напиши название товара и выбери НДС — бот выполнит поиск.\n"
-        "Прайсы с ценами бот предложит сохранить.\n"
+        "Для загрузки прайса выбери поставщика. Бот предложит сохранить распознанные цены.\n"
         "Для длинного текстового прайса выбери 📚 Прайс частями.",
-        reply_markup=mode_keyboard(),
+        reply_markup=mode_keyboard(sections=True),
     )
-    if onliner_ui.can_launch(update):
-        await update.effective_message.reply_text("🛍 Управление ассортиментом Onlíner", reply_markup=onliner_ui.panel_keyboard())
 
 
 async def suppliers(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -976,17 +1002,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         labels = {'auto': 'Авто', 'search': 'Поиск', 'import': 'Загрузка прайса'}
         await query.message.reply_text(f"✅ Режим: {labels[mode_name]}")
     elif action == 'fx:menu':
-        quote = await asyncio.to_thread(get_quote, fetch=False)
-        buttons = [[InlineKeyboardButton('🏦 Обновить курс БСБ Банка', callback_data='fx:myfin')]]
-        if is_owner(update):
-            buttons.insert(0, [InlineKeyboardButton('✏️ Подтвердить курс вручную', callback_data='fx:edit')])
-        status = (f'💱 Текущий курс: 1 USD = {quote.rate.normalize():f} BYN\n'
-                  f'Дата: {quote.day:%d.%m.%Y} (Минск)\nИсточник: {quote.source}'
-                  if quote else f'⚠️ Нет подтверждённого курса на {rate_today():%d.%m.%Y} (Минск).')
-        await query.message.reply_text(
-            status + '\nКурс продажи USD БСБ Банка — общий для поиска и сверки Onlíner. '
-            'Ручное подтверждение действует до конца дня по Минску. Цены поставщиков не меняются.',
-            reply_markup=InlineKeyboardMarkup(buttons))
+        await rate_command(update, context)
     elif action == 'fx:edit':
         if not is_owner(update):
             await query.message.reply_text('Ручное подтверждение курса доступно только владельцу.')
@@ -2541,6 +2557,7 @@ async def combined_post_init(application):
     """Attach both store schedulers to the existing Telegram application."""
     await mts_post_init(application)
     await a1_bot_integration.post_init(application)
+    await bot_menu.register_menus(application, menu_user_ids())
 
 
 def main():
@@ -2557,7 +2574,7 @@ def main():
     app.add_handler(TypeHandler(Update, track_chat_activity), group=-1)
     for command, handler in [('start', start), ('myid', myid), ('suppliers', suppliers),
                              ('addsupplier', addsupplier), ('settings', settings), ('prices', prices),
-                             ('find', find), ('menu', menu), ('mode', mode)]:
+                             ('find', find), ('menu', menu), ('mode', mode), ('rate', rate_command)]:
         app.add_handler(CommandHandler(command, handler))
     app.add_handler(CommandHandler('cancelrate', cancelrate))
     app.add_handler(CommandHandler('mtsupdate', mts_update_command))

@@ -8,24 +8,45 @@ except ModuleNotFoundError as exc:
     raise unittest.SkipTest('Telegram and PostgreSQL dependencies required')
 
 
-class MenuTests(unittest.IsolatedAsyncioTestCase):
-    async def test_menu_after_action(self):
-        handler=AsyncMock()
-        update=SimpleNamespace(effective_message=object())
-        with patch.object(ui,'can_launch',return_value=True), patch.object(ui,'show_panel',new_callable=AsyncMock) as panel:
-            await ui.return_to_panel(handler)(update,None)
-            handler.assert_awaited_once_with(update,None)
-            panel.assert_awaited_once_with(update.effective_message)
+def update_for(action):
+    message=SimpleNamespace(reply_text=AsyncMock())
+    query=SimpleNamespace(data=action, message=message, answer=AsyncMock())
+    return SimpleNamespace(callback_query=query,effective_message=message,effective_user=SimpleNamespace(id=1))
 
-    async def test_unauthorized_no_menu(self):
-        update=SimpleNamespace(effective_message=object())
-        with patch.object(ui,'can_launch',return_value=False), patch.object(ui,'show_panel',new_callable=AsyncMock) as panel:
-            await ui.return_to_panel(AsyncMock())(update,None)
+
+class MenuTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_does_not_reopen_menu(self):
+        update=update_for('onl:status')
+        with patch.object(ui,'can_launch',return_value=True), patch.object(ui.store,'current_job',return_value=None), patch.object(ui,'show_panel',new_callable=AsyncMock) as panel:
+            await ui.callback(update,None)
+            update.effective_message.reply_text.assert_awaited_once()
             panel.assert_not_awaited()
 
-    async def test_menu_after_failure(self):
-        update=SimpleNamespace(effective_message=object())
+    async def test_run_failure_does_not_reopen_menu(self):
+        update=update_for('onl:run')
+        with patch.object(ui,'can_launch',return_value=True), patch.object(ui.store,'enqueue',side_effect=ValueError('test')), patch.object(ui,'show_panel',new_callable=AsyncMock) as panel:
+            await ui.callback(update,None)
+            update.callback_query.answer.assert_awaited_once()
+            panel.assert_not_awaited()
+
+    async def test_unauthorized_no_menu(self):
+        update=update_for('onl:menu')
+        with patch.object(ui,'can_launch',return_value=False), patch.object(ui,'show_panel',new_callable=AsyncMock) as panel:
+            await ui.callback(update,None)
+            panel.assert_not_awaited()
+
+    async def test_explicit_menu_button_and_command(self):
+        update=update_for('onl:menu')
         with patch.object(ui,'can_launch',return_value=True), patch.object(ui,'show_panel',new_callable=AsyncMock) as panel:
-            with self.assertRaises(ValueError):
-                await ui.return_to_panel(AsyncMock(side_effect=ValueError('test')))(update,None)
-            panel.assert_awaited_once()
+            await ui.callback(update,None)
+            panel.assert_awaited_once_with(update.effective_message)
+            panel.reset_mock()
+            await ui.command(update,None)
+            panel.assert_awaited_once_with(update.effective_message)
+
+    async def test_price_command_no_auto_menu(self):
+        update=update_for('unused')
+        with patch.object(ui,'can_launch',return_value=True), patch.object(ui,'can_approve',return_value=True), patch.object(ui,'show_panel',new_callable=AsyncMock) as panel:
+            await ui.price_command(update,SimpleNamespace(args=[]))
+            update.effective_message.reply_text.assert_awaited_once()
+            panel.assert_not_awaited()
