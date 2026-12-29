@@ -85,7 +85,8 @@ def _vat_mapping(ws):
         assortment = _indices(row, ('ассортимент',))
         purchase = _indices(row, ('опт цена с ндс',))
         if assortment and purchase:
-            if len(assortment) != 1 or len(purchase) != 1:
+            stock = _indices(row, ('остаток',))
+            if len(assortment) != 1 or len(purchase) != 1 or len(stock) != 1:
                 return {'status': 'unknown'}
             def first(aliases):
                 found = _indices(row, aliases)
@@ -93,7 +94,7 @@ def _vat_mapping(ws):
             return {'status': 'ok', 'header_row': i + 1,
                     'price_header': _clean(row[purchase[0]]),
                     'mapping': {'name': assortment[0], 'price': purchase[0],
-                                'tax_status': 'with_vat', 'brand': first(BRAND_HEADERS),
+                                'tax_status': 'with_vat', 'stock': stock[0], 'brand': first(BRAND_HEADERS),
                                 'category': first(CATEGORY_HEADERS), 'color': first(COLOR_HEADERS),
                                 'region': first(REGION_HEADERS)}}
         names = _indices(row, NAME_HEADERS)
@@ -184,6 +185,31 @@ def _price(value):
         return result.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError):
         return None
+
+
+def _assortment_stock_column(ws):
+    """Apply the stock rule even to saved mappings made before stock filtering."""
+    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row or 25, 25), values_only=True):
+        if _indices(row, ('ассортимент',)) and _indices(row, ('опт цена с ндс',)):
+            stock = _indices(row, ('остаток',))
+            if len(stock) != 1:
+                raise ValueError('В прайсе с ассортиментом нужна одна колонка «Остаток».')
+            return stock[0]
+    return None
+
+
+def _in_stock(row, stock_column):
+    """Only a finite positive numeric stock is evidence of availability."""
+    if stock_column is None:
+        return True  # Leave unrelated supplier formats unchanged.
+    value = row[stock_column] if stock_column < len(row) else None
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        quantity = Decimal(_clean(value).replace(',', '.'))
+        return quantity.is_finite() and quantity > 0
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def _price_column_is_suspicious(values):
@@ -369,7 +395,7 @@ def inspect_xlsx(data, tax_status='with_vat'):
             if _price_column_is_suspicious(price_probe) or _price_header_is_identifier(ws, mapping, header_row):
                 sheets.append({'sheet': ws.title, 'status': 'unknown'})
                 continue
-            count = valid = no_price = 0
+            count = valid = no_price = no_stock = 0
             samples = []
             parsed_samples = []
             uncertain = 0
@@ -383,6 +409,9 @@ def inspect_xlsx(data, tax_status='with_vat'):
                 price = _price(val(mapping['price']))
                 if price is None:
                     no_price += 1
+                    continue
+                if not _in_stock(row, mapping.get('stock')):
+                    no_stock += 1
                     continue
                 valid += 1
                 brand = _clean(val(mapping['brand']))
@@ -409,7 +438,7 @@ def inspect_xlsx(data, tax_status='with_vat'):
             sheets.append({'sheet': ws.title, 'status': 'preview', 'header_row': header_row,
                            'mapping': mapping, 'ambiguous': ambiguous,
                            'price_header': price_header,
-                           'named': count, 'valid': valid, 'no_price': no_price,
+                           'named': count, 'valid': valid, 'no_price': no_price, 'no_stock': no_stock,
                            'samples': samples, 'parsed_samples': parsed_samples,
                            'uncertain': uncertain, 'uncertain_sampled': valid > 100,
                            'truncated': bool(ws.max_row and ws.max_row > MAX_ROWS)})
@@ -430,6 +459,7 @@ def extract_xlsx(data, sheet_name, mapping, header_row, default_brand=None):
         _, price_probe = _column_price_quality(ws, mapping, header_row)
         if _price_column_is_suspicious(price_probe) or _price_header_is_identifier(ws, mapping, header_row):
             raise ValueError('Столбец цены содержит почти одинаковые значения (возможно, дату прайса). Выбери правильный столбец.')
+        stock_column = _assortment_stock_column(ws)
         rows = []
         skipped = 0
         active_brand = default_brand
@@ -447,6 +477,8 @@ def extract_xlsx(data, sheet_name, mapping, header_row, default_brand=None):
             amount = _price(val('price'))
             if amount is None:
                 skipped += 1
+                continue
+            if not _in_stock(row, stock_column):
                 continue
             brand = _clean(val('brand'))
             full_name = (brand + ' ' + name).strip() if brand and not name.casefold().startswith(brand.casefold() + ' ') else contextual_name(name, active_brand)
@@ -500,7 +532,11 @@ def inspect_mapping(data, sheet_name, mapping, header_row):
         _, price_probe = _column_price_quality(ws, mapping, header_row)
         if _price_column_is_suspicious(price_probe) or _price_header_is_identifier(ws, mapping, header_row):
             return {'valid': 0, 'named': 0, 'no_price': 0, 'samples': [], 'truncated': False, 'warning': 'Подозрительный столбец цены: одинаковые значения, возможно дата'}
-        valid = named = no_price = 0
+        try:
+            stock_column = _assortment_stock_column(ws)
+        except ValueError as exc:
+            return {'valid': 0, 'named': 0, 'no_price': 0, 'samples': [], 'truncated': False, 'warning': str(exc)}
+        valid = named = no_price = no_stock = 0
         samples = []
         for row in ws.iter_rows(min_row=header_row+1, values_only=True):
             def v(key):
@@ -514,11 +550,14 @@ def inspect_mapping(data, sheet_name, mapping, header_row):
             if price is None:
                 no_price += 1
                 continue
+            if not _in_stock(row, stock_column):
+                no_stock += 1
+                continue
             valid += 1
             if len(samples) < 3:
                 bulk = _price(v('wholesale_price'))
                 samples.append(f'{name[:65]} — {price}' + (f' / опт {bulk}' if bulk is not None else ''))
-        return {'valid': valid, 'named': named, 'no_price': no_price, 'samples': samples, 'truncated': False}
+        return {'valid': valid, 'named': named, 'no_price': no_price, 'no_stock': no_stock, 'samples': samples, 'truncated': False}
     finally:
         wb.close()
 

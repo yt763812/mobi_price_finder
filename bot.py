@@ -651,6 +651,8 @@ async def excel_review(message, context):
     for item in stage['sheets']:
         if item.get('enabled'):
             lines.append(f'✅ {item.get("file_name", "Excel")} / {item["sheet"]}: {item["valid"]} строк')
+            if item.get('no_stock'):
+                lines.append(f'Без положительного остатка (исключено): {item["no_stock"]}')
             lines.extend('• '+v for v in item.get('samples', [])[:2])
             for parsed in item.get('parsed_samples', [])[:2]:
                 display = lambda v: str(v) if v is not None else 'Не указан'
