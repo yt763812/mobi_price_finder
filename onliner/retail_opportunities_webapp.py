@@ -118,6 +118,14 @@ def _view(actor):
     return {k:v for k,v in _state.items() if k not in ("owner","expires")}
 
 
+def own_shop():
+    own=[x.strip() for x in os.getenv("RETAIL_OWN_SHOP_IDS","").split(",") if x.strip()]
+    own_name=os.getenv("RETAIL_OWN_SHOP_NAME","Mobistore").strip()
+    if (not own and not own_name) or any(not x.isascii() or not x.isdigit() or int(x)<=0 for x in own):
+        raise ValueError("Укажи корректный ID своего магазина в настройках сервиса.")
+    return own,own_name
+
+
 def dispatch(path,data,uid,*,admin_store=None):
     global _last_started
     actor=int(uid)
@@ -127,6 +135,9 @@ def dispatch(path,data,uid,*,admin_store=None):
         from . import store as admin_store
     if actor not in admin_store.launch_ids() or actor not in admin_store.approval_ids():
         raise PermissionError("Раздел недоступен.")
+    if path=="/api/retail-opportunities/daily":
+        from .retail_daily_report import recent
+        return recent(actor)
     if path=="/api/retail-opportunities/status":
         with _lock:
             return _view(actor)
@@ -145,10 +156,7 @@ def dispatch(path,data,uid,*,admin_store=None):
     if source not in ("all","shop.a1.by","shop.mts.by","stox.by","www.amd.by"):
         raise ValueError("Неизвестный магазин.")
     options["source"]=source if mode=="catalog" else "all"
-    own=[x.strip() for x in os.getenv("RETAIL_OWN_SHOP_IDS","").split(",") if x.strip()]
-    own_name=os.getenv("RETAIL_OWN_SHOP_NAME","Mobistore").strip()
-    if (not own and not own_name) or any(not x.isascii() or not x.isdigit() or int(x)<=0 for x in own):
-        raise ValueError("Укажи корректный ID своего магазина в настройках сервиса.")
+    own,own_name=own_shop()
     with _lock:
         if _state["state"]=="running":
             return _view(actor)

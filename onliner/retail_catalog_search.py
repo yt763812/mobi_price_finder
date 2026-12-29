@@ -202,13 +202,18 @@ def identity_fields(offer):
 
 def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, max_seconds=100, progress=None):
     """Resolve a bounded slice or whole snapshot in one cached directory session."""
-    from . import catalog_lookup as cat, pricing
+    from . import catalog_lookup as cat, pricing, retail_tablet_identity as tablet
     stats = Counter(retail_rows=len(offers))
     candidates = []
     rejected = []
-    def reject(offer, reason):
+    def reject(offer, reason, result=None, fields=None):
         if len(rejected)<100:
-            rejected.append({"name":str(offer.get("original_name") or "")[:300],"supplier":offer.get("supplier_name"),"reason":reason})
+            item={"name":str(offer.get("original_name") or "")[:300],"supplier":offer.get("supplier_name"),"reason":reason}
+            if fields:item["searched_model"]=str(fields[1])[:300]
+            if result:
+                item["nearby"]=[{"title":str(x.get("title",""))[:300],"reasons":[str(r)[:150] for r in x.get("reasons",[])[:5]]}
+                                for x in result.get("options",[])[:3] if isinstance(x,dict)]
+            rejected.append(item)
     def update():
         if progress:progress(dict(stats),len(groups))
     for offer in offers:
@@ -218,7 +223,16 @@ def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, m
             stats["retail_ineligible"]+=1
             reject(offer,reason)
             continue
-        fields = identity_fields(offer)
+        name=str(offer.get("original_name") or "")
+        special=offer.get("external") is True and offer.get("web_category")=="tablets" and tablet.applies(name)
+        if special:
+            fields=("Планшеты",name,"") if tablet._parts(name) else None
+            if fields is None:
+                stats["tablet_identity_unparsed"]+=1
+                reject(offer,"tablet_identity_unparsed")
+                continue
+        else:
+            fields=identity_fields(offer)
         if not fields:
             stats["identity_unparsed"]+=1
             reject(offer,"identity_unparsed")
@@ -240,16 +254,30 @@ def resolve_batch(offers, learned, *, offset=0, limit=PAGE_SIZE, catalog=None, m
                 break
             stats["catalog_attempted"]+=1
             if stats["catalog_attempted"]%5==1:update()
-            result=directory.resolve(category,model,color)
+            special=category=="Планшеты" and not color
+            result=tablet.resolve(directory,model) if special else directory.resolve(category,model,color)
             status=result.get("status")
             if status!="exact":
                 reason="catalog_"+str(status or "unknown")
                 stats[reason]+=1
-                reject(offer,reason)
+                reject(offer,reason,result,(category,model,color))
                 continue
             pid=str(result.get("product_id") or "")
             if not pid.isascii() or not pid.isdigit() or int(pid)<=0 or not result.get("title") or str(result.get("section_id")) not in {str(x) for x in pricing.TARIFFS}:
                 stats["invalid_card"]+=1
+                continue
+            if special:
+                if not tablet.verify(offer["original_name"],result):
+                    stats["variant_rejected"]+=1
+                    reject(offer,"variant_rejected: комплект/код")
+                    continue
+                official_model=result["retail_model"]
+                bundle_names={"keyboard":"клавиатура","keyboard_case":"чехол-клавиатура","stylus":"стилус"}
+                if result["retail_bundle"]:
+                    official_model+=" + "+", ".join(bundle_names[k] for k in result["retail_bundle"])
+                if result["retail_code"]:official_model+=" ["+result["retail_code"]+"]"
+                card=dict(id=offer["id"],category=category,model=official_model,color=result["retail_color"],catalog_lookup=result)
+                groups[pid].append((card,offer))
                 continue
             official_model,official_color=cat.catalog_name(result.get("manufacturer_name") or "",result["title"])
             # Independent verification against the actual directory title, not a self-match.

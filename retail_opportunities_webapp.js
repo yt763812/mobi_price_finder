@@ -13,7 +13,7 @@ async function request(path,data={}) {
   const result=await r.json();if(!r.ok)throw Error(result.error||"Ошибка сервера");return result;
 }
 const sourceLabels={fresh:"Актуальный прайс",stale:"Прайс устарел",empty:"Прайс пуст",missing:"Источник не настроен",duplicate:"Дубли источника"};
-const reasonLabels={unsafe_warning:"Неоднозначные условия/характеристики",invalid_url:"Некорректная ссылка",condition_or_price:"Состояние или цена",delivery_unconfigured:"Не задан срок поставки в боте",delivery_too_long:"Срок поставки более 2 рабочих дней",identity_unparsed:"Не распознаны категория/цвет",catalog_not_found:"Карточка не найдена",catalog_ambiguous:"Неоднозначная карточка",catalog_brand_unknown:"Бренд не определён",catalog_section_unknown:"Категория не определена",variant_rejected:"Не совпали характеристики",catalog_error:"Ошибка каталога",catalog_access_blocked:"Каталог ограничил доступ",catalog_timeout:"Истекло время проверки каталога"};
+const reasonLabels={unsafe_warning:"Неоднозначные условия/характеристики",invalid_url:"Некорректная ссылка",condition_or_price:"Состояние или цена",delivery_unconfigured:"Не задан срок поставки в боте",delivery_too_long:"Срок поставки более 2 рабочих дней",identity_unparsed:"Не распознаны категория/цвет",tablet_identity_unparsed:"Комплект планшета: недостаточно явных характеристик",catalog_tablet_identity_unparsed:"Комплект планшета: недостаточно явных характеристик",catalog_not_found:"Карточка не найдена",catalog_ambiguous:"Неоднозначная карточка",catalog_brand_unknown:"Бренд не определён",catalog_section_unknown:"Категория не определена",variant_rejected:"Не совпали характеристики",catalog_error:"Ошибка каталога",catalog_access_blocked:"Каталог ограничил доступ",catalog_timeout:"Истекло время проверки каталога"};
 function showSources(sources,summary={}){
   if(!Array.isArray(sources)){$("sources").hidden=true;return}
   $("sources").hidden=false;
@@ -39,6 +39,7 @@ function showSources(sources,summary={}){
 function render(result){
   let active=result.state==="running"||result.state==="busy";
   $("run").disabled=active;
+  $("daily").disabled=active;
   if(active){
     $("report").hidden=true;
     if(result.sources)showSources(result.sources);
@@ -60,6 +61,7 @@ function render(result){
   else if(summary.catalog_access_blocked)status("Каталог ограничил доступ. Не повторяй запрос сразу.");
   else if(summary.partial)status("Проверка неполная: лимит времени, доступ к API или ошибки. Отчёт содержит только полученные результаты.");
   else status("Диагностика завершена. Отчёт не изменяет цены Onlíner.");
+  if(result.scheduled&&result.local_day)status("Плановый отчёт за "+result.local_day+". Цены и наличие перед закупкой перепроверь.");
   $("report").hidden=false;
   $("matched").textContent=result.summary.matched_products;
   $("deals").textContent=result.summary.results.opportunity||0;
@@ -72,7 +74,10 @@ function render(result){
   $("rejected").hidden=!rejected.length;
   $("rejected-items").replaceChildren(...rejected.map(r=>{
     const item=el("article",undefined,"item");
-    item.append(el("div",r.name,"name"),el("p",reasonLabels[r.reason]||r.reason,"muted"));return item
+    item.append(el("div",r.name,"name"),el("p",reasonLabels[r.reason]||r.reason,"muted"));
+    if(r.searched_model&&r.searched_model!==r.name)item.append(el("p","Искали: "+r.searched_model,"muted"));
+    for(const n of r.nearby||[]){item.append(el("p","В каталоге: "+n.title+(n.reasons?.length?" — "+n.reasons.join(", "):""),"muted"))}
+    return item
   }));
   items();
 }
@@ -104,6 +109,14 @@ $("run").addEventListener("click",async()=>{
   $("run").disabled=true;
   const data={halva:$("halva").value,delivery:$("delivery").value,undercut:$("undercut").value,offset:0,mode:$("mode").value,source:$("source").value};
   try{render(await request("run",data))}catch(e){status(e.message);$("run").disabled=false}
+});
+$("daily").addEventListener("click",async()=>{
+  try{
+    const r=await request("daily");
+    if(r.state==="idle"){status("Плановых отчётов ещё нет. Поиск выполняется после 10:00 по Минску при актуальном курсе БСБ.");return}
+    if(r.state==="running"){status("Плановый поиск ещё выполняется. Открой отчёт немного позже.");return}
+    render(r);
+  }catch(e){status(e.message)}
 });
 $("filter").addEventListener("change",items);
 $("export").addEventListener("click",()=>{
