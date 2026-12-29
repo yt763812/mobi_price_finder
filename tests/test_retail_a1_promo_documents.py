@@ -1,7 +1,8 @@
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
-from retail_a1_promo_documents import document_urls,parse_table,Probe
+from urllib.error import HTTPError, URLError
+from retail_a1_promo_documents import document_urls,parse_table,Probe,document_policy
 
 DOC='https://static.a1.by/documents/6ac588d7-e75b-4d1c-8e75-300b3033f85c.pdf'
 CAMPAIGN='https://shop.a1.by/promotions/iphone-so-skidkoj-v-a1'
@@ -31,3 +32,39 @@ class DocumentsTest(unittest.TestCase):
     def test_static_host_policy_denies_download(self,policy,download):
         probe=Probe();probe.inspect(HTML,CAMPAIGN);probe.inspect(HTML,CAMPAIGN)
         policy.assert_called_once_with('static.a1.by');download.assert_not_called();self.assertTrue(probe.stopped)
+
+    def test_missing_static_robots_scoped_to_pdf(self):
+        with patch('retail_a1_promo_documents.Policy',side_effect=HTTPError('https://static.a1.by/robots.txt',404,'Not Found',{},None)):
+            policy=document_policy()
+        policy.authorize(DOC)
+        self.assertGreaterEqual(policy.delay,1.5)
+        for url in ('https://static.a1.by/catalog', DOC+'?x=1',DOC.replace('static.a1.by','shop.a1.by')):
+            with self.assertRaises(PermissionError):policy.authorize(url)
+
+    @patch('retail_a1_promo_documents.read_pdf')
+    def test_other_policy_errors_stop(self,download):
+        robots='https://static.a1.by/robots.txt'
+        for error in [HTTPError(robots,code,'error',{},None) for code in (301,401,403,429,500,503)]+[URLError('network'),HTTPError(DOC,404,'Not Found',{},None)]:
+            with patch('retail_a1_promo_documents.Policy',side_effect=error):
+                probe=Probe();probe.inspect(HTML,CAMPAIGN)
+                self.assertTrue(probe.stopped)
+        download.assert_not_called()
+
+    @patch('retail_a1_promo_documents.parse_pdf',return_value=[])
+    @patch('retail_a1_promo_documents.read_pdf')
+    @patch('retail_a1_promo_documents.Policy')
+    def test_missing_document_does_not_skip_other_link(self,policy,download,parse):
+        second=DOC.replace('6ac588d7','7ac588d7')
+        html=HTML.replace('</main>',f'<p>Скидки <a href="{second}">файл</a></p></main>')
+        download.side_effect=[HTTPError(DOC,404,'Not Found',{},None),b'%PDF-test']
+        probe=Probe();probe.inspect(html,CAMPAIGN)
+        self.assertEqual(download.call_count,2);self.assertFalse(probe.stopped)
+        parse.assert_called_once_with(b'%PDF-test')
+
+    @patch('retail_a1_promo_documents.read_pdf',side_effect=HTTPError(DOC,403,'Forbidden',{},None))
+    @patch('retail_a1_promo_documents.Policy')
+    def test_denied_document_stops(self,policy,download):
+        second=DOC.replace('6ac588d7','7ac588d7')
+        html=HTML.replace('</main>',f'<p>Скидки <a href="{second}">файл</a></p></main>')
+        probe=Probe();probe.inspect(html,CAMPAIGN)
+        download.assert_called_once();self.assertTrue(probe.stopped)

@@ -10,6 +10,7 @@ import re
 import time
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
+from urllib.error import HTTPError
 
 from retail_robots import NoRedirect, UA
 from retail_source_probe import Policy
@@ -41,11 +42,39 @@ def document_urls(html, campaign_url):
     return found
 
 
-def read_pdf(policy, url):
-    policy.authorize(url)
+def validate_document_url(url):
     p = urlsplit(url)
     if p.scheme != 'https' or p.netloc != HOST or p.query or p.fragment or not PATH.fullmatch(p.path):
         raise PermissionError('outside official PDF source')
+
+
+class MissingDocumentRobots:
+    # RFC 9309 permits access when robots.txt is unavailable (404).
+    # This intentionally applies only to explicit public A1 PDF links,
+    # never to product pages or any other host.
+    delay = 1.5
+
+    def __init__(self):
+        self.last = time.monotonic()
+
+    def authorize(self, url):
+        validate_document_url(url)
+
+
+def document_policy():
+    try:
+        return Policy(HOST)
+    except HTTPError as exc:
+        if exc.code != 404 or exc.geturl() != f'https://{HOST}/robots.txt':
+            raise
+        exc.close()
+        log.info('A1_PROMO_PDF_ROBOTS_ABSENT host=%s status=404 scope=linked_public_pdf_only', HOST)
+        return MissingDocumentRobots()
+
+
+def read_pdf(policy, url):
+    validate_document_url(url)
+    policy.authorize(url)
     time.sleep(max(0, policy.delay-(time.monotonic()-policy.last)))
     policy.last = time.monotonic()
     req = Request(url, headers={'User-Agent': UA, 'Accept': 'application/pdf'})
@@ -143,15 +172,22 @@ class Probe:
                 continue
             self.seen.add(url)
             log.info('A1_PROMO_PDF_LINK campaign=%s path=%s',urlsplit(campaign_url).path,urlsplit(url).path)
+            if self.policy is None:
+                try:
+                    self.policy=document_policy()
+                except Exception as exc:
+                    self.stopped=True
+                    log.warning('A1_PROMO_PDF_STOP stage=robots type=%s reason=%s',type(exc).__name__,str(exc)[:160])
+                    return
             try:
-                if self.policy is None:
-                    # No assumed permission based on the shop host; check this
-                    # distinct official host's robots policy independently.
-                    self.policy=Policy(HOST)
                 data=read_pdf(self.policy,url)
             except Exception as exc:
+                if isinstance(exc, HTTPError) and exc.code == 404 and exc.geturl() == url:
+                    exc.close()
+                    log.warning('A1_PROMO_PDF_MISSING path=%s status=404',urlsplit(url).path)
+                    continue
                 self.stopped=True
-                log.warning('A1_PROMO_PDF_STOP type=%s reason=%s',type(exc).__name__,str(exc)[:160])
+                log.warning('A1_PROMO_PDF_STOP stage=document type=%s reason=%s',type(exc).__name__,str(exc)[:160])
                 return
             try:
                 rows=parse_pdf(data)
