@@ -3,6 +3,9 @@ const $=id=>document.getElementById(id);
 const tg=window.Telegram?.WebApp;
 let snapshot=null,selected=new Set(),filtered=[],page=0,busy=false,tab='list',preview=null,expires=0,batch='',offset=0,journal=null;
 const PAGE=30;
+let journalRequest=0,journalSearchTimer=null,journalAppliedOffset=0;
+function journalQuery(){return $('journalSearch').value.trim()}
+function journalMatchCount(){return journal?.match_count??Object.values(journal?.states||{}).reduce((a,b)=>a+b,0)}
 const states={queued:'В очереди',checking:'Проверяется',sending:'Отправляется',accepted:'Импорт принят',verified:'Опубликовано',blocked:'Заблокировано / отменено',uncertain:'Неопределённый результат',review_required:'Нужна проверка',import_error:'Ошибка импорта'};
 const modes={new:'Добавить',update:'Обновить цены',same:'Без изменений',blocked:'Не отправлять'};
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=String(text);if(cls)n.className=cls;return n}
@@ -15,7 +18,8 @@ function controls(){
  $('runSync').disabled=busy||['queued','running'].includes(snapshot?.job?.state);
  $('checkCompetitor').disabled=busy||snapshot?.job?.state!=='completed'||!filtered.length;
  $('confirm').disabled=busy||!preview?.token||!$('agree').checked||Date.now()>expires;
- $('logPrev').disabled=busy||offset===0;$('logNext').disabled=busy||!journal||offset+journal.page>=Object.values(journal.states).reduce((a,b)=>a+b,0);
+ const journalPending=!journal||(journal.batch_id||'')!==batch||(journal.search||'')!==journalQuery()||journalAppliedOffset!==offset;
+ $('logPrev').disabled=busy||journalPending||offset===0;$('logNext').disabled=busy||journalPending||offset+journal.page>=journalMatchCount();
  $('cancel').disabled=busy||!journal?.can_cancel;
  $('shopWithdraw').disabled=busy||!shopSelected.size;
 }
@@ -274,10 +278,10 @@ async function pollProgress(){
  $('liveProgress').dataset.batch=r.batch_id||'';
 }
 async function loadJournal(quiet=false){
- const requestedBatch=batch,requestedOffset=offset;
- const result=await api('journal',{batch_id:batch||null,offset});
- if(quiet&&(busy||tab!=='journal'||requestedBatch!==batch||requestedOffset!==offset))return;
- journal=result;$('batch').replaceChildren(new Option('Все отправки',''),...journal.batches.map(b=>new Option('Сверка #'+b.job_id+' · '+b.total+' поз. · '+new Date(b.created_at).toLocaleString('ru-RU'),b.batch_id)));
+ const requestedBatch=batch,requestedOffset=offset,requestedSearch=journalQuery(),request=++journalRequest;
+ const result=await api('journal',{batch_id:batch||null,offset,search:requestedSearch});
+ if(request!==journalRequest||requestedBatch!==batch||requestedOffset!==offset||requestedSearch!==journalQuery()||(quiet&&(busy||tab!=='journal')))return;
+ journal=result;journalAppliedOffset=offset;$('batch').replaceChildren(new Option('Все отправки',''),...journal.batches.map(b=>new Option('Сверка #'+b.job_id+' · '+b.total+' поз. · '+new Date(b.created_at).toLocaleString('ru-RU'),b.batch_id)));
  if(batch&&!journal.batches.some(b=>b.batch_id===batch))$('batch').add(new Option('Выбранная партия',batch));$('batch').value=batch;
  const totals=journal.states,{total,finished,verified}=progressCounts(totals);
  $('journalScope').textContent=total?'Подтверждено Onlíner: '+verified+' из '+total+' · обработано '+finished:'Отправок нет';
@@ -285,7 +289,9 @@ async function loadJournal(quiet=false){
  $('progress').firstElementChild.style.width=(total?finished/total*100:0)+'%';$('journalStats').replaceChildren();for(const [k,v] of Object.entries(totals))stat($('journalStats'),v,states[k]||k);
  $('cancel').hidden=!journal.can_cancel;$('journalRows').replaceChildren();
  for(const r of journal.rows){const n=el('div',null,'record');n.append(el('div',r.title||('productId '+r.product_id),'name'),el('p','#'+r.id+' · '+r.product_id+' · '+(states[r.state]||r.state),'tag'));money(n,[['Было',r.old_price],['Отправляем',r.price],['Промо',r.promo]]);n.append(el('p',r.detail||'','muted'),el('p',new Date(r.updated_at).toLocaleString('ru-RU')+(r.import_id?' · импорт '+r.import_id:''),'muted'));$('journalRows').append(n)}
- $('logPage').textContent=(total?Math.floor(offset/journal.page)+1:0)+' / '+Math.ceil(total/journal.page);if(!quiet)setTab('journal');else controls()
+ const matched=journalMatchCount();$('journalCount').textContent='Найдено: '+matched+' / '+total;
+ if(!matched)$('journalRows').append(el('p',requestedSearch?'По запросу ничего не найдено.':'Отправок нет.','muted'));
+ $('logPage').textContent=(matched?Math.floor(offset/journal.page)+1:0)+' / '+Math.ceil(matched/journal.page);if(!quiet)setTab('journal');else controls()
 }
 $('runSync').onclick=()=>work(async()=>{if(!window.confirm('Запустить новую сверку всех товаров? Текущие предложения будут заменены, публикации не будет.'))return;const r=await api('run');await loadList();notify('Сверка #'+r.job_id+(r.created?' поставлена в очередь.':' уже выполняется.'))});
 $('brand').onchange=()=>{selected.clear();$('model').value='';refreshModels();filter()};
@@ -317,11 +323,19 @@ $('preview').onclick=()=>work(async()=>{
  notify('Читаю текущий прайс Onlíner…');preview=await api('preview',{job_id:snapshot.job.id,ids:[...selected]});expires=Date.now()+preview.ttl*1000;renderPreview();notify('Предпросмотр готов. Отправки не было.')});
 $('agree').onchange=controls;$('back').onclick=()=>{preview=null;setTab('list')};
 $('confirm').onclick=()=>work(async()=>{if(!preview?.token||!$('agree').checked||Date.now()>expires)throw new Error('Предпросмотр устарел. Повтори проверку.');if(!window.confirm('Поставить '+preview.count+' товаров в очередь отправки на Onlíner?'))return;
- const token=preview.token;preview.token=null;const r=await api('confirm',{token,patch_size:Number($('patchSize').value)});batch=r.batch_id;offset=0;selected.clear();preview=null;await loadJournal();pollProgress().catch(()=>{});notify('Поставлено в очередь: '+r.count+'. Это ещё не подтверждённая публикация.')});
+ const token=preview.token;preview.token=null;const r=await api('confirm',{token,patch_size:Number($('patchSize').value)});batch=r.batch_id;offset=0;$('journalSearch').value='';selected.clear();preview=null;await loadJournal();pollProgress().catch(()=>{});notify('Поставлено в очередь: '+r.count+'. Это ещё не подтверждённая публикация.')});
 $('tabList').onclick=()=>work(loadList);$('tabJournal').onclick=()=>work(async()=>{offset=0;await loadJournal()});$('refresh').onclick=()=>work(tab==='locked'?loadLocked:tab==='shop'?loadShop:tab==='journal'?loadJournal:loadList);
+$('journalSearch').oninput=()=>{
+ offset=0;clearTimeout(journalSearchTimer);controls();$('journalCount').textContent='Поиск…';
+ journalSearchTimer=setTimeout(()=>{
+  if(tab!=='journal'||busy)return;
+  const query=journalQuery(),requestedBatch=batch;
+  loadJournal(true).catch(e=>{if(tab==='journal'&&!busy&&query===journalQuery()&&requestedBatch===batch){$('journalCount').textContent='Ошибка поиска: '+e.message;controls()}});
+ },300);
+};
 $('batch').onchange=()=>work(async()=>{batch=$('batch').value;offset=0;await loadJournal()});$('logPrev').onclick=()=>work(async()=>{offset=Math.max(0,offset-journal.page);await loadJournal()});$('logNext').onclick=()=>work(async()=>{offset+=journal.page;await loadJournal()});
 $('cancel').onclick=()=>work(async()=>{if(!batch||!window.confirm('Отменить ещё не отправленные позиции этой партии (в очереди и на проверке)? Уже отправленные не изменятся.'))return;const r=await api('cancel',{batch_id:batch});await loadJournal();notify('Отменено: '+r.cancelled)});
-$('liveJournal').onclick=()=>work(async()=>{batch=$('liveProgress').dataset.batch||'';offset=0;await loadJournal()});
+$('liveJournal').onclick=()=>work(async()=>{batch=$('liveProgress').dataset.batch||'';offset=0;$('journalSearch').value='';await loadJournal()});
 let shopRows=[],shopSelected=new Set(),shopPage=0;
 function renderShop(){
  const q=$('shopSearch').value.toLowerCase().trim();

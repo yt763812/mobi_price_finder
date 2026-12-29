@@ -301,6 +301,29 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             self.assertEqual(sum(web.journal(1)['states'].values()),2)
 
 
+    def test_publication_journal_search_entire_batch(self):
+        from onliner import publication_webapp as web,store
+        from psycopg.types.json import Jsonb
+        batch,other=str(uuid.uuid4()),str(uuid.uuid4())
+        with patch.object(store,'connect',self.connect),patch.object(store,'approval_ids',return_value={1}),patch.object(store,'launch_ids',return_value={1}):
+            store.init()
+            with self.connect() as conn:
+                for i in range(55):
+                    payload=Jsonb({'vendor':'Huawei' if i==0 else 'Apple','model':'FreeBuds 6i' if i==0 else 'iPhone 17'})
+                    conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,state,batch_id)
+                        VALUES (%s,%s,1,1,%s,'verified',%s)""",(str(1000+i),i+1,payload,batch))
+                conn.execute("""INSERT INTO onliner_publication_attempts(product_id,candidate_id,job_id,actor_id,payload,state,batch_id)
+                    VALUES ('9999',99,1,1,%s,'verified',%s)""",(Jsonb({'vendor':'Huawei','model':'FreeBuds 6i'}),other))
+            result=web.journal(1,batch,search=' hUaWeI fReEbUdS ')
+            self.assertEqual(result['match_count'],1)
+            self.assertEqual(result['rows'][0]['product_id'],'1000')
+            self.assertEqual(result['states'],{'verified':55})
+            self.assertEqual(web.journal(1,search='FreeBuds')['match_count'],2)
+            self.assertEqual(web.journal(1,batch,search='1000')['rows'][0]['product_id'],'1000')
+            self.assertEqual(web.journal(1,batch,search='%')['match_count'],0)
+            self.assertEqual(web.journal(1,batch,offset=50,search='iphone')['match_count'],54)
+            self.assertEqual(len(web.journal(1,batch,offset=50,search='iphone')['rows']),4)
+
     def test_publication_web_mass_approval_current_ready_only(self):
         from onliner import publication_webapp as web,store
         from onliner.test_publication_webapp import item

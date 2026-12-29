@@ -361,8 +361,11 @@ def confirm(actor,token,patch_size=None):
     attempts=pub.enqueue_many(v['ids'],actor,v['digest'],v['plans'],batch_id=batch,patch_size=patch_size)
     return dict(batch_id=batch,count=len(attempts),attempt_ids=attempts)
 
-def journal(actor,batch=None,offset=0):
+def journal(actor,batch=None,offset=0,search=""):
     require(actor);offset=integer(offset,0,100000)
+    if not isinstance(search,str) or len(search)>200 or "\x00" in search:
+        raise ValueError("Некорректный запрос поиска.")
+    search=search.strip()
     if batch is not None:batch=batch_uuid(batch)
     with store.connect() as conn:
         batches=conn.execute("""SELECT batch_id,min(created_at) AS created_at,min(job_id) AS job_id,
@@ -370,15 +373,23 @@ def journal(actor,batch=None,offset=0):
             FROM onliner_publication_attempts WHERE batch_id IS NOT NULL GROUP BY batch_id ORDER BY min(created_at) DESC LIMIT 40""").fetchall()
         where=' WHERE batch_id=%s' if batch else '';params=(batch,) if batch else ()
         totals=conn.execute('SELECT state,count(*) AS n FROM onliner_publication_attempts'+where+' GROUP BY state',params).fetchall()
+        # Search only the historical rows, not batch progress or cancellation scope.
+        row_where,row_params=where,params
+        if search:
+            row_where+=(' AND ' if where else ' WHERE ')+"""strpos(lower(concat_ws(' ',payload->>'vendor',payload->>'model',product_id,id::text)),lower(%s))>0"""
+            row_params=(*params,search)
+            match_count=conn.execute('SELECT count(*) AS n FROM onliner_publication_attempts'+row_where,row_params).fetchone()['n']
+        else:
+            match_count=sum(r['n'] for r in totals)
         active=current_progress(conn,batch)
         health=pub.queue_health(conn)
         rows=conn.execute("""SELECT id,batch_id,product_id,job_id,actor_id,state,detail,import_id,created_at,updated_at,
             payload->>'model' AS title,payload->>'price' AS price,payload->>'pricePromo' AS promo,previous_offer->>'price' AS old_price
-            FROM onliner_publication_attempts"""+where+' ORDER BY id DESC LIMIT %s OFFSET %s',(*params,PAGE,offset)).fetchall()
+            FROM onliner_publication_attempts"""+row_where+' ORDER BY id DESC LIMIT %s OFFSET %s',(*row_params,PAGE,offset)).fetchall()
         can_cancel=bool(batch and conn.execute("SELECT 1 FROM onliner_publication_attempts WHERE batch_id=%s AND actor_id=%s AND state IN ('queued','checking') LIMIT 1",(batch,actor)).fetchone())
     def view(row):
         return {k:str(v) if isinstance(v,UUID) else v.isoformat() if k in ('created_at','updated_at') and v else v for k,v in row.items()}
-    return dict(batch_id=batch,batches=[view(b) for b in batches],states={r['state']:r['n'] for r in totals},rows=[view(r) for r in rows],page=PAGE,can_cancel=can_cancel,active=active,queue_health=health)
+    return dict(batch_id=batch,batches=[view(b) for b in batches],states={r['state']:r['n'] for r in totals},rows=[view(r) for r in rows],page=PAGE,match_count=match_count,search=search,can_cancel=can_cancel,active=active,queue_health=health)
 
 def current_progress(conn,batch=None):
     condition=" AND batch_id=%s" if batch else ''
@@ -431,7 +442,7 @@ def dispatch(path,data,uid):
     if path=='/api/publication/competitor':return competitor_page(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/preview':return preview(actor,data.get('job_id'),data.get('ids'))
     if path=='/api/publication/confirm':return confirm(actor,data.get('token'),data.get('patch_size'))
-    if path=='/api/publication/journal':return journal(actor,data.get('batch_id'),data.get('offset',0))
+    if path=='/api/publication/journal':return journal(actor,data.get('batch_id'),data.get('offset',0),data.get('search',''))
     if path=='/api/publication/cancel':return cancel(actor,data.get('batch_id'))
     raise ValueError('Неизвестное действие.')
 
