@@ -14,6 +14,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from price_history import ensure_price_history_schema, get_bsb_usd_sale_rate, record_supplier_snapshot_history
+from stock_quantity import parse_stock_quantity
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +99,7 @@ def init_db():
             cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS ram_gb INTEGER")
             cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS price_with_vat NUMERIC(16,2) CHECK (price_with_vat IS NULL OR price_with_vat > 0)")
             cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(16,2) CHECK (wholesale_price IS NULL OR wholesale_price > 0)")
+            cur.execute("ALTER TABLE offers ADD COLUMN IF NOT EXISTS stock_quantity NUMERIC CHECK (stock_quantity IS NULL OR (stock_quantity >= 0 AND stock_quantity <= 1000000000))")
             cur.execute("""
                 CREATE INDEX IF NOT EXISTS idx_offers_model
                 ON offers(model, storage_gb, color)
@@ -212,6 +214,7 @@ def save_offer(supplier_id, product, price, currency=None, tax_status="unknown")
                     price = EXCLUDED.price,
                     wholesale_price = NULL,
                     price_with_vat = NULL,
+                    stock_quantity = NULL,
                     currency = EXCLUDED.currency,
                     tax_status = EXCLUDED.tax_status,
                     updated_at = now()
@@ -256,7 +259,7 @@ def get_supplier_offers(supplier_id, limit=20):
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT o.original_name, o.model, o.storage_gb, o.color,
-                       o.region, o.sim, o.price, o.wholesale_price, o.currency, o.tax_status,
+                       o.region, o.sim, o.price, o.wholesale_price, o.currency, o.tax_status, o.stock_quantity,
                        o.updated_at,
                        (o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour')
                            AS is_fresh
@@ -281,7 +284,7 @@ def export_supplier_offers(supplier_id):
             cur.execute("""
                 SELECT o.id, o.original_name, o.brand, o.model, o.storage_gb,
                        o.ram_gb, o.color, o.region, o.sim, o.condition_tags,
-                       o.warnings, o.price, o.currency, o.tax_status,
+                       o.warnings, o.price, o.currency, o.tax_status, o.stock_quantity,
                        o.created_at, o.updated_at,
                        (o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour') AS is_fresh
                 FROM offers o
@@ -303,7 +306,7 @@ def iter_supplier_offers(supplier_id, batch_size=2000):
             cur.execute("""
                 SELECT o.id, o.original_name, o.brand, o.model, o.storage_gb,
                        o.ram_gb, o.color, o.region, o.sim, o.condition_tags,
-                       o.warnings, o.price, o.currency, o.tax_status,
+                       o.warnings, o.price, o.currency, o.tax_status, o.stock_quantity,
                        o.created_at, o.updated_at,
                        (o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour') AS is_fresh
                 FROM offers o
@@ -413,6 +416,10 @@ def _prepare_import(rows):
     rejected = []
     for row in rows:
         product, raw_price = row[:2]
+        quantity = parse_stock_quantity(row[5]) if len(row) > 5 else None
+        if quantity is not None and quantity <= 0:
+            rejected.append((product.get('original', ''), 'нет положительного остатка'))
+            continue
         wholesale = None
         if len(row) > 2 and row[2] is not None:
             try:
@@ -438,7 +445,7 @@ def _prepare_import(rows):
             continue
         signature = hashlib.sha256(original.encode('utf-8')).hexdigest()
         if signature not in unique or amount < unique[signature][1]:
-            unique[signature] = (product, amount, wholesale, row[3] if len(row) > 3 else None, row[4] if len(row) > 4 else None)
+            unique[signature] = (product, amount, wholesale, row[3] if len(row) > 3 else None, row[4] if len(row) > 4 else None, quantity)
     return unique, rejected
 
 
@@ -470,24 +477,24 @@ def _replace_supplier_offers(supplier_id, rows, currency=None, tax_status=None):
                 'condition_tags': product.get('condition') or [],
                 'product_role': product.get('product_role'), 'price': amount, 'currency': currency,
                 'tax_status': row_tax or tax_status,
-            } for product, amount, wholesale, gross, row_tax in unique.values())
+            } for product, amount, wholesale, gross, row_tax, quantity in unique.values())
             record_supplier_snapshot_history(cur, supplier_id, supplier['name'], history_rows, bsb_rate)
             cur.execute('DELETE FROM offers WHERE supplier_id=%s', (supplier_id,))
             # Batch inserts reduce database round trips, especially on Railway.
             insert_sql = """
                 INSERT INTO offers (supplier_id, signature, original_name, brand, model,
                     storage_gb, color, region, sim, condition_tags, warnings, ram_gb,
-                    price, currency, tax_status, wholesale_price, price_with_vat)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s,%s,%s)
+                    price, currency, tax_status, wholesale_price, price_with_vat, stock_quantity)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s,%s,%s,%s)
             """
             def insert_parameters():
-                for signature, (product, amount, wholesale, gross, row_tax) in unique.items():
+                for signature, (product, amount, wholesale, gross, row_tax, quantity) in unique.items():
                     yield (supplier_id, signature, product['original'], product.get('brand'),
                            product.get('model'), product.get('storage_gb'), product.get('color'),
                            product.get('region'), product.get('sim'),
                            json.dumps(product.get('condition') or [], ensure_ascii=False),
                            json.dumps(product.get('warnings') or [], ensure_ascii=False),
-                           product.get('ram_gb'), amount, currency, row_tax or tax_status, wholesale, gross)
+                           product.get('ram_gb'), amount, currency, row_tax or tax_status, wholesale, gross, quantity)
             batch = []
             for params in insert_parameters():
                 batch.append(params)
@@ -564,6 +571,7 @@ def search_offers(anchor=None, *, model=None, name_terms=None, iphone_model=None
                     TRUE AS is_fresh
                 FROM offers o JOIN suppliers s ON s.id=o.supplier_id
                 WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
+                  AND (o.stock_quantity IS NULL OR o.stock_quantity > 0)
                   AND {filter_sql}
             """, params)
             return cur.fetchall()

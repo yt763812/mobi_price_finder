@@ -5,6 +5,7 @@ import json
 import threading
 import time
 from collections import OrderedDict,Counter
+from stock_quantity import stock_quantity_text
 from decimal import Decimal
 from uuid import UUID,uuid4
 import requests
@@ -89,6 +90,7 @@ def item_view(item,discounts,reason=None):
                 profile_scope=pub.profile_scope(item),supplier_updated=item.get('supplier_last_import_at'),
                 offer_updated=p.get('offer_updated_at'),cost=number(p.get('cost_byn')),recommended=number(p.get('recommended_byn')),
                 price=price,promo=q.get('price'),supplier=p.get('supplier_name'),delivery=p.get('delivery_workdays'),reason=reason,
+                stock_quantity=stock_quantity_text(p.get('stock_quantity')),
                 retail_review=p.get('retail_review',[]),retail_stock=p.get('retail_stock'),
                 procurement=procurement_view(p,lookup),
                 competitor=competitor_view(item),locked=bool(item.get('publication_locked')),

@@ -37,6 +37,7 @@ from price_anomaly import mark_search
 from price_history import (product_identity, ensure_history_baseline, fetch_price_history,
                            render_price_history_chart, history_summary)
 from csv_telegram import configure_bot_api, start_csv_import
+from stock_quantity import stock_label
 from excel_importer import (inspect_xlsx, extract_xlsx, MAX_FILE_BYTES,
                             sheet_columns, inspect_mapping, sheet_fingerprint)
 
@@ -553,6 +554,7 @@ async def prices(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"\n{i}. {offer['original_name']}\n"
             f"💰 {price}\n"
             + _wholesale_line(offer)
+            + f"📦 {stock_label(offer.get('stock_quantity'))}\n"
             + (f"{details}\n" if details else '')
             + f"🕒 {date} · {freshness}"
         )
@@ -601,9 +603,9 @@ async def show_pending(message, context):
 
 
 
-EXCEL_FIELDS = ('name', 'price', 'price_with_vat', 'wholesale_price', 'brand', 'color', 'region', 'category')
+EXCEL_FIELDS = ('name', 'price', 'price_with_vat', 'wholesale_price', 'brand', 'color', 'region', 'category', 'stock')
 EXCEL_FIELD_NAMES = {'name': 'Название товара', 'price': 'Основная цена', 'price_with_vat': 'Доп. цена с НДС', 'wholesale_price': 'Оптовая цена', 'brand': 'Бренд',
-                     'color': 'Цвет', 'region': 'Регион', 'category': 'Категория'}
+                     'color': 'Цвет', 'region': 'Регион', 'category': 'Категория', 'stock': 'Остаток (количество)'}
 
 
 def excel_menu(stage):
@@ -653,6 +655,8 @@ async def excel_review(message, context):
             lines.append(f'✅ {item.get("file_name", "Excel")} / {item["sheet"]}: {item["valid"]} строк')
             if item.get('no_stock'):
                 lines.append(f'Без положительного остатка (исключено): {item["no_stock"]}')
+            if item.get('known_stock'):
+                lines.append(f'Количество известно: {item["known_stock"]} из {item["valid"]} строк')
             lines.extend('• '+v for v in item.get('samples', [])[:2])
             for parsed in item.get('parsed_samples', [])[:2]:
                 display = lambda v: str(v) if v is not None else 'Не указан'
@@ -775,7 +779,7 @@ def _build_supplier_export(supplier, offers):
         'Память, GB', 'RAM, GB', 'Цвет', 'Регион', 'SIM', 'Состояние',
         'Цена', 'Валюта', 'НДС', 'Обновлён', 'Актуален',
         'Модель сохранена в БД', 'Цвет сохранён в БД', 'Регион сохранён в БД',
-        'SIM сохранён в БД', 'Предупреждения БД',
+        'SIM сохранён в БД', 'Предупреждения БД', 'Остаток (шт.)',
     ]
     check_headers = ['ID записи', 'Исходное название', 'Причина проверки', 'Цена', 'Валюта']
     all_sheet.append(headers)
@@ -806,6 +810,7 @@ def _build_supplier_export(supplier, offers):
             _audit_cell(offer.get('model')), _audit_cell(offer.get('color')),
             _audit_cell(offer.get('region')), _audit_cell(offer.get('sim')),
             '; '.join(str(x) for x in (offer.get('warnings') or [])),
+            offer.get('stock_quantity'),
         ]
         all_sheet.append(row)
         reasons = []
@@ -825,7 +830,7 @@ def _build_supplier_export(supplier, offers):
                                 '; '.join(reasons), price, offer.get('currency')])
 
     for sheet, widths, price_col in [
-        (all_sheet, [13, 70, 29, 17, 15, 14, 22, 21, 18, 20, 16, 13, 16, 22, 12, 29, 22, 21, 18, 50], 11),
+        (all_sheet, [13, 70, 29, 17, 15, 14, 22, 21, 18, 20, 16, 13, 16, 22, 12, 29, 22, 21, 18, 50, 16], 11),
         (check_sheet, [13, 75, 65, 16, 14], 4),
     ]:
         sheet.freeze_panes = 'C2' if sheet is all_sheet else 'B2'
@@ -1848,6 +1853,7 @@ def format_offer(offer, index, rate=None):
             f"💰 {price_label} ({tax_label})\n"
             f"{gross_line}"
             f"{_wholesale_line(offer, rate)}"
+            f"📦 {stock_label(offer.get('stock_quantity'))}\n"
             f"{specs}")
 
 def _interpret_search_query(query_text):

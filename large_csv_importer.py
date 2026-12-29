@@ -6,6 +6,7 @@ import os
 import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from stock_quantity import STOCK_HEADERS, parse_stock_quantity
 
 
 REQUIRED = {'Модель', 'Розничная цена'}
@@ -26,7 +27,11 @@ def _rows(path):
         reader = csv.DictReader(f, delimiter=';', quotechar='"')
         if not reader.fieldnames or not REQUIRED.issubset(set(reader.fieldnames)):
             raise ValueError('CSV должен содержать колонки «Модель» и «Розничная цена».')
-        yield from reader
+        stock_headers = [h for h in reader.fieldnames if h and ' '.join(h.casefold().split()) in STOCK_HEADERS]
+        if len(stock_headers) > 1:
+            raise ValueError('CSV содержит несколько колонок остатка; старый прайс сохранён.')
+        for record in reader:
+            yield record, (stock_headers[0] if stock_headers else None)
 
 def import_large_csv(path, supplier_id, expected_tax_status=None, progress=None):
     """COPY staged offers then atomically replace the chosen supplier's snapshot.
@@ -39,7 +44,7 @@ def import_large_csv(path, supplier_id, expected_tax_status=None, progress=None)
     path = Path(path)
     if not path.is_file() or path.stat().st_size > MAX_CSV_BYTES:
         raise ValueError('CSV не найден или превышен MAX_CSV_BYTES.')
-    total = valid = skipped = 0
+    total = valid = skipped = no_stock = 0
     def report(stage, **extra):
         if progress is not None:
             progress(dict(stage=stage, total=total, valid=valid, skipped=skipped, **extra))
@@ -70,14 +75,14 @@ def import_large_csv(path, supplier_id, expected_tax_status=None, progress=None)
                 signature text, original_name text, brand text, model text,
                 storage_gb integer, color text, region text, sim text,
                 condition_tags jsonb, warnings jsonb, ram_gb integer,
-                price numeric(16,2), wholesale_price numeric(16,2)
+                price numeric(16,2), wholesale_price numeric(16,2), stock_quantity numeric
             ) ON COMMIT DROP''')
             report('reading')
             next_report = time.monotonic() + 2
             with cur.copy('''COPY csv_stage (signature, original_name, brand, model,
-                storage_gb, color, region, sim, condition_tags, warnings, ram_gb, price, wholesale_price)
+                storage_gb, color, region, sim, condition_tags, warnings, ram_gb, price, wholesale_price, stock_quantity)
                 FROM STDIN''') as copier:
-                for record in _rows(path):
+                for record, stock_header in _rows(path):
                     total += 1
                     if total % 1000 == 0 and time.monotonic() >= next_report:
                         report('reading')
@@ -93,6 +98,11 @@ def import_large_csv(path, supplier_id, expected_tax_status=None, progress=None)
                             raise ValueError('invalid price')
                     except (ValueError, InvalidOperation):
                         skipped += 1
+                        continue
+                    quantity = parse_stock_quantity(record.get(stock_header)) if stock_header else None
+                    if quantity is not None and quantity <= 0:
+                        skipped += 1
+                        no_stock += 1
                         continue
                     wholesale = None
                     for key, value in record.items():
@@ -112,8 +122,8 @@ def import_large_csv(path, supplier_id, expected_tax_status=None, progress=None)
                         item.get('region'), item.get('sim'),
                         json.dumps(item.get('condition') or [], ensure_ascii=False),
                         json.dumps(item.get('warnings') or [], ensure_ascii=False),
-                        item.get('ram_gb'), amount, wholesale))
-            if total == 0 or valid == 0 or valid / total < 0.5:
+                        item.get('ram_gb'), amount, wholesale, quantity))
+            if total == 0 or valid == 0 or (valid + no_stock) / total < 0.5:
                 raise ValueError('CSV пустой или слишком много некорректных строк; старый прайс сохранён.')
             # Deduplicate inline rather than storing a second full copy.
             # Upsert in place, keeping IDs and refreshing offer validity;
@@ -121,10 +131,10 @@ def import_large_csv(path, supplier_id, expected_tax_status=None, progress=None)
             report('write')
             cur.execute('''INSERT INTO offers (supplier_id, signature, original_name, brand, model,
                     storage_gb, color, region, sim, condition_tags, warnings, ram_gb,
-                    price, currency, tax_status, wholesale_price)
+                    price, currency, tax_status, wholesale_price, stock_quantity)
                 SELECT %s, signature, original_name, brand, model, storage_gb, color,
                     region, sim, condition_tags, warnings, ram_gb,
-                    price, 'BYN', %s, wholesale_price
+                    price, 'BYN', %s, wholesale_price, stock_quantity
                 FROM (SELECT DISTINCT ON (signature) * FROM csv_stage
                       ORDER BY signature, price ASC) AS d
                 ON CONFLICT (supplier_id, signature) DO UPDATE SET
@@ -134,7 +144,7 @@ def import_large_csv(path, supplier_id, expected_tax_status=None, progress=None)
                     condition_tags=EXCLUDED.condition_tags, warnings=EXCLUDED.warnings,
                     ram_gb=EXCLUDED.ram_gb, price=EXCLUDED.price,
                     currency=EXCLUDED.currency, tax_status=EXCLUDED.tax_status,
-                    wholesale_price=EXCLUDED.wholesale_price, price_with_vat=NULL,
+                    wholesale_price=EXCLUDED.wholesale_price, price_with_vat=NULL, stock_quantity=EXCLUDED.stock_quantity,
                     updated_at=now()''', (supplier_id, supplier['tax_status']))
             saved = cur.rowcount
             report('remove_stale', saved=saved)

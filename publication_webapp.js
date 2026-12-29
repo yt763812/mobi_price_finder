@@ -60,6 +60,10 @@ function formatMinsk(value){
 function supplierInfo(root,item){
  if(!item.supplier)return;
  root.append(el('p','Поставщик: '+item.supplier+' · доставка '+(item.delivery??'—')+' дн.','muted'));
+ const qty=item.stock_quantity;
+ if(qty===null||qty===undefined)root.append(el('p','Количество не указано','muted'));
+ else if(Number(qty)>0)root.append(el('p','Остаток по прайсу: '+qty+' шт.'+(Number(qty)<=2?' — мало':''),Number(qty)<=2?'error':'muted'));
+ else root.append(el('p','Нет в наличии по прайсу','error'));
  root.append(el('p','Последний прайс: '+formatMinsk(item.supplier_updated)+' (Минск)','muted'));
  if(item.offer_updated)root.append(el('p','Дата закупочной цены: '+formatMinsk(item.offer_updated)+' (Минск)','muted'));
 }

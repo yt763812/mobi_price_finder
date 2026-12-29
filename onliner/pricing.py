@@ -1,4 +1,5 @@
 """Read-only, conservative procurement recommendation; no publishing."""
+from stock_quantity import parse_stock_quantity, stock_quantity_text
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 from collections import defaultdict, Counter
 import re
@@ -34,6 +35,8 @@ def markup(usd):
     return D('.20') if usd<=200 else D('.13') if usd<=400 else D('.10') if usd<800 else D('.08')
 
 def purchase(offer,rate):
+    quantity=parse_stock_quantity(offer.get('stock_quantity'))
+    if quantity is not None and quantity<=0:return None
     if identity.is_assisst(offer.get('original_name'),offer.get('condition_tags')):return None
     rate=positive(rate)
     raw=positive(offer.get('price'))
@@ -60,6 +63,7 @@ def purchase(offer,rate):
     return dict(raw=raw,currency=currency,tax=tax,cost=gross*mult,usd=raw if currency=='USD' else raw/rate,
                 raw_byn=raw*mult,supplier_name=supplier,supplier_id=offer.get('supplier_id'),
                 original_name=offer.get('original_name',''),delivery_workdays=days,
+                stock_quantity=stock_quantity_text(offer.get('stock_quantity')),
                 offer_updated_at=offer['offer_updated_at'].isoformat() if hasattr(offer.get('offer_updated_at'),'isoformat') else offer.get('offer_updated_at'))
 
 def quote(p,section_id,rate):
@@ -86,6 +90,7 @@ def quote(p,section_id,rate):
         recommended_byn=money(sale),rate=str(rate))
     if p.get('offer_updated_at'):result['offer_updated_at']=str(p['offer_updated_at'])
     if p.get('retail_stock'):result['retail_stock']=p['retail_stock']
+    if p.get('stock_quantity') is not None:result['stock_quantity']=p['stock_quantity']
     return result
 
 @lru_cache(maxsize=4096)

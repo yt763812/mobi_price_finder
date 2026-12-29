@@ -22,7 +22,7 @@ class SupplierIndexPostgresTests(unittest.TestCase):
                 delivery_workdays integer,validity_hours integer)""")
             conn.execute("""CREATE TABLE offers(original_name text,supplier_id bigint,
                 price numeric,price_with_vat numeric,currency text,tax_status text,
-                condition_tags jsonb,updated_at timestamptz)""")
+                condition_tags jsonb,updated_at timestamptz,stock_quantity numeric)""")
             conn.execute("INSERT INTO suppliers VALUES (1,'test',1,168)")
             conn.execute("""INSERT INTO offers VALUES
                 ('Apple iPad Air 11 256GB Silver',1,100,100,'USD','with_vat','[]',now()),
@@ -511,9 +511,9 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             conn.execute("""CREATE TABLE offers(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,supplier_id bigint,signature text,
                 original_name text,brand text,model text,storage_gb integer,color text,region text,sim text,condition_tags jsonb,warnings jsonb,
                 ram_gb integer,price numeric,currency text,tax_status text,wholesale_price numeric,price_with_vat numeric,
-                updated_at timestamptz DEFAULT now(),UNIQUE(supplier_id,signature))""")
+                updated_at timestamptz DEFAULT now(),stock_quantity numeric,UNIQUE(supplier_id,signature))""")
             name='Apple iPhone 16 128GB Pink'
-            original=conn.execute("INSERT INTO offers(supplier_id,signature,original_name,price) VALUES (1,%s,%s,100) RETURNING id",
+            original=conn.execute("INSERT INTO offers(supplier_id,signature,original_name,price,stock_quantity) VALUES (1,%s,%s,100,7) RETURNING id",
                                   (hashlib.sha256(name.encode()).hexdigest(),name)).fetchone()['id']
             conn.execute("INSERT INTO offers(supplier_id,signature,original_name,price) VALUES (1,'old','old',10),(2,'other','other',10)")
         changes=[]
@@ -524,9 +524,10 @@ class SupplierIndexPostgresTests(unittest.TestCase):
             self.assertEqual(result,{'total':3,'saved':2,'skipped':0,'duplicates':1})
             self.assertEqual(changes[-1]['stage'],'done')
             with self.connect() as conn:
-                rows=conn.execute("SELECT id,original_name,price FROM offers WHERE supplier_id=1 ORDER BY original_name").fetchall()
+                rows=conn.execute("SELECT id,original_name,price,stock_quantity FROM offers WHERE supplier_id=1 ORDER BY original_name").fetchall()
                 self.assertEqual(len(rows),2)
                 self.assertEqual((rows[0]['id'],rows[0]['price']),(original,180))
+                self.assertIsNone(rows[0]['stock_quantity'])
                 self.assertIsNotNone(conn.execute('SELECT last_price_import_at FROM suppliers WHERE id=1').fetchone()['last_price_import_at'])
                 self.assertEqual(conn.execute('SELECT count(*) AS n FROM offers WHERE supplier_id=2').fetchone()['n'],1)
             path.write_text('Модель;Розничная цена\nBad;invalid\n',encoding='utf-8')

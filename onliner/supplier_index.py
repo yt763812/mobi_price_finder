@@ -24,10 +24,12 @@ DEPENDENCIES=('product_parser.py','onliner/availability.py','onliner/comparison.
 FIELDS={'model','storage','ram','color','year','sim','network'}
 BASE_SELECT="""SELECT o.original_name,o.supplier_id,o.price,o.price_with_vat,o.currency,
                     o.tax_status,o.condition_tags,s.name AS supplier_name,s.delivery_workdays,o.updated_at AS offer_updated_at,
+                    o.stock_quantity,
                     CASE WHEN lower(trim(s.name)) IN ('shop.a1.by','shop.mts.by') THEN to_jsonb(o)->>'source_url' END AS source_url"""
 BASE_FROM=""" FROM offers o JOIN suppliers s ON s.id=o.supplier_id"""
 BASE_WHERE=""" WHERE o.updated_at >= now() - s.validity_hours * INTERVAL '1 hour'
-                      AND o.price > 0 AND o.currency IN ('USD','BYN')"""
+                      AND o.price > 0 AND o.currency IN ('USD','BYN')
+                      AND (o.stock_quantity IS NULL OR o.stock_quantity > 0)"""
 LEGACY_SQL=BASE_SELECT+BASE_FROM+BASE_WHERE
 INDEX_SQL=BASE_SELECT+", d.payload AS discovery_payload"+BASE_FROM+"""
  LEFT JOIN supplier_name_discovery d
