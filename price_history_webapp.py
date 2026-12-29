@@ -210,6 +210,8 @@ def start_server():
     log.info('Price history Mini App listening on port %s',port)
     from onliner.retail_daily_report import start as start_retail_daily
     start_retail_daily()
+    from retail_worker_client import probe_health
+    threading.Thread(target=probe_health,name='retail-worker-health',daemon=True).start()
     return server
 
 

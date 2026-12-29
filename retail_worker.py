@@ -103,6 +103,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<=length<=8192: return self.reply(400,{})
             body=json.loads(self.rfile.read(length) or b'{}')
             if not isinstance(body,dict): return self.reply(400,{})
+            if self.path=='/health':
+                log.info('RETAIL_WORKER_HEALTH accepted authenticated private request')
+                return self.reply(200,{'ok':True})
             if self.path=='/a1/refresh': return self.reply(200,{'job':start()})
             if self.path=='/a1/status':
                 with lock:
