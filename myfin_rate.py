@@ -117,17 +117,39 @@ def parse_themoney_bsb_usd_sale(html, *, now=None):
         opening = match.group(0).split('>', 1)[0]
         if not re.search(r'\bdata-bank-today=[\"\']cash[\"\']', opening, re.I):
             continue
-        if not any(re.fullmatch(r'БСБ\s*Банк\s*·\s*В кассе', _text(c), re.I)
-                   for c in _elements(table, 'caption')):
+        captions = [_text(c) for c in _elements(table, 'caption')]
+        header_cells = [c for row in _elements(table, 'thead') for c in _cells(row)]
+        headers = [_text(c).casefold().replace('ё', 'е') for c in header_cells]
+        legacy = (
+            any(re.fullmatch(r'БСБ\s*Банк\s*·\s*В кассе', c, re.I) for c in captions)
+            and headers == ['валюта', 'банк покупает, byn', 'банк продает, byn', 'обновлено']
+        )
+        # The revised bank page exposes a cash/BYN table with direction
+        # labels in spans, currency identity in data-bk-row, and an ISO
+        # timestamp in the last cell. Do not rely on the relative "updated"
+        # label or history graphs, which can display carried-over values.
+        current = (
+            any(re.fullmatch(r'В кассе\s*·\s*BYN', c, re.I) for c in captions)
+            and len(header_cells) == 4 and headers[0] == 'валюта'
+            and [_text(c).casefold().replace('ё', 'е') for c in _elements(header_cells[1], 'span')] == ['банк покупает']
+            and [_text(c).casefold().replace('ё', 'е') for c in _elements(header_cells[2], 'span')] == ['банк продает']
+            and [_text(c).casefold() for c in _elements(header_cells[1], 'small')] == ['покупка']
+            and [_text(c).casefold() for c in _elements(header_cells[2], 'small')] == ['продажа']
+        )
+        if not (legacy or current):
             continue
-        headers = [_text(c).casefold().replace('ё', 'е') for row in _elements(table, 'thead')
-                   for c in _cells(row)]
-        if headers != ['валюта', 'банк покупает, byn', 'банк продает, byn', 'обновлено']:
-            continue
-        for row in _elements(table, 'tr'):
+        for match_row in re.finditer(r'<tr\b[^>]*>(.*?)</tr\s*>', table, re.I | re.S):
+            row = match_row.group(1)
             cells = _cells(row)
-            if len(cells) != 4 or not re.fullmatch(r'USD\s+Доллар США', _text(cells[0]), re.I):
-                continue
+            if legacy:
+                if len(cells) != 4 or not re.fullmatch(r'USD\s+Доллар США', _text(cells[0]), re.I):
+                    continue
+            else:
+                opening_row = match_row.group(0).split('>', 1)[0]
+                if not re.search(r'\bdata-bk-row=["\']USD["\']', opening_row, re.I):
+                    continue
+                if len(cells) != 4 or not re.fullmatch(r'\$?\s*USD\s+Доллар США', _text(cells[0]), re.I):
+                    raise ValueError('TheMoney: неоднозначная строка USD')
             stamp = re.search(r'<time\b[^>]*\bdatetime=[\"\']([^\"\']+)[\"\']', cells[3], re.I)
             if not stamp:
                 raise ValueError('TheMoney: отсутствует время обновления курса')
@@ -174,3 +196,4 @@ def fetch_supported_rate():
         except Exception as exc:
             log.warning('BSB_RATE source=%s unavailable: %s (%s)', name, type(exc).__name__, str(exc)[:180])
     raise ValueError('Не удалось получить актуальный курс продажи USD БСБ Банка ни из одного источника')
+
